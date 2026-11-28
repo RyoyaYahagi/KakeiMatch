@@ -204,6 +204,77 @@ struct KMReconciliationPresentation {
     }
 }
 
+/// 照合履歴（不正利用？・登録しない・一致）を分ける軸。選択は端末の表示設定に保存する。
+enum KMReconciliationHistoryGrouping: String, CaseIterable, Sendable {
+    case month, provider
+    var label: String {
+        switch self {
+        case .month: "月ごと"
+        case .provider: "カードごと"
+        }
+    }
+}
+
+/// 履歴の1グループ。`id` は軸と値を含む（`month.2026-11` / `provider.rakuten_card`）。
+struct KMReconciliationHistoryGroup<Item> {
+    let id: String
+    let title: String
+    let items: [Item]
+    var headerLabel: String { "\(title) · \(items.count)件" }
+    var accessibilityLabel: String { "\(title)、\(items.count)件" }
+}
+extension KMReconciliationHistoryGroup: Equatable where Item: Equatable {}
+extension KMReconciliationHistoryGroup: Sendable where Item: Sendable {}
+
+/// 履歴の行を軸ごとのグループに振り分ける。View は結果を並べるだけにする。
+enum KMReconciliationHistoryGroups {
+    /// カードの軸の並び。ダウンロード案内の順に、残高払いの PayPay を最後へ足す。
+    static let providerOrder: [KMStatementProvider] = {
+        let base = KMStatementDownload.providers + [.paypay]
+        return base + KMStatementProvider.allCases.filter { !base.contains($0) }
+    }()
+
+    static func groupId(for statement: KMStatementTransaction, by grouping: KMReconciliationHistoryGrouping) -> String {
+        switch grouping {
+        case .month: "month.\(statement.usedDate.yearMonth.rawValue)"
+        case .provider: "provider.\(statement.provider.rawValue)"
+        }
+    }
+
+    /// 明細が見つからない項目は除く。グループ内の行は渡された順のまま。
+    /// 月の軸は新しい月から、カードの軸は `providerOrder` の順に並べ、空のグループは作らない。
+    static func make<Item>(_ items: [Item], statement: (Item) -> KMStatementTransaction?,
+                           by grouping: KMReconciliationHistoryGrouping) -> [KMReconciliationHistoryGroup<Item>] {
+        var buckets: [String: [Item]] = [:]
+        var titles: [String: String] = [:]
+        for item in items {
+            guard let source = statement(item) else { continue }
+            let id = groupId(for: source, by: grouping)
+            buckets[id, default: []].append(item)
+            if titles[id] == nil { titles[id] = title(for: source, by: grouping) }
+        }
+        let orderedIds: [String]
+        switch grouping {
+        case .month: orderedIds = buckets.keys.sorted(by: >)
+        case .provider: orderedIds = providerOrder.map { "provider.\($0.rawValue)" }.filter { buckets[$0] != nil }
+        }
+        return orderedIds.compactMap { id in
+            guard let rows = buckets[id], let title = titles[id] else { return nil }
+            return KMReconciliationHistoryGroup(id: id, title: title, items: rows)
+        }
+    }
+
+    private static func title(for statement: KMStatementTransaction, by grouping: KMReconciliationHistoryGrouping) -> String {
+        switch grouping {
+        case .month:
+            let month = statement.usedDate.yearMonth
+            return "\(month.year)年\(month.month)月"
+        case .provider:
+            return KMStatementDownload.label(statement.provider)
+        }
+    }
+}
+
 /// Fixed official destinations from PWA statement-download-help.ts. No household data in URLs.
 enum KMStatementDownload {
     static let providers: [KMStatementProvider] = [.paypayCard, .smbcCard, .rakutenCard, .aeonCard]

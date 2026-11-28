@@ -21,6 +21,29 @@ import Testing
         #expect(model.presentation.needsReview == 1 && model.presentation.matched.count == 4)
         #expect(try await repositories.transactions.transaction(id: candidate.transaction.id)?.amountYen == -860)
     }
+    @Test func historyFixtureSpreadsTheFourMatchesAcrossTwoMonthsAndTwoCards() async throws {
+        let repositories = try KMFixtureLoader.load(named: "reconciliation-history")
+        let model = KMReconciliationModel(); await model.load(repositories)
+        #expect(model.errorMessage == nil)
+        // 置き直しても、照合の結果（件数）は「reconciliation」と同じ。
+        #expect(model.presentation.needsReview == 1 && model.presentation.unmatched == 2 && model.presentation.matched.count == 4)
+        let statements = Dictionary(uniqueKeysWithValues: model.statements.map { ($0.id, $0) })
+        let byMonth = KMReconciliationHistoryGroups.make(model.presentation.matched, statement: { statements[$0.statementId] }, by: .month)
+        #expect(byMonth.map(\.id) == ["month.2026-10", "month.2026-09"])
+        #expect(byMonth.map { $0.items.map(\.statementId) } == [["fixture-statement-3", "fixture-statement-1"],
+                                                                 ["fixture-statement-4", "fixture-statement-6"]])
+        let byProvider = KMReconciliationHistoryGroups.make(model.presentation.matched, statement: { statements[$0.statementId] }, by: .provider)
+        #expect(byProvider.map(\.id) == ["provider.paypay_card", "provider.rakuten_card"])
+        #expect(byProvider.map { $0.items.map(\.statementId) } == [["fixture-statement-1", "fixture-statement-4"],
+                                                                    ["fixture-statement-3", "fixture-statement-6"]])
+        // 通常の fixture は1か月・1枚のままで、グループは1つ（見出しなし）。
+        let plain = try KMFixtureLoader.load(named: "reconciliation")
+        let plainModel = KMReconciliationModel(); await plainModel.load(plain)
+        let plainStatements = Dictionary(uniqueKeysWithValues: plainModel.statements.map { ($0.id, $0) })
+        for grouping in KMReconciliationHistoryGrouping.allCases {
+            #expect(KMReconciliationHistoryGroups.make(plainModel.presentation.matched, statement: { plainStatements[$0.statementId] }, by: grouping).count == 1)
+        }
+    }
     @Test func rejectRerunsBeforeIgnoreAndNeverMutatesCandidate() async throws {
         let repositories = try KMFixtureLoader.load(named: "reconciliation")
         let model = KMReconciliationModel(); await model.load(repositories)
