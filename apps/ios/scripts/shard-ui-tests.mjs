@@ -29,8 +29,12 @@ export const durations = {
   'FixtureLaunchTests/testNamedFixturesBootWithoutChangingPlaceholderScreens': 20,
   'HomeBottomInsetTests/testHomeLastRecordClearsBottomNavigationInBothAppearances': 21,
   'HomeFlowTests/testAttentionOpensReconciliation': 11,
+  'HomeFlowTests/testCategoryLinkAndRecordRowOpenTheRecordsSearch': 30, // no measurement yet: default
+  'HomeFlowTests/testCategoryRowOpensItsRecordsInPlaceAndOnlyOneStaysOpen': 30, // no measurement yet: default
   'HomeFlowTests/testHomeReferenceStatesInLightAndDark': 119,
+  'HomeFlowTests/testLegendOpensAllCategoriesAndTheCategoryRow': 30, // no measurement yet: default
   'HomeFlowTests/testMonthSwitchAndCategoryDisclosureStayReachableAboveNavigation': 13,
+  'HomeFlowTests/testMonthSwitchClosesTheOpenCategory': 30, // no measurement yet: default
   'MasterManagementFlowTests/testCreateCategoryFromSettings': 24,
   'MasterManagementFlowTests/testMasterCategoriesInitialScreenshots': 17,
   'MoneyForwardFlowTests/testMoneyForwardImportScreenshotsLightAndDark': 36,
@@ -55,7 +59,10 @@ export const durations = {
   'ReceiptFlowTests/testWarningCorrectionSaveAndRecords': 30,
   'ReconciliationBadgeTests/testReconciliationBadgeCountAccessibilityAndEmptyState': 28,
   'ReconciliationFlowTests/testCountsNavigateToHistoryAndPending': 17,
+  'ReconciliationFlowTests/testHistoryDefaultsToMonthAndOpensOnlyTheFirstGroup': 30, // no measurement yet: default
+  'ReconciliationFlowTests/testHistoryGroupingSwitchResetsTheOpenGroups': 30, // no measurement yet: default
   'ReconciliationFlowTests/testManualMatchHistoryAndConfirmedUndo': 39,
+  'ReconciliationFlowTests/testMatchedCountTileOpensTheFirstGroup': 30, // no measurement yet: default
   'ReconciliationFlowTests/testReferenceStatesAndEmptyImporterInDark': 35,
   'ReconciliationFlowTests/testReferenceStatesAndEmptyImporterInLight': 34,
   'ReconciliationFlowTests/testSuspectedRequiresConfirmationAndCanBeCleared': 25,

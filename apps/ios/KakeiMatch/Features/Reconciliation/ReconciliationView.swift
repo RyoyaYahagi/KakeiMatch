@@ -20,6 +20,9 @@ struct ReconciliationView: View {
     @State private var matchedExpanded = false
     @State private var ignoredExpanded = false
     @State private var suspectedExpanded = false
+    /// 履歴の中のグループの開閉。キーは `<履歴ID>.<グループID>`。履歴を開くたびに先頭だけを入れ直す。
+    @State private var openHistoryGroups: Set<String> = []
+    @AppStorage("km.reconciliation.historyGrouping") private var historyGroupingRaw = KMReconciliationHistoryGrouping.month.rawValue
     @State private var expandedRows: Set<String> = []
     @State private var confirmation: Confirmation?
     @State private var selectedLinkAccountId = ""
@@ -30,6 +33,9 @@ struct ReconciliationView: View {
         var title: String
         var message: String
         var action: KMReconciliationModel.Action
+    }
+    private enum History: String, CaseIterable {
+        case suspected, ignored, matched
     }
     private var analyticsSection: some View {
         DisclosureGroup("照合の分析", isExpanded: $analysisExpanded) {
@@ -132,7 +138,12 @@ struct ReconciliationView: View {
         .onChange(of: model.run?.runId) { _, _ in
             // PWA reviewPage redraws disclosures after each persisted decision/run.
             expandedRows = []; matchedExpanded = false; ignoredExpanded = false
-            suspectedExpanded = false; importerExpanded = false
+            suspectedExpanded = false; importerExpanded = false; openHistoryGroups = []
+        }
+        .onChange(of: historyGroupingRaw) { _, _ in
+            // 軸を切り替えたら開閉を捨て、開いている履歴の先頭グループだけを開き直す。行の展開は保つ。
+            openHistoryGroups = []
+            for history in History.allCases where isExpanded(history) { openFirstGroup(history) }
         }
         .onChange(of: model.accountLinkPrompt) { _, _ in
             selectedLinkAccountId = ""
@@ -318,9 +329,9 @@ struct ReconciliationView: View {
             rule
             tile("記録なし", count: p.unmatched, status: .missing) { revealPending(.unmatchedStatement, scroll) }
             rule
-            tile("一致", count: p.matched.count, status: .success) { matchedExpanded = true; scroll.scrollTo("reconciliation-matched", anchor: .top) }
+            tile("一致", count: p.matched.count, status: .success) { openHistory(.matched); scroll.scrollTo("reconciliation-matched", anchor: .top) }
             rule
-            tile("不正利用？", count: p.suspected.count, status: .warning) { suspectedExpanded = true; scroll.scrollTo("reconciliation-suspected", anchor: .top) }
+            tile("不正利用？", count: p.suspected.count, status: .warning) { openHistory(.suspected); scroll.scrollTo("reconciliation-suspected", anchor: .top) }
         }
             .accessibilityElement(children: .contain).accessibilityLabel(p.resultLabel)
             .accessibilityIdentifier("reconciliation.counts")
@@ -359,7 +370,8 @@ struct ReconciliationView: View {
                     ForEach(model.attention, id: \.statementId) { warning in
                         if let statement = model.statements.first(where: { $0.id == warning.statementId }) {
                             Button("\(KMReconciliationPresentation.shortDay(statement.usedDate)) · \(statement.merchant) · \(KMAmountFormatter.yen(statement.amountYen))を確認する") {
-                                suspectedExpanded = true; expandedRows.insert(statement.id); scroll.scrollTo(statement.id, anchor: .top)
+                                openSuspectedHistory(revealing: statement.id)
+                                expandedRows.insert(statement.id); scroll.scrollTo(statement.id, anchor: .top)
                             }.buttonStyle(KMButtonStyle(role: .text))
                         }
                     }
@@ -416,33 +428,141 @@ struct ReconciliationView: View {
             .overlay(alignment: .top) { rule }.accessibilityIdentifier(identifier)
             .accessibilityValue(expanded.wrappedValue ? "展開中" : "折りたたみ")
     }
+    // MARK: 履歴のグループ分け
+
+    private var historyGrouping: KMReconciliationHistoryGrouping {
+        KMReconciliationHistoryGrouping(rawValue: historyGroupingRaw) ?? .month
+    }
+    private var statementsById: [String: KMStatementTransaction] {
+        Dictionary(model.statements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+    private func suspectedGroups(_ statements: [String: KMStatementTransaction]) -> [KMReconciliationHistoryGroup<KMSuspectedStatement>] {
+        KMReconciliationHistoryGroups.make(model.presentation.suspected, statement: { statements[$0.statementId] }, by: historyGrouping)
+    }
+    private func ignoredGroups(_ statements: [String: KMStatementTransaction]) -> [KMReconciliationHistoryGroup<KMReconciliationResolution>] {
+        KMReconciliationHistoryGroups.make(model.presentation.ignored, statement: { statements[$0.statementId] }, by: historyGrouping)
+    }
+    private func matchedGroups(_ statements: [String: KMStatementTransaction]) -> [KMReconciliationHistoryGroup<KMReconciliationResolution>] {
+        KMReconciliationHistoryGroups.make(model.presentation.matched, statement: { statements[$0.statementId] }, by: historyGrouping)
+    }
+    private func groupIds(_ history: History) -> [String] {
+        let statements = statementsById
+        switch history {
+        case .suspected: return suspectedGroups(statements).map(\.id)
+        case .ignored: return ignoredGroups(statements).map(\.id)
+        case .matched: return matchedGroups(statements).map(\.id)
+        }
+    }
+    private func historyGroupKey(_ history: History, _ groupId: String) -> String { "\(history.rawValue).\(groupId)" }
+    private func isExpanded(_ history: History) -> Bool {
+        switch history {
+        case .suspected: return suspectedExpanded
+        case .ignored: return ignoredExpanded
+        case .matched: return matchedExpanded
+        }
+    }
+    private func clearGroups(_ history: History) {
+        openHistoryGroups = openHistoryGroups.filter { !$0.hasPrefix(history.rawValue + ".") }
+    }
+    /// 履歴を開いたときの状態：先頭のグループだけを開く。
+    private func openFirstGroup(_ history: History) {
+        clearGroups(history)
+        if let first = groupIds(history).first { openHistoryGroups.insert(historyGroupKey(history, first)) }
+    }
+    private func setExpanded(_ history: History, _ expanded: Bool) {
+        switch history {
+        case .suspected: suspectedExpanded = expanded
+        case .ignored: ignoredExpanded = expanded
+        case .matched: matchedExpanded = expanded
+        }
+        if expanded { openFirstGroup(history) } else { clearGroups(history) }
+    }
+    private func historyBinding(_ history: History) -> Binding<Bool> {
+        Binding(get: { isExpanded(history) }, set: { setExpanded(history, $0) })
+    }
+    /// 件数の枠からの移動。すでに開いている履歴の開閉は変えない。
+    private func openHistory(_ history: History) {
+        if !isExpanded(history) { setExpanded(history, true) }
+    }
+    /// 「確認をおすすめする明細」からの移動。行が不正利用？の履歴にあるときは、その行のグループも開く。
+    private func openSuspectedHistory(revealing statementId: String) {
+        openHistory(.suspected)
+        guard model.presentation.suspected.contains(where: { $0.statementId == statementId }),
+              let statement = statementsById[statementId] else { return }
+        let groupId = KMReconciliationHistoryGroups.groupId(for: statement, by: historyGrouping)
+        openHistoryGroups.insert(historyGroupKey(.suspected, groupId))
+    }
+    private var groupingPicker: some View {
+        Picker("履歴のまとめ方", selection: Binding(get: { historyGrouping.rawValue }, set: { historyGroupingRaw = $0 })) {
+            ForEach(KMReconciliationHistoryGrouping.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
+        }.pickerStyle(.segmented).accessibilityIdentifier("reconciliation.history.grouping")
+    }
+    private func historyGroupHeader<Item>(_ history: History, _ group: KMReconciliationHistoryGroup<Item>) -> some View {
+        let key = historyGroupKey(history, group.id)
+        let isOpen = openHistoryGroups.contains(key)
+        return Button {
+            if isOpen { openHistoryGroups.remove(key) } else { openHistoryGroups.insert(key) }
+        } label: {
+            HStack(spacing: 8) {
+                Text(group.headerLabel).font(KMTypography.body(14, weight: .bold)).foregroundStyle(KMColor.muted)
+                Spacer(minLength: 0)
+                KMIcon(name: "chevronDown", size: 20).rotationEffect(.degrees(isOpen ? 180 : 0))
+                    .transaction { $0.animation = nil; $0.disablesAnimations = true }.foregroundStyle(KMColor.muted)
+            }.padding(.leading, 26).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .overlay(alignment: .top) { rule }
+            .accessibilityLabel(group.accessibilityLabel)
+            .accessibilityIdentifier("reconciliation.history.\(history.rawValue).group.\(group.id)")
+            .accessibilityValue(isOpen ? "展開中" : "折りたたみ")
+    }
+    /// グループが2つ以上のときは見出し付きで、1つだけのときは見出しなしで行を並べる。
+    @ViewBuilder private func historyRows<Item, Row: View>(_ history: History, _ groups: [KMReconciliationHistoryGroup<Item>],
+                                                         @ViewBuilder row: @escaping (Item) -> Row) -> some View {
+        if groups.count == 1, let only = groups.first {
+            ForEach(Array(only.items.enumerated()), id: \.offset) { _, item in row(item) }
+        } else {
+            ForEach(groups, id: \.id) { group in
+                historyGroupHeader(history, group)
+                if openHistoryGroups.contains(historyGroupKey(history, group.id)) {
+                    ForEach(Array(group.items.enumerated()), id: \.offset) { _, item in row(item) }
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var histories: some View {
+        let statements = statementsById
+        if !model.presentation.suspected.isEmpty || !model.presentation.ignored.isEmpty || !model.presentation.matched.isEmpty {
+            groupingPicker
+        }
         if !model.presentation.suspected.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                historyHeader("不正利用？の明細（\(model.presentation.suspected.count)件）", expanded: $suspectedExpanded, identifier: "reconciliation-suspected")
+                historyHeader("不正利用？の明細（\(model.presentation.suspected.count)件）", expanded: historyBinding(.suspected), identifier: "reconciliation-suspected")
                 if suspectedExpanded {
                     Text("あなたが心当たりのない利用としてマークした明細です。KakeiMatchは不正利用と断定しません。")
                         .font(KMTypography.note).foregroundStyle(KMColor.muted)
-                    ForEach(model.presentation.suspected, id: \.statementId) { flag in
-                        if let statement = model.statements.first(where: { $0.id == flag.statementId }) {
-                            rule
-                            rowButton(statement: statement, note: "不正利用？", status: .warning)
-                            if expandedRows.contains(statement.id) {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("明細：\(statement.usedDate.rawValue) · \(statement.merchant) · \(KMAmountFormatter.yen(statement.amountYen))")
-                                    Text("カード：\(KMStatementDownload.label(statement.provider))")
-                                    Text("マークした日時：\(KMReconciliationPresentation.timestamp(flag.markedAt))（日本時間）")
-                                    Text("カード会社の公式アプリやカード裏面の連絡先から、利用内容を確認してください。")
-                                    if let support = KMStatementDownload.support(statement.provider) {
-                                        Link("カード会社の公式案内", destination: support).frame(minHeight: 44)
-                                    }
-                                    ForEach(["不正利用？を解除する", "自分の利用だった"], id: \.self) { title in
-                                        Button(title) { perform(.clearSuspected(statement.id)) }.buttonStyle(KMButtonStyle(role: .secondary))
-                                    }
-                                    Text("解除すると要確認・記録なしに戻ります。既存の記録と照合するか、支出・振替として登録してください。")
-                                        .font(KMTypography.note).foregroundStyle(KMColor.muted)
-                                }.padding(.bottom, 16)
-                            }
+                    historyRows(.suspected, suspectedGroups(statements)) { flag in
+                        if let statement = statements[flag.statementId] {
+                            VStack(alignment: .leading, spacing: 0) {
+                                rule
+                                rowButton(statement: statement, note: "不正利用？", status: .warning)
+                                if expandedRows.contains(statement.id) {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("明細：\(statement.usedDate.rawValue) · \(statement.merchant) · \(KMAmountFormatter.yen(statement.amountYen))")
+                                        Text("カード：\(KMStatementDownload.label(statement.provider))")
+                                        Text("マークした日時：\(KMReconciliationPresentation.timestamp(flag.markedAt))（日本時間）")
+                                        Text("カード会社の公式アプリやカード裏面の連絡先から、利用内容を確認してください。")
+                                        if let support = KMStatementDownload.support(statement.provider) {
+                                            Link("カード会社の公式案内", destination: support).frame(minHeight: 44)
+                                        }
+                                        ForEach(["不正利用？を解除する", "自分の利用だった"], id: \.self) { title in
+                                            Button(title) { perform(.clearSuspected(statement.id)) }.buttonStyle(KMButtonStyle(role: .secondary))
+                                        }
+                                        Text("解除すると要確認・記録なしに戻ります。既存の記録と照合するか、支出・振替として登録してください。")
+                                            .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                                    }.padding(.bottom, 16)
+                                }
+                            }.id(statement.id)
                         }
                     }
                 }
@@ -450,11 +570,13 @@ struct ReconciliationView: View {
         }
         if !model.presentation.ignored.isEmpty {
             VStack(spacing: 0) {
-                historyHeader("登録しないと判断した明細（\(model.presentation.ignored.count)件）", expanded: $ignoredExpanded, identifier: "reconciliation.ignoredGroup")
+                historyHeader("登録しないと判断した明細（\(model.presentation.ignored.count)件）", expanded: historyBinding(.ignored), identifier: "reconciliation.ignoredGroup")
                 if ignoredExpanded {
-                    ForEach(model.presentation.ignored) { decision in
-                        if let statement = model.statements.first(where: { $0.id == decision.statementId }) {
-                            rule; ReconciliationSummaryRow(statement: statement, note: "登録しない", status: nil)
+                    historyRows(.ignored, ignoredGroups(statements)) { decision in
+                        if let statement = statements[decision.statementId] {
+                            VStack(spacing: 0) {
+                                rule; ReconciliationSummaryRow(statement: statement, note: "登録しない", status: nil)
+                            }
                         }
                     }
                 }
@@ -462,15 +584,17 @@ struct ReconciliationView: View {
         }
         if !model.presentation.matched.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                historyHeader("一致した内容を見る（\(model.presentation.matched.count)件）", expanded: $matchedExpanded, identifier: "reconciliation-matched", completed: true)
+                historyHeader("一致した内容を見る（\(model.presentation.matched.count)件）", expanded: historyBinding(.matched), identifier: "reconciliation-matched", completed: true)
                 if matchedExpanded {
-                    ForEach(model.presentation.matched) { decision in
-                        if let statement = model.statements.first(where: { $0.id == decision.statementId }) {
-                            rule
-                            rowButton(statement: statement, note: decision.source == .automatic ? "自動" : "手動", status: .success, identifier: "reconciliation.matchedItem.\(statement.id)")
-                            if expandedRows.contains(statement.id) {
-                                ReconciliationMatchedBody(decision: decision, statement: statement, model: model) {
-                                    confirmation = Confirmation(title: "一致を取り消す", message: "一致を取り消しますか？一致時に変更した金額と照合状態を戻し、もう一度候補を確認できます。", action: .undo(decision.id))
+                    historyRows(.matched, matchedGroups(statements)) { decision in
+                        if let statement = statements[decision.statementId] {
+                            VStack(alignment: .leading, spacing: 0) {
+                                rule
+                                rowButton(statement: statement, note: decision.source == .automatic ? "自動" : "手動", status: .success, identifier: "reconciliation.matchedItem.\(statement.id)")
+                                if expandedRows.contains(statement.id) {
+                                    ReconciliationMatchedBody(decision: decision, statement: statement, model: model) {
+                                        confirmation = Confirmation(title: "一致を取り消す", message: "一致を取り消しますか？一致時に変更した金額と照合状態を戻し、もう一度候補を確認できます。", action: .undo(decision.id))
+                                    }
                                 }
                             }
                         }

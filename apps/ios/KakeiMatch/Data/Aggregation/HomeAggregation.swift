@@ -178,3 +178,59 @@ enum KMHomeAggregation {
                         budgetScale: KMHomeBudgetScale.make(summary: snapshot.budget, today: today))
     }
 }
+
+/// 「すべてのカテゴリ」で行を開いたときに並べる記録の1行。
+struct KMHomeCategoryRecord: Equatable, Sendable, Identifiable {
+    var id: String
+    var transaction: KMTransaction
+    /// このカテゴリへの寄与（正の円）。分割取引の返金品目だけで負になる。
+    var contributionYen: Int
+    /// 分割取引の一部だけがこのカテゴリのとき true。
+    var isSplitPart: Bool
+}
+
+struct KMHomeCategoryRecords: Equatable, Sendable {
+    /// 日付の新しい順。同じ日は渡された順のまま。
+    var rows: [KMHomeCategoryRecord]
+    /// `rows` の `contributionYen` の合計。ホームのカテゴリ金額と同じ規則で数える。
+    var totalYen: Int
+}
+
+/// ホームのカテゴリ別の金額（`KMTransactionAggregation.monthly`）と同じ規則で、そのカテゴリのその月の記録を作る。
+/// 記録の検索結果は分割取引を1行で返し、予算外・集計対象外・振替も除かないため、そのまま並べると金額が合わない。
+/// 規則：その月／予算外の口座でない／振替でない／支出（マイナス）／集計対象外でない。分割取引は品目ごとのカテゴリと金額で数える。
+enum KMHomeCategoryRecordsBuilder {
+    static func make(_ transactions: [KMTransaction], categoryId: String, month: KMYearMonth,
+                     offbudgetAccountIds: Set<String>) throws -> KMHomeCategoryRecords {
+        var rows: [KMHomeCategoryRecord] = []
+        for transaction in transactions {
+            guard transaction.date.yearMonth == month, !offbudgetAccountIds.contains(transaction.accountId),
+                  transaction.kind != .transfer, transaction.transferId == nil,
+                  transaction.amountYen < 0, transaction.excludedFromSpending != true else { continue }
+            _ = try KMYen.checked(transaction.amountYen)
+            let splits = transaction.splits ?? []
+            if transaction.isSplit != true && splits.isEmpty {
+                guard transaction.categoryId == categoryId else { continue }
+                rows.append(KMHomeCategoryRecord(id: transaction.id, transaction: transaction,
+                                                 contributionYen: -transaction.amountYen, isSplitPart: false))
+                continue
+            }
+            guard !splits.isEmpty else { throw KMDataError.invalidData("分割取引の品目がありません。") }
+            var total = 0, matched = 0
+            for split in splits {
+                _ = try KMYen.checked(split.amountYen)
+                total = try KMYen.add(total, split.amountYen)
+                if split.categoryId == categoryId { matched = try KMYen.add(matched, -split.amountYen) }
+            }
+            guard total == transaction.amountYen else { throw KMDataError.invalidData("分割取引の合計が一致しません。") }
+            guard matched != 0 else { continue }
+            rows.append(KMHomeCategoryRecord(id: transaction.id, transaction: transaction, contributionYen: matched, isSplitPart: true))
+        }
+        let sorted = rows.enumerated().sorted {
+            $0.element.transaction.date == $1.element.transaction.date
+                ? $0.offset < $1.offset : $0.element.transaction.date > $1.element.transaction.date
+        }.map(\.element)
+        let totalYen = try sorted.reduce(0) { try KMYen.add($0, $1.contributionYen) }
+        return KMHomeCategoryRecords(rows: sorted, totalYen: totalYen)
+    }
+}

@@ -78,4 +78,134 @@ final class HomeFlowTests: XCTestCase {
         app.buttons["home.attention.open"].tap()
         XCTAssertTrue(app.otherElements["reconciliation.screen"].waitForExistence(timeout: 5))
     }
+    // MARK: カテゴリの記録をその場で開く
+    // fixture populated（2026年10月）：食費 fixture-category-0 は3件（transaction 009・008・004の順）、
+    // 水道・光熱 fixture-category-13 は1件（001）、通信 fixture-category-9 は1件（010）。
+
+    @MainActor private func launchPopulated() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-UITestFixture", "populated"]
+        app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = "light"
+        app.launch()
+        XCTAssertTrue(app.buttons["home.categories.all"].waitForExistence(timeout: 10))
+        return app
+    }
+    /// 画面の下にあれば上へ、上にあれば下へスクロールして、タップできる位置に出す。
+    @MainActor private func bringIntoView(_ element: XCUIElement, app: XCUIApplication) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10), element.identifier)
+        for _ in 0..<8 {
+            if element.isHittable { return }
+            app.swipeUp()
+        }
+        for _ in 0..<16 {
+            if element.isHittable { return }
+            app.swipeDown()
+        }
+    }
+    @MainActor private func tapInView(_ element: XCUIElement, app: XCUIApplication) {
+        bringIntoView(element, app: app)
+        element.tap()
+    }
+    @MainActor private func openAllCategories(_ app: XCUIApplication) {
+        let all = app.buttons["home.categories.all"]
+        tapInView(all, app: app)
+        XCTAssertTrue(app.buttons["home.category.row.fixture-category-0"].waitForExistence(timeout: 5))
+    }
+    @MainActor private func records(_ app: XCUIApplication, _ categoryId: String) -> XCUIElement {
+        app.descendants(matching: .any)["home.category.records.\(categoryId)"]
+    }
+
+    @MainActor
+    func testCategoryRowOpensItsRecordsInPlaceAndOnlyOneStaysOpen() throws {
+        continueAfterFailure = false
+        let app = launchPopulated()
+        openAllCategories(app)
+        let food = app.buttons["home.category.row.fixture-category-0"]
+        let utilities = app.buttons["home.category.row.fixture-category-13"]
+        XCTAssertEqual(food.value as? String, "折りたたみ")
+        XCTAssertFalse(records(app, "fixture-category-0").exists)
+
+        tapInView(food, app: app)
+        XCTAssertEqual(food.value as? String, "展開中")
+        XCTAssertTrue(records(app, "fixture-category-0").waitForExistence(timeout: 5))
+        // 日付の新しい順に3件。照合の件数は出さない。
+        let rows = ["009", "008", "004"].map { app.buttons["home.category.records.fixture-category-0.row.fixture-transaction-\($0)"] }
+        for row in rows { XCTAssertTrue(row.waitForExistence(timeout: 5), row.identifier) }
+        XCTAssertLessThan(rows[0].frame.minY, rows[1].frame.minY)
+        XCTAssertLessThan(rows[1].frame.minY, rows[2].frame.minY)
+        let link = app.buttons["home.category.records.fixture-category-0.open"]
+        XCTAssertTrue(link.exists)
+        XCTAssertEqual(link.label, "このカテゴリを記録で見る")
+        XCTAssertEqual(records(app, "fixture-category-0").staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "照合")).count, 0)
+
+        // 別の行を開くと、前の行は閉じる。
+        tapInView(utilities, app: app)
+        XCTAssertEqual(utilities.value as? String, "展開中")
+        XCTAssertTrue(records(app, "fixture-category-13").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["home.category.records.fixture-category-13.row.fixture-transaction-001"].waitForExistence(timeout: 5))
+        XCTAssertEqual(food.value as? String, "折りたたみ")
+        XCTAssertFalse(records(app, "fixture-category-0").exists)
+
+        // もう一度押すと閉じる。
+        tapInView(utilities, app: app)
+        XCTAssertEqual(utilities.value as? String, "折りたたみ")
+        XCTAssertFalse(records(app, "fixture-category-13").exists)
+        app.terminate()
+    }
+
+    @MainActor
+    func testLegendOpensAllCategoriesAndTheCategoryRow() throws {
+        continueAfterFailure = false
+        let app = launchPopulated()
+        XCTAssertFalse(app.buttons["home.category.row.fixture-category-9"].exists, "すべてのカテゴリは閉じている")
+        tapInView(app.buttons["home.category.slice.fixture-category-9"], app: app)
+        let row = app.buttons["home.category.row.fixture-category-9"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.value as? String, "展開中")
+        XCTAssertTrue(records(app, "fixture-category-9").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["home.category.records.fixture-category-9.row.fixture-transaction-010"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row.isHittable, "行まで送られて、画面に見えている")
+        app.terminate()
+    }
+
+    @MainActor
+    func testCategoryLinkAndRecordRowOpenTheRecordsSearch() throws {
+        continueAfterFailure = false
+        let app = launchPopulated()
+        openAllCategories(app)
+        tapInView(app.buttons["home.category.row.fixture-category-0"], app: app)
+        let link = app.buttons["home.category.records.fixture-category-0.open"]
+        tapInView(link, app: app)
+        XCTAssertTrue(app.descendants(matching: .any)["records.searchScreen"].waitForExistence(timeout: 10))
+        app.terminate()
+
+        let again = launchPopulated()
+        openAllCategories(again)
+        tapInView(again.buttons["home.category.row.fixture-category-13"], app: again)
+        let row = again.buttons["home.category.records.fixture-category-13.row.fixture-transaction-001"]
+        tapInView(row, app: again)
+        XCTAssertTrue(again.descendants(matching: .any)["records.searchScreen"].waitForExistence(timeout: 10))
+        again.terminate()
+    }
+
+    @MainActor
+    func testMonthSwitchClosesTheOpenCategory() throws {
+        continueAfterFailure = false
+        let app = launchPopulated()
+        openAllCategories(app)
+        let food = app.buttons["home.category.row.fixture-category-0"]
+        tapInView(food, app: app)
+        XCTAssertTrue(records(app, "fixture-category-0").waitForExistence(timeout: 5))
+
+        let previous = app.buttons["home.month.previous"]
+        tapInView(previous, app: app)
+        XCTAssertTrue(app.staticTexts["この月の支出はありません。"].waitForExistence(timeout: 5))
+        tapInView(app.buttons["home.month.current"], app: app)
+        XCTAssertTrue(app.staticTexts["この月の支出はありません。"].waitForNonExistence(timeout: 5))
+        if !food.waitForExistence(timeout: 3) { openAllCategories(app) }
+        XCTAssertTrue(food.waitForExistence(timeout: 5))
+        XCTAssertEqual(food.value as? String, "折りたたみ", "月を切り替えたら閉じる")
+        XCTAssertFalse(records(app, "fixture-category-0").exists)
+        app.terminate()
+    }
 }
