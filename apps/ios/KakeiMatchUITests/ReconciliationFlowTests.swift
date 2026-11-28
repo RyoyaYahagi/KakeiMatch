@@ -1,9 +1,9 @@
 import XCTest
 
 final class ReconciliationFlowTests: XCTestCase {
-    @MainActor private func launch(_ appearance: String, fixture: String = "reconciliation") -> XCUIApplication {
+    @MainActor private func launch(_ appearance: String, fixture: String = "reconciliation", extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-UITestFixture", fixture, "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launchArguments = ["-UITestFixture", fixture, "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"] + extraArguments
         app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = appearance
         app.launch()
         XCTAssertTrue(app.buttons["reconciliation-tab"].waitForExistence(timeout: 10))
@@ -143,6 +143,98 @@ final class ReconciliationFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["reconciliation.count.一致"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.buttons["reconciliation.count.一致"].label, "一致 5件")
         XCTAssertEqual(app.buttons["reconciliation.count.記録なし"].label, "記録なし 1件")
+        app.terminate()
+    }
+    // MARK: 履歴のグループ分け
+    // fixture reconciliation-history：一致4件が 2026年10月（明細3・1）と9月（明細4・6）、PayPayカード（明細1・4）と楽天カード（明細3・6）に分かれる。
+
+    /// 保存済みの選択を打ち消し、既定（月ごと）で起動する。値が不正なときは月ごとに戻る。
+    private let defaultGrouping = ["-km.reconciliation.historyGrouping", ""]
+
+    @MainActor private func groupHeader(_ app: XCUIApplication, _ history: String, _ group: String) -> XCUIElement {
+        app.buttons["reconciliation.history.\(history).group.\(group)"]
+    }
+    /// 画面の下にあれば上へ、上にあれば下へスクロールして、タップできる位置に出す。
+    @MainActor private func bringIntoView(_ element: XCUIElement, app: XCUIApplication) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10), element.identifier)
+        for _ in 0..<8 {
+            if element.isHittable { return }
+            app.swipeUp()
+        }
+        for _ in 0..<16 {
+            if element.isHittable { return }
+            app.swipeDown()
+        }
+    }
+    @MainActor private func toggleGroup(_ app: XCUIApplication, _ history: String, _ group: String) {
+        let header = groupHeader(app, history, group)
+        bringIntoView(header, app: app)
+        header.tap()
+    }
+    @MainActor private func chooseGrouping(_ label: String, app: XCUIApplication) {
+        let segment = app.segmentedControls["reconciliation.history.grouping"].buttons[label]
+        bringIntoView(segment, app: app)
+        segment.tap()
+    }
+
+    @MainActor func testHistoryDefaultsToMonthAndOpensOnlyTheFirstGroup() {
+        continueAfterFailure = false
+        let app = launch("light", fixture: "reconciliation-history", extraArguments: defaultGrouping)
+        let control = app.segmentedControls["reconciliation.history.grouping"]
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
+        XCTAssertTrue(control.buttons["月ごと"].isSelected, "既定は月ごと")
+        XCTAssertFalse(control.buttons["カードごと"].isSelected)
+        XCTAssertFalse(groupHeader(app, "matched", "month.2026-10").exists, "履歴を開くまでグループ見出しは出ない")
+        tap("reconciliation-matched", app: app)
+        let october = groupHeader(app, "matched", "month.2026-10"), september = groupHeader(app, "matched", "month.2026-09")
+        XCTAssertTrue(october.waitForExistence(timeout: 5))
+        XCTAssertEqual(october.label, "2026年10月、2件")
+        XCTAssertEqual(october.value as? String, "展開中")
+        XCTAssertEqual(september.value as? String, "折りたたみ")
+        XCTAssertTrue(app.buttons["reconciliation.matchedItem.fixture-statement-3"].exists)
+        XCTAssertTrue(app.buttons["reconciliation.matchedItem.fixture-statement-1"].exists)
+        XCTAssertFalse(app.buttons["reconciliation.matchedItem.fixture-statement-4"].exists, "先頭以外のグループの行は出ない")
+        capture(app, "history-month-light")
+        toggleGroup(app, "matched", "month.2026-09")
+        XCTAssertEqual(september.value as? String, "展開中")
+        XCTAssertEqual(october.value as? String, "展開中", "ほかのグループは閉じない")
+        XCTAssertTrue(app.buttons["reconciliation.matchedItem.fixture-statement-4"].waitForExistence(timeout: 5))
+        app.terminate()
+    }
+
+    @MainActor func testHistoryGroupingSwitchResetsTheOpenGroups() {
+        continueAfterFailure = false
+        let app = launch("light", fixture: "reconciliation-history")
+        chooseGrouping("月ごと", app: app)  // 前の実行で保存された選択に左右されない
+        tap("reconciliation-matched", app: app)
+        XCTAssertEqual(groupHeader(app, "matched", "month.2026-10").value as? String, "展開中")
+        chooseGrouping("カードごと", app: app)
+        let paypay = groupHeader(app, "matched", "provider.paypay_card"), rakuten = groupHeader(app, "matched", "provider.rakuten_card")
+        XCTAssertTrue(paypay.waitForExistence(timeout: 5))
+        XCTAssertEqual(paypay.label, "PayPayカード、2件")
+        XCTAssertEqual(paypay.value as? String, "展開中", "先頭はPayPayカード")
+        XCTAssertEqual(rakuten.value as? String, "折りたたみ")
+        XCTAssertTrue(app.buttons["reconciliation.matchedItem.fixture-statement-1"].exists)
+        XCTAssertTrue(app.buttons["reconciliation.matchedItem.fixture-statement-4"].exists)
+        XCTAssertFalse(app.buttons["reconciliation.matchedItem.fixture-statement-3"].exists)
+        capture(app, "history-provider-light")
+        toggleGroup(app, "matched", "provider.rakuten_card")
+        XCTAssertTrue(app.buttons["reconciliation.matchedItem.fixture-statement-3"].waitForExistence(timeout: 5))
+        chooseGrouping("月ごと", app: app)
+        XCTAssertEqual(groupHeader(app, "matched", "month.2026-10").value as? String, "展開中")
+        XCTAssertEqual(groupHeader(app, "matched", "month.2026-09").value as? String, "折りたたみ", "切り替えると開閉を初期化する")
+        XCTAssertEqual(app.buttons["reconciliation-matched"].value as? String, "展開中", "履歴の開閉は変えない")
+        app.terminate()
+    }
+
+    @MainActor func testMatchedCountTileOpensTheFirstGroup() {
+        continueAfterFailure = false
+        let app = launch("light", fixture: "reconciliation-history", extraArguments: defaultGrouping)
+        XCTAssertTrue(app.buttons["reconciliation.count.一致"].waitForExistence(timeout: 10))
+        app.buttons["reconciliation.count.一致"].tap()
+        XCTAssertEqual(app.buttons["reconciliation-matched"].value as? String, "展開中")
+        XCTAssertEqual(groupHeader(app, "matched", "month.2026-10").value as? String, "展開中")
+        XCTAssertEqual(groupHeader(app, "matched", "month.2026-09").value as? String, "折りたたみ")
         app.terminate()
     }
 }
