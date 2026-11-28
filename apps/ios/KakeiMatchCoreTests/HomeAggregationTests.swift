@@ -26,7 +26,6 @@ struct HomeAggregationTests {
 
         #expect(dashboard.snapshot.summary == summary)
         #expect(dashboard.attention.count == 1)
-        #expect(dashboard.attention.matchedCount == 0)
         #expect(!dashboard.attention.showsImportHint)
         #expect(dashboard.attention.items.map(\.merchant) == ["review"])
         #expect(dashboard.attention.items.map(\.severity) == [.warning])
@@ -53,7 +52,7 @@ struct HomeAggregationTests {
             snapshot: .init(summary: summary, budget: budget, recentRecords: []),
             run: nil, resolutions: [], suspected: [], statements: [],
             today: KMDate(rawValue: "2026-10-14"))
-        #expect(dashboard.attention == .init(count: 0, matchedCount: 0, showsImportHint: true, items: []))
+        #expect(dashboard.attention == .init(count: 0, showsImportHint: true, items: []))
         #expect(dashboard.categorySlices.isEmpty)
         #expect(dashboard.categoryRows.isEmpty)
         #expect(dashboard.budgetScale.elapsedDayCount == 14)

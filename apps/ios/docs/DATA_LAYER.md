@@ -78,9 +78,9 @@ ActualのUUIDとKakeiMatchの参照IDは変更しない。金額は符号付き�
 
 ## Home の表示集計
 
-Home の画面は `TransactionRepository.homeDashboard(month:today:)` を1回だけ呼ぶ。戻り値の `KMHomeDashboard` に、月次snapshot（収支・予算・最近3件）、要確認の件数/一致件数/最大3行、カテゴリ内訳、予算の日の目盛りが入る。Viewは値を受け取って描画するだけで、件数・優先順・割合・目盛りを計算しない。既存の `home(month:)` はParity等の呼び出し向けに残し、`homeDashboard` が同じsnapshotに表示用集計を加える。
+Home の画面は `TransactionRepository.homeDashboard(month:today:)` を1回だけ呼ぶ。戻り値の `KMHomeDashboard` に、月次snapshot（収支・予算・最近3件）、「確認すること」の箱を出すかの判断と最大3行（照合の件数は画面に出さない）、カテゴリ内訳、予算の日の目盛りが入る。Viewは値を受け取って描画するだけで、件数・優先順・割合・目盛りを計算しない。既存の `home(month:)` はParity等の呼び出し向けに残し、`homeDashboard` が同じsnapshotに表示用集計を加える。
 
-- 要確認: `KMHomeAttention` が `local-ui.ts` / `home-attention.ts` と同じ優先順（反映未完了→不正利用？→要確認→記録なし）で件数・一致件数・最大3行を作る。runがない場合は取込案内だけを返す。
+- 要確認: `KMHomeAttention` が `local-ui.ts` / `home-attention.ts` と同じ優先順（反映未完了→不正利用？→要確認→記録なし）で、箱を出すかの判断に使う件数（画面には出さない）と最大3行を作る。runがない場合は取込案内だけを返す。
 - カテゴリ内訳: `KMHomeCategoryBreakdown` が `local-monthly-dashboard.ts` と同じ安定順、上位3件、重複しない色、「その他」、小数1桁の割合を作る。全カテゴリ一覧用の行も同じ関数の割合を使う。金額は整数円、割合のbinary64境界は `KMJSNumber`/`Decimal` で再現する。
 - 日の目盛り: `KMHomeBudgetScale` が月の日数、経過日、予算に対する塗り、目安との差、超過を作る。
 - カテゴリ色の名前/ハッシュ対応は Data の `KMCategoryTone` に置き、SwiftUIの色は `DesignSystem` の extension にする。Data層はSwiftUIへ依存しない。

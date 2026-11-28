@@ -76,13 +76,12 @@ import Testing
         #expect(KMHomeCategoryBreakdown.percentage(9_000_000_000_001, total: 9_000_000_000_001) == "100.0%")
     }
 
-    @Test func attentionFixtureMatchesPWAThreeRowsAndFourMatches() async throws {
+    @Test func attentionFixtureMatchesPWAThreeRows() async throws {
         let repositories = try KMFixtureLoader.load(named: "reconciliation")
         let result = KMHomeAttention.make(run: try await repositories.reconciliation.latestRun(),
             resolutions: try await repositories.reconciliation.resolutions(), suspected: [],
             statements: try await repositories.statements.statementTransactions())
         #expect(result.count == 3)
-        #expect(result.matchedCount == 4)
         #expect(!result.showsImportHint)
         #expect(result.items.map(\.reason) == ["金額が¥20違います", "記録が見つかりません", "記録が見つかりません"])
     }
@@ -94,16 +93,15 @@ import Testing
         let run = run([result("unmatched", .unmatchedStatement), result("flagged", .needsReview), result("review", .needsReview), result("matched", .matched)])
         let attention = KMHomeAttention.make(run: run, resolutions: resolutions, suspected: flags, statements: statements)
         #expect(attention.count == 4)
-        #expect(attention.matchedCount == 1)
         #expect(attention.items.map(\.merchant) == ["保存済みの照合", "flagged", "review"])
         #expect(attention.items.map(\.reason) == ["反映できませんでした", "不正利用？として確認待ち", "内容を確認してください"])
         #expect(attention.items.first?.amountYen == 123)
         let noRun = KMHomeAttention.make(run: nil, resolutions: resolutions, suspected: flags, statements: statements)
-        #expect(noRun == .init(count: 0, matchedCount: 0, showsImportHint: true, items: []))
+        #expect(noRun == .init(count: 0, showsImportHint: true, items: []))
         var undone = resolutions[1]
         undone.undoRequestedAt = .distantPast
         let empty = KMHomeAttention.make(run: self.run([]), resolutions: [undone], suspected: [], statements: [])
-        #expect(empty.count == 0 && empty.matchedCount == 0 && !empty.showsImportHint)
+        #expect(empty.count == 0 && !empty.showsImportHint)
     }
 
     @Test(arguments: ["amount", "date", "multiple", "none"])
