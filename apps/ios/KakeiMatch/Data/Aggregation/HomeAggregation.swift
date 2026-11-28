@@ -15,16 +15,16 @@ enum KMHomeAttentionSeverity: String, Equatable, Sendable {
     case danger, warning, missing
 }
 
+/// `count` は「確認すること」の箱を出すかどうかの判断に使う。画面には件数を出さない（ホームに照合の件数を出さない）。
 struct KMHomeAttention: Equatable, Sendable {
     var count: Int
-    var matchedCount: Int
     var showsImportHint: Bool
     var items: [KMHomeAttentionItem]
 
     static func make(run: KMReconciliationRun?, resolutions: [KMReconciliationResolution],
                      suspected: [KMSuspectedStatement], statements: [KMStatementTransaction]) -> Self {
         // PWA's null counts return the import hint before rendering matches or failures.
-        guard let run else { return Self(count: 0, matchedCount: 0, showsImportHint: true, items: []) }
+        guard let run else { return Self(count: 0, showsImportHint: true, items: []) }
         let byId = Dictionary(uniqueKeysWithValues: statements.map { ($0.id, $0) })
         let decidedIds = Set(resolutions.map(\.statementId))
         let suspectedIds = Set(suspected.map(\.statementId))
@@ -62,7 +62,6 @@ struct KMHomeAttention: Equatable, Sendable {
                                severity: .missing, reason: "記録が見つかりません"))
         }
         return Self(count: pending.count + failed.count + suspected.count,
-                    matchedCount: resolutions.filter { $0.resolution == .sameExpense && $0.status == .applied && $0.undoRequestedAt == nil }.count,
                     showsImportHint: false, items: Array(items.prefix(3)))
     }
 }

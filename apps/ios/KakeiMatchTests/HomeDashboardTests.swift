@@ -65,7 +65,6 @@ import Testing
         #expect(dashboard == (try await memory.homeDashboard(month: month, today: today)))
         #expect(dashboard.snapshot == (try await repo.transactions.home(month: month)))
         #expect(dashboard.attention.count == 2)
-        #expect(dashboard.attention.matchedCount == 1)
         #expect(!dashboard.attention.showsImportHint)
         #expect(dashboard.attention.items.map(\.merchant) == ["合成レビュー", "合成未登録"])
         #expect(dashboard.attention.items.map(\.reason) == ["金額が¥20違います", "記録が見つかりません"])
@@ -96,12 +95,11 @@ import Testing
         #expect(dashboard.budgetScale.elapsedDayCount == 14)
     }
 
-    @Test func reconciliationFixtureKeepsThreeAttentionRowsAndFourMatches() async throws {
+    @Test func reconciliationFixtureKeepsThreeAttentionRows() async throws {
         let repositories = try KMFixtureLoader.load(named: "reconciliation")
         let dashboard = try await repositories.transactions.homeDashboard(
             month: month, today: KMDate(instant: repositories.referenceDate))
         #expect(dashboard.attention.count == 3)
-        #expect(dashboard.attention.matchedCount == 4)
         #expect(!dashboard.attention.showsImportHint)
         #expect(dashboard.attention.items.map(\.reason) == ["金額が¥20違います", "記録が見つかりません", "記録が見つかりません"])
         #expect(dashboard.categorySlices.map(\.name) == ["食費", "水道・光熱", "通信", "その他"])

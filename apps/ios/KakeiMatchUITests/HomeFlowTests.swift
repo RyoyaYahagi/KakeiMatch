@@ -69,6 +69,12 @@ final class HomeFlowTests: XCTestCase {
         app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = "light"
         app.launch()
         XCTAssertTrue(app.buttons["home.attention.open"].waitForExistence(timeout: 10))
+        // ホームには照合の件数を出さない（箱の件数バッジも「N件 は一致しています」も無い）。箱と行は残る。
+        XCTAssertTrue(app.staticTexts["確認すること"].exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.attention.row.")).firstMatch.exists)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+件")).count, 0)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "は一致しています")).count, 0)
+        XCTAssertFalse(app.descendants(matching: .any)["home.matched"].exists)
         app.buttons["home.attention.open"].tap()
         XCTAssertTrue(app.otherElements["reconciliation.screen"].waitForExistence(timeout: 5))
     }
