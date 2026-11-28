@@ -7,34 +7,56 @@ struct HomeView: View {
     @State private var selectedMonth: KMYearMonth?
     @State private var budgetExpanded = false
     @State private var categoriesExpanded = false
+    /// 「すべてのカテゴリ」で開いている行。同時に開けるのは1つだけ。
+    @State private var expandedCategoryId: String?
+    /// 開いたカテゴリの記録。選んでいる月の分だけ、カテゴリ ID ごとに覚える。
+    @State private var categoryRecords: [String: CategoryRecordsState] = [:]
+    @State private var offbudgetAccountIds: Set<String> = []
+    /// 凡例から行へ送る先。行が描かれたあとにスクロールするため、いったん覚える。
+    @State private var pendingCategoryScroll: String?
     @State private var errorMessage: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onNavigate: (KMTab) -> Void = { _ in }
     var onOpenBudget: (KMYearMonth) -> Void = { _ in }
     var onOpenCategorySearch: (KMYearMonth, String) -> Void = { _, _ in }
 
+    private enum CategoryRecordsState: Equatable {
+        case loading, loaded(KMHomeCategoryRecords), failed
+    }
+    /// 展開の中に並べる記録の最大行数。これを超えるときは記録画面へ進む。
+    private static let categoryRecordLimit = 10
+
     var body: some View {
-        VStack(alignment: .leading, spacing: KMSpacing.space4) {
-            if let month = selectedMonth {
-                monthSelector(month)
+        ScrollViewReader { scroll in
+            VStack(alignment: .leading, spacing: KMSpacing.space4) {
+                if let month = selectedMonth {
+                    monthSelector(month)
+                }
+                if let errorMessage {
+                    Text(errorMessage).font(KMTypography.text).foregroundStyle(KMColor.danger)
+                        .accessibilityIdentifier("home.error")
+                } else if let dashboard {
+                    totals(dashboard.snapshot.summary)
+                    budget(dashboard.snapshot.budget, scale: dashboard.budgetScale)
+                    attentionSection(dashboard.attention)
+                    categoryBreakdown(dashboard)
+                    recentRecords(dashboard.snapshot.recentRecords)
+                } else {
+                    ProgressView().tint(KMColor.primary).frame(maxWidth: .infinity).padding(.vertical, KMSpacing.space8)
+                }
             }
-            if let errorMessage {
-                Text(errorMessage).font(KMTypography.text).foregroundStyle(KMColor.danger)
-                    .accessibilityIdentifier("home.error")
-            } else if let dashboard {
-                totals(dashboard.snapshot.summary)
-                budget(dashboard.snapshot.budget, scale: dashboard.budgetScale)
-                attentionSection(dashboard.attention)
-                categoryBreakdown(dashboard)
-                recentRecords(dashboard.snapshot.recentRecords)
-            } else {
-                ProgressView().tint(KMColor.primary).frame(maxWidth: .infinity).padding(.vertical, KMSpacing.space8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("home.screen")
+            .task(id: selectedMonth?.rawValue) { await load() }
+            .onChange(of: pendingCategoryScroll) { _, categoryId in
+                // 開いた行が描かれてから送る（凡例から「すべてのカテゴリ」を開いた直後は、行がまだ無い）。
+                guard let categoryId else { return }
+                pendingCategoryScroll = nil
+                Task { @MainActor in scroll.scrollTo(categoryRowId(categoryId), anchor: .top) }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("home.screen")
-        .task(id: selectedMonth?.rawValue) { await load() }
     }
 
     private func monthSelector(_ month: KMYearMonth) -> some View {
@@ -394,10 +416,11 @@ struct HomeView: View {
             LazyVGrid(columns: categoryColumns, alignment: .leading, spacing: KMSpacing.space1) {
                 ForEach(Array(slices.enumerated()), id: \.offset) { _, slice in
                     if let categoryId = slice.categoryId, !categoryId.isEmpty {
-                        Button { onOpenCategorySearch(month, categoryId) } label: {
+                        Button { revealCategory(categoryId, month: month) } label: {
                             categorySliceLabel(slice)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityHint("すべてのカテゴリを開いて、このカテゴリの記録を表示します")
                         .accessibilityIdentifier("home.category.slice.\(categoryId)")
                     } else {
                         categorySliceLabel(slice)
@@ -453,17 +476,26 @@ struct HomeView: View {
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, category in
                         let sign = category.amountYen < 0 ? "−" : ""
                         let label = "\(category.name) · \(sign)\(KMAmountFormatter.yen(category.amountYen)) · \(category.percentage)"
-                        Group {
+                        VStack(alignment: .leading, spacing: 0) {
                             if let categoryId = category.categoryId, !categoryId.isEmpty {
-                                Button { onOpenCategorySearch(month, categoryId) } label: {
-                                    categoryRowLabel(label)
+                                let isOpen = expandedCategoryId == categoryId
+                                Button { toggleCategory(categoryId, month: month) } label: {
+                                    categoryRowLabel(label, expanded: isOpen)
                                 }
                                 .buttonStyle(.plain)
+                                .id(categoryRowId(categoryId))
+                                .accessibilityValue(isOpen ? "展開中" : "折りたたみ")
+                                .accessibilityHint("この月の記録をこの下に表示します")
                                 .accessibilityIdentifier("home.category.row.\(categoryId)")
+                                if isOpen {
+                                    categoryRecordsContent(categoryId: categoryId, month: month, categoryYen: category.amountYen)
+                                        .transition(.opacity)
+                                }
                             } else {
                                 categoryRowLabel(label)
                             }
                         }
+                        .clipped()
                         .overlay(alignment: .bottom) {
                             if index < rows.count - 1 { Rectangle().fill(KMColor.border).frame(height: 1) }
                         }
@@ -473,12 +505,122 @@ struct HomeView: View {
         }
     }
 
-    private func categoryRowLabel(_ label: String) -> some View {
-        Text(label)
-            .font(KMTypography.body(15)).foregroundStyle(KMColor.text)
-            .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit, alignment: .leading)
-            .padding(.vertical, KMSpacing.space3)
-            .contentShape(Rectangle())
+    /// `expanded` が nil の行は開けない行（未分類・その他）で、矢印を出さない。
+    private func categoryRowLabel(_ label: String, expanded: Bool? = nil) -> some View {
+        HStack(spacing: KMSpacing.space2) {
+            Text(label)
+                .font(KMTypography.body(15)).foregroundStyle(KMColor.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let expanded {
+                KMIcon(name: "chevronDown", size: 16).foregroundStyle(KMColor.muted)
+                    .rotationEffect(.degrees(expanded ? 180 : 0))
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit, alignment: .leading)
+        .padding(.vertical, KMSpacing.space3)
+        .contentShape(Rectangle())
+    }
+
+    // MARK: カテゴリの記録をその場で開く
+
+    private func categoryRowId(_ categoryId: String) -> String { "home.category.row.\(categoryId)" }
+
+    /// 行のタップ。開いている行をもう一度押すと閉じ、別の行を押すと前の行は閉じる。
+    private func toggleCategory(_ categoryId: String, month: KMYearMonth) {
+        KMMotion.perform(reduceMotion) {
+            if expandedCategoryId == categoryId {
+                expandedCategoryId = nil
+            } else {
+                expandedCategoryId = categoryId
+                loadCategoryRecords(categoryId, month: month)
+            }
+        }
+    }
+
+    /// 凡例のタップ。「すべてのカテゴリ」を開き、そのカテゴリの行を開いて、行が上に来るまで送る。
+    private func revealCategory(_ categoryId: String, month: KMYearMonth) {
+        categoriesExpanded = true
+        KMMotion.perform(reduceMotion) {
+            expandedCategoryId = categoryId
+            loadCategoryRecords(categoryId, month: month)
+        }
+        pendingCategoryScroll = categoryId
+    }
+
+    /// 同じ月の中では、読み込み済み・読み込み中の記録を使い回す。失敗していたら読み直す。
+    private func loadCategoryRecords(_ categoryId: String, month: KMYearMonth) {
+        if let state = categoryRecords[categoryId], state != .failed { return }
+        categoryRecords[categoryId] = .loading
+        Task { @MainActor in
+            let result: CategoryRecordsState
+            do {
+                guard let repositories else { throw KMDataError.invalidData("家計データを読み込めません。") }
+                let query = KMTransactionQuery(startDate: month.firstDay, endDate: month.lastDay, categoryId: categoryId, limit: nil)
+                let rows = try await repositories.transactions.transactions(matching: query)
+                result = .loaded(try KMHomeCategoryRecordsBuilder.make(rows, categoryId: categoryId, month: month,
+                                                                      offbudgetAccountIds: offbudgetAccountIds))
+            } catch {
+                result = .failed
+            }
+            // 読み込み中に月が変わっていたら捨てる（`load()` の `guard month == selectedMonth` と同じ）。
+            guard month == selectedMonth, categoryRecords[categoryId] == .loading else { return }
+            KMMotion.perform(reduceMotion) { categoryRecords[categoryId] = result }
+        }
+    }
+
+    private func retryCategoryRecords(_ categoryId: String, month: KMYearMonth) {
+        KMMotion.perform(reduceMotion) { loadCategoryRecords(categoryId, month: month) }
+    }
+
+    private func categoryRecordsContent(categoryId: String, month: KMYearMonth, categoryYen: Int) -> some View {
+        let idBase = "home.category.records.\(categoryId)"
+        return VStack(alignment: .leading, spacing: 0) {
+            switch categoryRecords[categoryId] ?? .loading {
+            case .loading:
+                ProgressView().controlSize(.small).tint(KMColor.primary)
+                    .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit)
+                    .accessibilityLabel("読み込み中")
+            case .failed:
+                Text("記録を読み込めませんでした。")
+                    .font(KMTypography.body(14)).foregroundStyle(KMColor.danger)
+                    .padding(.vertical, KMSpacing.space2)
+                Button("もう一度読み込む") { retryCategoryRecords(categoryId, month: month) }
+                    .buttonStyle(KMButtonStyle(role: .text))
+                    .accessibilityIdentifier("\(idBase).retry")
+            case .loaded(let records):
+                ForEach(records.rows.prefix(Self.categoryRecordLimit)) { record in
+                    KMRecordRow(record: categoryRecordSummary(record), identifier: "\(idBase).row.\(record.transaction.id)") {
+                        onOpenCategorySearch(month, categoryId)
+                    }
+                }
+                if records.totalYen != categoryYen {
+                    Text("一部の記録は記録画面で確認してください。")
+                        .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                        .padding(.top, KMSpacing.space2)
+                        .accessibilityIdentifier("\(idBase).note")
+                }
+                Button(records.rows.count > Self.categoryRecordLimit
+                       ? "このカテゴリの記録をすべて見る（全\(records.rows.count)件）" : "このカテゴリを記録で見る") {
+                    onOpenCategorySearch(month, categoryId)
+                }
+                .buttonStyle(KMButtonStyle(role: .text))
+                .accessibilityIdentifier("\(idBase).open")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, KMSpacing.space2)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(idBase)
+    }
+
+    /// 金額はこのカテゴリへの寄与。分割取引の一部だけが当てはまるときは「分割の一部」と添える。
+    private func categoryRecordSummary(_ record: KMHomeCategoryRecord) -> KMRecordSummary {
+        let transaction = record.transaction
+        return KMRecordSummary(kind: transaction.kind == .expense ? .expense : transaction.kind == .income ? .income : .transfer,
+                               amountYen: -record.contributionYen, date: transaction.date.rawValue,
+                               payeeName: transaction.payeeName, categoryName: record.isSplitPart ? "分割の一部" : nil,
+                               categoryID: transaction.categoryId, accountName: accounts[transaction.accountId],
+                               memo: transaction.memo, excludedFromSpending: transaction.excludedFromSpending == true)
     }
 
     private func recentRecords(_ records: [KMTransaction]) -> some View {
@@ -532,12 +674,16 @@ struct HomeView: View {
         }
         if selectedMonth == nil { selectedMonth = KMDate(instant: repositories.referenceDate).yearMonth }
         guard let month = selectedMonth else { return }
+        // 月を切り替えたとき・読み込み直したときは、開いた行を閉じて、覚えた記録を捨てる。
+        expandedCategoryId = nil
+        categoryRecords = [:]
         do {
             let data = try await repositories.transactions.homeDashboard(month: month, today: today)
             let accountRows = try await repositories.accounts.accounts(includeClosed: true)
             guard month == selectedMonth else { return }
             dashboard = data
             accounts = Dictionary(uniqueKeysWithValues: accountRows.map { ($0.id, $0.name) })
+            offbudgetAccountIds = Set(accountRows.filter { $0.offbudget == true }.map(\.id))
             errorMessage = nil
         } catch {
             guard !Task.isCancelled, month == selectedMonth else { return }
