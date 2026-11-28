@@ -59,7 +59,10 @@ export const durations = {
   'ReceiptFlowTests/testWarningCorrectionSaveAndRecords': 30,
   'ReconciliationBadgeTests/testReconciliationBadgeCountAccessibilityAndEmptyState': 28,
   'ReconciliationFlowTests/testCountsNavigateToHistoryAndPending': 17,
+  'ReconciliationFlowTests/testHistoryDefaultsToMonthAndOpensOnlyTheFirstGroup': 30, // no measurement yet: default
+  'ReconciliationFlowTests/testHistoryGroupingSwitchResetsTheOpenGroups': 30, // no measurement yet: default
   'ReconciliationFlowTests/testManualMatchHistoryAndConfirmedUndo': 39,
+  'ReconciliationFlowTests/testMatchedCountTileOpensTheFirstGroup': 30, // no measurement yet: default
   'ReconciliationFlowTests/testReferenceStatesAndEmptyImporterInDark': 35,
   'ReconciliationFlowTests/testReferenceStatesAndEmptyImporterInLight': 34,
   'ReconciliationFlowTests/testSuspectedRequiresConfirmationAndCanBeCleared': 25,

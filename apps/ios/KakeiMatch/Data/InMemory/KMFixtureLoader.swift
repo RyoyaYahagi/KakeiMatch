@@ -32,6 +32,9 @@ struct KMMigrationFixture: Decodable, Sendable {
 @MainActor enum KMFixtureLoader {
     enum Scenario: String, CaseIterable, Sendable {
         case migration, populated, empty, budgetWarning = "budget-warning", receipt, receiptApplied = "receipt-applied", reconciliation, payroll
+        /// 照合と同じ明細に、履歴のグループ分け（2か月×2枚のカード）を確かめるための置き直しを足したもの。
+        case reconciliationHistory = "reconciliation-history"
+        var seedsReconciliation: Bool { self == .reconciliation || self == .reconciliationHistory }
     }
     static func document(bundle: Bundle = .main) throws -> KMMigrationFixture {
         let value = try KMJSON.decoder().decode(KMMigrationFixture.self, from: resource("migration", bundle: bundle))
@@ -42,14 +45,31 @@ struct KMMigrationFixture: Decodable, Sendable {
         guard let scenario = Scenario(rawValue: name) else { throw KMDataError.invalidData("fixture名が不正です: \(name)") }
         let fixture = try document(bundle: bundle)
         let store = try makeStore(fixture, scenario: scenario)
-        if scenario == .reconciliation {
+        if scenario.seedsReconciliation {
             var service = KMLocalReconciliation(statements: store.statementValues, imports: store.importValues,
                 transactions: store.transactionValues, accounts: store.accountValues, categories: store.categoryValues)
             let run = try service.run(id: "fixture-run", at: fixture.now)
             store.runValues = [run]; store.resolutionValues = service.resolutions
             store.transactionValues = service.transactions; store.reconciliationState = service
+            if scenario == .reconciliationHistory { spreadMatchedStatements(in: store) }
         }
         return KMRepositories(inMemory: store, referenceDate: fixture.now, fixtureName: name)
+    }
+    /// 一致済みの4件（明細1・3・4・6）を、2026年10月と9月 × PayPayカードと楽天カードに置き直す。照合の結果は変えない。
+    private static func spreadMatchedStatements(in store: KMInMemoryStore) {
+        let placements: [String: (provider: KMStatementProvider, date: String)] = [
+            "fixture-statement-1": (.paypayCard, "2026-10-03"),
+            "fixture-statement-3": (.rakutenCard, "2026-10-07"),
+            "fixture-statement-4": (.paypayCard, "2026-09-28"),
+            "fixture-statement-6": (.rakutenCard, "2026-09-20"),
+        ]
+        store.statementValues = store.statementValues.map { statement in
+            guard let place = placements[statement.id] else { return statement }
+            var moved = statement
+            moved.provider = place.provider
+            moved.usedDate = KMDate(rawValue: place.date)
+            return moved
+        }
     }
     static func launch(arguments: [String] = ProcessInfo.processInfo.arguments, bundle: Bundle = .main) throws -> KMRepositories {
         #if DEBUG
@@ -138,7 +158,7 @@ struct KMMigrationFixture: Decodable, Sendable {
                 classificationAttempt: nil, aiSuggestion: .init(source: .unclassified), confirmedValue: value,
                 registration: .init(status: .applied, actualTransactionId: "fixture-transaction-receipt"))]
         }
-        if scenario == .reconciliation {
+        if scenario.seedsReconciliation {
             let importId = "fixture-statement-import"
             store.importValues = [KMLocalRecord(id: importId, kind: .statementImport,
                 value: KMStatementImport(provider: .paypayCard, fileHash: String(repeating: "0", count: 64), encoding: "utf-8",
