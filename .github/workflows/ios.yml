@@ -57,7 +57,13 @@ jobs:
     # Labeled runs build only for ready-to-merge, so other label changes do not use a macOS runner.
     if: ${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ready-to-merge') }}
     runs-on: macos-26
-    timeout-minutes: 15
+    # 5 minutes more than the build alone, for the unit tests that run here on pull requests without ready-to-merge.
+    timeout-minutes: 20
+    env:
+      # ui-tests (and its shard 0, which runs the Swift Testing unit tests) is skipped on a pull request without
+      # ready-to-merge. Run the unit tests in this job then, so a unit test that fails is caught on every pull request.
+      # With the label, on pushes to main and on manual runs, shard 0 runs them, so they are not run twice.
+      RUN_UNIT_TESTS_IN_BUILD: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ready-to-merge') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -234,6 +240,10 @@ jobs:
             -resultBundlePath Build.xcresult build-for-testing \
             -enableCodeCoverage NO \
             CODE_SIGNING_ALLOWED=NO IgnoreFileSystemDeviceInodeChanges=YES
+      # Boot the simulator only after the build, so the boot does not slow it down; it overlaps the packaging below.
+      - name: Start simulator in background for the unit tests
+        if: env.RUN_UNIT_TESTS_IN_BUILD == 'true'
+        run: bash scripts/ci-simulator.sh start
       - name: Package test products preserving permissions and symlinks
         run: tar -czf test-products.tar.gz -C DerivedData/Build Products
       - uses: actions/upload-artifact@v4
@@ -257,6 +267,28 @@ jobs:
           path: apps/ios/Build.xcresult
           if-no-files-found: warn
           retention-days: 14
+      # The same invocation as shard 0 of ui-tests (KakeiMatchTests only; KakeiMatchCoreTests already ran in swift test above).
+      - name: Swift Testing (pull requests without UI tests)
+        id: unit-tests
+        if: env.RUN_UNIT_TESTS_IN_BUILD == 'true'
+        timeout-minutes: 10
+        run: |
+          bash scripts/ci-simulator.sh wait
+          xctestruns=(DerivedData/Build/Products/*.xctestrun)
+          test "${#xctestruns[@]}" -eq 1
+          xcodebuild -xctestrun "${xctestruns[0]}" -destination "$DESTINATION" \
+            -resultBundlePath UnitTests.xcresult -parallel-testing-enabled NO \
+            -enableCodeCoverage NO \
+            -only-testing:KakeiMatchTests test-without-building
+      # Like the shard 0 upload, a passing run skips this diagnostic upload.
+      - name: Upload unit test results
+        if: failure() && env.RUN_UNIT_TESTS_IN_BUILD == 'true' && steps.unit-tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-unit-test-results-attempt-${{ github.run_attempt }}
+          path: apps/ios/UnitTests.xcresult
+          if-no-files-found: warn
+          retention-days: 14
       # Index.noindex is large and unused by xcodebuild; remove it before saving.
       # Save only on pushes to main so PR runs reuse main's warm cache without growing
       # total repository cache usage. Reuse the primary key computed during restore so
@@ -275,6 +307,7 @@ jobs:
 
   # Shard 0 also runs the Swift Testing unit tests on its simulator. A separate job
   # waited for another macOS runner and booted another simulator for about two minutes of tests.
+  # On a pull request without ready-to-merge, ui-tests is skipped; the build job runs the unit tests then (RUN_UNIT_TESTS_IN_BUILD).
   # Shards start after build completes (needs: build), so they do not hold macOS runners while waiting for build artifacts.
   # The shard list is fixed to UI_SHARD_COUNT; build fails if the matrix, UI_SHARD_COUNT and ui-shards.json disagree.
   # On pull requests, ui-tests runs only with the ready-to-merge label (a skipped job uses no macOS runner).
