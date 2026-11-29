@@ -10,7 +10,7 @@ import { sqliteD1 } from "./test-support/sqlite-d1";
 const origin = "https://guest.example.test";
 const secret = "synthetic-guest-signing-secret";
 const now = Date.parse("2026-10-06T03:00:00Z") / 1000;
-const limits: FlowLimits = { guestDaily: 5, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+const limits: FlowLimits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
 
 let sqlite: DatabaseSync;
 let db: AccountD1Binding;
@@ -53,13 +53,13 @@ describe("guest AI", () => {
 
     await reserveFlow(db, guestId(), crypto.randomUUID(), "mac", now, limits, "receipt", "address");
     sqlite.exec("UPDATE ai_receipt_flows SET dispatched = 1");
-    expect(await usageSummary(db, guestId(), now, env)).toEqual({ plan: "guest", period: "day", day: "2026-10-06", used: 1, limit: 5, remaining: 4 });
+    expect(await usageSummary(db, guestId(), now, env)).toEqual({ plan: "guest", period: "day", day: "2026-10-06", used: 1, limit: 3, remaining: 2 });
   });
 
-  it("allows five receipts per guest per Tokyo day and twenty per address", async () => {
+  it("allows three receipts per guest per Tokyo day and twenty per address", async () => {
     await guestSecret(); const first = guestId();
     const reserve = (user: string, address: string, at = now) => reserveFlow(db, user, crypto.randomUUID(), "mac", at, limits, "receipt", address);
-    for (let index = 0; index < 5; index++) expect(await reserve(first, "address-a")).toBe("reserved");
+    for (let index = 0; index < 3; index++) expect(await reserve(first, "address-a")).toBe("reserved");
     expect(await reserve(first, "address-a")).toBe("ai_quota_exceeded");
     // A flow the provider answered with an error status gives its slot back.
     const failed = (sqlite.prepare("SELECT flow_id FROM ai_receipt_flows WHERE user_id = ? LIMIT 1").get(first) as { flow_id: string }).flow_id;
@@ -70,10 +70,13 @@ describe("guest AI", () => {
     expect(await reserve(first, "address-a", Date.parse("2026-10-06T15:00:00Z") / 1000)).toBe("reserved");
 
     // New guests from one address still stop at the address cap.
-    for (let guest = 0; guest < 4; guest++) {
+    for (let guest = 0; guest < 6; guest++) {
       await guestSecret(`198.51.100.${guest}`);
-      for (let index = 0; index < 5; index++) expect(await reserve(guestId(), "address-b")).toBe("reserved");
+      for (let index = 0; index < 3; index++) expect(await reserve(guestId(), "address-b")).toBe("reserved");
     }
+    await guestSecret("198.51.100.6");
+    for (let index = 0; index < 2; index++) expect(await reserve(guestId(), "address-b")).toBe("reserved");
+    expect(await reserve(guestId(), "address-b")).toBe("ai_quota_exceeded");
     await guestSecret("198.51.100.9");
     expect(await reserve(guestId(), "address-b")).toBe("ai_quota_exceeded");
     expect(await reserve(guestId(), "address-c")).toBe("reserved");

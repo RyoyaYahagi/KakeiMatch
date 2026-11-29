@@ -38,7 +38,7 @@ enum KMAPIError: Error, Equatable, Sendable {
         case .authenticationRequired, .nativeAuthenticationRequired:
             "AI機能を利用できませんでした。レシートは端末に保存されています。手で入力して続けられます。"
         case .quotaExceeded:
-            isGuest ? "今日のAI読み取り（登録なしで1日5回）を使い切りました。明日の0時に戻ります。手で入力して続けられます。" : "AI利用上限に達しました。手動で入力できます。"
+            isGuest ? "今日のAI読み取り（登録なしで1日3回）を使い切りました。明日の0時に戻ります。手で入力して続けられます。" : "AI利用上限に達しました。手動で入力できます。"
         case .rateLimited: "AIへの要求が集中しています。しばらく待つか、手動で入力してください。"
         case .invalidResponse: "AIの応答を確認できませんでした。もう一度お試しください。"
         case .invalidFlow: "この読み取りのカテゴリ提案は終了しました。手動で選ぶか、AIで読み取り直してください。"

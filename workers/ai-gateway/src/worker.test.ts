@@ -42,7 +42,7 @@ const fetchOk = (value: unknown, status = 200): typeof fetch => vi.fn(async (_ur
   }
   return Response.json(value, { status });
 }) as typeof fetch;
-const limits = { guestDaily: 5, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+const limits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
 const migrations = ["0001_auth.sql", "0002_entitlements_usage.sql", "0003_receipt_ai_flows.sql", "0004_ai_provider_costs.sql", "0005_ai_global_guardrails.sql", "0006_contact_submissions.sql", "0007_account_deletion.sql", "0014_guest_ai.sql", "0015_uncounted_provider_errors.sql", "0016_category_suggestion_flows.sql", "0017_jev_upstream_circuits.sql"].map(name => readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
 function sqliteDb() {
   const sqlite = new DatabaseSync(":memory:");
@@ -172,15 +172,15 @@ describe.each(["SQLite", "D1"])("AI gateway receipt flows with %s", mode => {
     // Account check, admission, entitlement, reservation, dispatch, completion and the category grant.
     expect(roundTrips).toBe(7);
   });
-  it("counts an explicit reanalysis as a new flow and reports the daily Free cap of 5 without a grant", async () => {
+  it("counts an explicit reanalysis as a new flow and reports the daily Free cap of 3 without a grant", async () => {
     expect((await gemini()).status).toBe(200);
     expect((await gemini()).status).toBe(200);
-    expect(await usage()).toMatchObject({ used: 2, limit: 5, remaining: 3, plan: "free", period: "day", day: "2026-09-30" });
+    expect(await usage()).toMatchObject({ used: 2, limit: 3, remaining: 1, plan: "free", period: "day", day: "2026-09-30" });
   });
-  it("stops an account without a grant after five receipts a day, not thirty a month", async () => {
-    for (let i = 0; i < 5; i++) expect((await gemini()).status).toBe(200);
+  it("stops an account without a grant after three receipts a day, not thirty a month", async () => {
+    for (let i = 0; i < 3; i++) expect((await gemini()).status).toBe(200);
     expect((await gemini()).status).toBe(429);
-    expect(await usage()).toMatchObject({ used: 5, limit: 5, remaining: 0, period: "day" });
+    expect(await usage()).toMatchObject({ used: 3, limit: 3, remaining: 0, period: "day" });
     expect((await gemini(crypto.randomUUID(), now + 86_400)).status).toBe(200);
   });
   it("reserves quota atomically under concurrent distinct and duplicate flows", async () => {
@@ -318,7 +318,7 @@ describe.each(["SQLite", "D1"])("AI gateway receipt flows with %s", mode => {
     expect(await guestDayUsage(db, "synthetic-user", day)).toBe(1);
     expect(await reserveFlow(db, "synthetic-user", crypto.randomUUID(), "receipt-mac", now, onePerGuestDay, "receipt", "usage-address-a")).toBe("ai_quota_exceeded");
 
-    const onePerAddress = { ...limits, guestDaily: 5, guestAddressDaily: 1 };
+    const onePerAddress = { ...limits, guestDaily: 3, guestAddressDaily: 1 };
     expect(await reserveCategorySuggestionFlow(db, "synthetic-user", crypto.randomUUID(), "mac-c", now, onePerAddress, "shared-address")).toBe("reserved");
     expect(await reserveCategorySuggestionFlow(db, "other-user", crypto.randomUUID(), "mac-d", now, onePerAddress, "shared-address")).toBe("ai_quota_exceeded");
   });

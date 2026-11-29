@@ -68,7 +68,7 @@ POST /api/native/ai/token {challengeId,keyId,assertion}
 
 用途・鍵・セッションはchallenge行に固定されます。別用途や別セッションのchallengeで交換できません。署名を検証してからcounterを比較更新し、競合した要求は失敗扱いにします。
 
-ゲスト作成は `guest_devices` に記録します。接続元あたり1日10件（`GUEST_CREATIONS_PER_ADDRESS_DAILY`）に制限し、接続元の生IPは保存せず、暦日別のHMACを使います。鍵ごとにguest userは1つです。鍵がアカウントに結び付いている場合、利用主体はそのアカウントで、新しいguest userは作りません。付与のない利用主体は、Asia/Tokyoの暦日で1日5回まで数えます。ネイティブにはWeb用のguest secretを発行しません。レシートの1日5回、接続元の1日20回、全体費用・緊急停止も既存処理を通るため維持されます。[実装: native-auth.ts / guest-ai.ts / receipt-ai-usage.ts / worker.ts]
+ゲスト作成は `guest_devices` に記録します。接続元あたり1日10件（`GUEST_CREATIONS_PER_ADDRESS_DAILY`）に制限し、接続元の生IPは保存せず、暦日別のHMACを使います。鍵ごとにguest userは1つです。鍵がアカウントに結び付いている場合、利用主体はそのアカウントで、新しいguest userは作りません。付与のない利用主体は、Asia/Tokyoの暦日で1日3回まで数えます。ネイティブにはWeb用のguest secretを発行しません。レシートの1日3回、接続元の1日20回、全体費用・緊急停止も既存処理を通るため維持されます。[実装: native-auth.ts / guest-ai.ts / receipt-ai-usage.ts / worker.ts]
 
 ### 認証後のAPI
 

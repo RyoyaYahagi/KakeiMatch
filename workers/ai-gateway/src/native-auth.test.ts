@@ -314,17 +314,17 @@ describe('native authentication HTTP boundary and D1 effects', () => {
     }
   });
 
-  it('retains guest daily-five and address-twenty quotas through the actual native AI dispatch path', async () => {
+  it('retains guest daily-three and address-twenty quotas through the actual native AI dispatch path', async () => {
     await registerKey();
     const session = await (await guestLogin()).json() as { sessionToken: string };
     const user = (sqlite.prepare('SELECT guest_user_id FROM native_app_keys').get() as { guest_user_id: string }).guest_user_id;
-    const limits: FlowLimits = { guestDaily: 5, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+    const limits: FlowLimits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
     const address = await addressDayMac(secret, request('/api/native/ai/gemini'), now);
-    for (let index = 0; index < 5; index++) expect(await reserveFlow(env.ACCOUNT_DB!, user, crypto.randomUUID(), 'mac', now, limits, 'receipt', address)).toBe('reserved');
+    for (let index = 0; index < 3; index++) expect(await reserveFlow(env.ACCOUNT_DB!, user, crypto.randomUUID(), 'mac', now, limits, 'receipt', address)).toBe('reserved');
     sqlite.exec('UPDATE ai_receipt_flows SET dispatched=1');
     const native = { authorization: `Native ${session.sessionToken}` };
     const usage = await run('/api/native/ai/usage', undefined, native);
-    expect(await usage.json()).toEqual({ plan: 'guest', period: 'day', day: dayKey(now), used: 5, limit: 5, remaining: 0, supportId: user });
+    expect(await usage.json()).toEqual({ plan: 'guest', period: 'day', day: dayKey(now), used: 3, limit: 3, remaining: 0, supportId: user });
     const tokenChallenge = await (await issueChallenge('token', keyId, native)).json() as { challengeId: string };
     const access = await (await run('/api/native/ai/token', { challengeId: tokenChallenge.challengeId, keyId, assertion: 'proof' }, native)).json() as { token: string };
     env.GEMINI_API_KEY = 'synthetic-provider-key';
@@ -337,11 +337,12 @@ describe('native authentication HTTP boundary and D1 effects', () => {
     expect(await rejected.json()).toEqual({ error: 'ai_quota_exceeded' });
     // Same guest can have no own quota usage and still be stopped by other guests on this address.
     sqlite.prepare('DELETE FROM ai_receipt_flows').run();
-    for (let guest = 0; guest < 4; guest++) {
+    for (let guest = 0; guest < 7; guest++) {
       const other = `address-guest-${guest}`;
       sqlite.prepare('INSERT INTO user(id,name,email,createdAt,updatedAt) VALUES (?,?,?,1,1)').run(other, 'Synthetic', `${other}@example.invalid`);
       sqlite.prepare('INSERT INTO guest_devices(user_id,secret_hash,created_at,created_day,created_ip_day_mac,last_used_at) VALUES (?,?,?,?,?,?)').run(other, `address-hash-${guest}`, now, dayKey(now), address, now);
-      for (let index = 0; index < 5; index++) expect(await reserveFlow(env.ACCOUNT_DB!, other, crypto.randomUUID(), 'mac', now, limits, 'receipt', address)).toBe('reserved');
+      const count = guest < 6 ? 3 : 2;
+      for (let index = 0; index < count; index++) expect(await reserveFlow(env.ACCOUNT_DB!, other, crypto.randomUUID(), 'mac', now, limits, 'receipt', address)).toBe('reserved');
     }
     sqlite.exec('UPDATE ai_receipt_flows SET dispatched=1');
     const addressRejected = await handleNativeRequest(receipt(), env, { nowSeconds: () => now, fetchImpl: provider });

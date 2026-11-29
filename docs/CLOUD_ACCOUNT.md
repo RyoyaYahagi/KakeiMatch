@@ -24,7 +24,7 @@ Passkey・招待・回復・アカウント削除のAPIは退役しました（`
 
 ## AI entitlementと利用量
 
-planは `free`、`pro`、`family` です（`family` は内部IDで、利用者に表示する名前は「Plus」です）。新規の利用主体には付与（entitlement）がなく、AIは1日5回（Asia/Tokyoの暦日、`AI_GUEST_DAILY_LIMIT`）で数えます。付与は運用者が `account:set-plan` で書き込みます。
+planは `free`、`pro`、`family` です（`family` は内部IDで、利用者に表示する名前は「Plus」です）。新規の利用主体には付与（entitlement）がなく、AIは1日3回（Asia/Tokyoの暦日、`AI_GUEST_DAILY_LIMIT`）で数えます。付与は運用者が `account:set-plan` で書き込みます。
 
 月間上限で数えるのは、有効なStoreKit購入がある利用者と、有料の付与（`pro`・`family`）がある利用者だけです。`free` の付与は月間上限を読まず、日次上限で数えます。`account:set-plan <id> free` は付与を消すため、「付与なし」と同じ扱いになります。`pro` は `AI_PRO_MONTHLY_LIMIT` を月間上限として書き込みます。`pro` の上限を `0` にすると、有効な購入がない利用者は0/月で止まります。有効な購入がある場合は購入が優先されます。proとPlus（`family`）はclientから設定できません。課金処理はこのIssueの範囲外です。
 
@@ -40,7 +40,7 @@ Plusは月間AI利用量の上限を持ちません。無制限は月間product 
 
 ## 登録なしのAI利用（ゲスト）
 
-アカウントを作らなくても、端末ごとにAIを1日5回（Asia/Tokyoの暦日、`AI_GUEST_DAILY_LIMIT`）使えます。ゲストは `POST /api/native/guest` でApp Attestを検証して作られ、通常のネイティブセッションと同じ経路でAI tokenを得ます。ゲストは `user` 行とネイティブセッションだけを持ち、利用量・費用の記録は利用主体と同じ表に付きます。Web版のゲスト作成（Turnstile）は退役しました。
+アカウントを作らなくても、端末ごとにAIを1日3回（Asia/Tokyoの暦日、`AI_GUEST_DAILY_LIMIT`）使えます。ゲストは `POST /api/native/guest` でApp Attestを検証して作られ、通常のネイティブセッションと同じ経路でAI tokenを得ます。ゲストは `user` 行とネイティブセッションだけを持ち、利用量・費用の記録は利用主体と同じ表に付きます。Web版のゲスト作成（Turnstile）は退役しました。
 
 いたずら防止として、接続元アドレスごとに1日のゲスト作成を10件、ゲストのレシート読み取りを合計20回までにします。アドレスは保存せず、暦日を鍵に含めたHMACだけを保存するため、元のアドレスへ戻せず、日をまたいで結び付けられません。全体の費用上限（下記）は最後の歯止めとして働きます。
 

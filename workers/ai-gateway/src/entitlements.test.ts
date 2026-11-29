@@ -12,7 +12,7 @@ import { sqliteD1 } from './test-support/sqlite-d1';
 import { usageSummary, type AccountD1Binding, type GatewayEnv } from './worker';
 
 const NOW = Math.floor(Date.parse('2026-10-06T03:00:00Z') / 1000);
-const LIMITS: FlowLimits = { guestDaily: 5, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+const LIMITS: FlowLimits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
 const PRODUCT_PLANS = JSON.stringify({
   'jp.kakeimatch.pro.monthly': { plan: 'pro', monthlyAiLimit: 100 },
   'jp.kakeimatch.family.monthly': { plan: 'family', monthlyAiLimit: null },
@@ -186,15 +186,15 @@ describe('resolveEffectiveEntitlement and quota wiring', () => {
     expect(await resolveEffectiveEntitlement(db, 'free-grant', NOW, env)).toEqual({
       period: 'day',
       plan: 'free',
-      dailyLimit: 5,
+      dailyLimit: 3,
     });
     expect(await usageSummary(db, 'free-grant', NOW, env)).toEqual({
       plan: 'free',
       period: 'day',
       day: '2026-10-06',
       used: 0,
-      limit: 5,
-      remaining: 5,
+      limit: 3,
+      remaining: 3,
     });
     expect(await reserveFlow(db, 'free-grant', crypto.randomUUID(), 'mac', NOW, LIMITS, 'receipt', 'addr', env)).toBe('reserved');
 
@@ -202,7 +202,7 @@ describe('resolveEffectiveEntitlement and quota wiring', () => {
     expect(await resolveEffectiveEntitlement(db, 'no-grant', NOW, env)).toEqual({
       period: 'day',
       plan: 'free',
-      dailyLimit: 5,
+      dailyLimit: 3,
     });
   });
 
@@ -246,7 +246,7 @@ describe('resolveEffectiveEntitlement and quota wiring', () => {
     expect(await resolveEffectiveEntitlement(db, 'ineligible', NOW, env)).toEqual({
       period: 'day',
       plan: 'free',
-      dailyLimit: 5,
+      dailyLimit: 3,
     });
 
     seedUser('unconfigured-sub');
@@ -254,7 +254,7 @@ describe('resolveEffectiveEntitlement and quota wiring', () => {
     expect(await resolveEffectiveEntitlement(db, 'unconfigured-sub', NOW, { ...env, STOREKIT_PRODUCT_PLANS_JSON: undefined })).toEqual({
       period: 'day',
       plan: 'free',
-      dailyLimit: 5,
+      dailyLimit: 3,
     });
   });
 });
