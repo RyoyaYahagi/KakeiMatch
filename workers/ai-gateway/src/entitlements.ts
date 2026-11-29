@@ -24,7 +24,7 @@ export type EffectiveEntitlement =
   | { period: 'day'; plan: 'free'; dailyLimit: number }
   | { period: 'month'; plan: Plan; monthlyAiLimit: number | null };
 
-const DEFAULT_GUEST_DAILY_AI_LIMIT = 5;
+const DEFAULT_GUEST_DAILY_AI_LIMIT = 3;
 const PLAN_RANK: Record<Plan, number> = { free: 0, pro: 1, family: 2 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -109,7 +109,7 @@ type SubscriptionRow = { environment: string; productId: string };
  * - Overrides:
  *   1. Valid StoreKit purchases take precedence over manual monthly_ai_limit = 0 (suspension).
  *   2. No manual grant or manual plan = 'free' (without a valid StoreKit purchase) uses the
- *      daily free cap (AI_GUEST_DAILY_LIMIT, default 5/day) rather than 0/month.
+ *      daily free cap (AI_GUEST_DAILY_LIMIT, default 3/day) rather than 0/month.
  *   3. Paid manual grants ('pro'/'family') with monthly_ai_limit = 0 stay stopped at 0/month
  *      when there is no valid StoreKit purchase.
  */

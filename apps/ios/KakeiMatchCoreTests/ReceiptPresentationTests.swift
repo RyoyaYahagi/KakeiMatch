@@ -147,9 +147,9 @@ struct ReceiptPresentationTests {
 
     @Test func readingFailureNamesTheLimitWithoutTheRetakeAdvice() {
         let view = KMReceiptPresentation.readingFailure(code: "quota",
-            message: "今日のAI読み取り（登録なしで1日5回）を使い切りました。明日の0時に戻ります。")
+            message: "今日のAI読み取り（登録なしで1日3回）を使い切りました。明日の0時に戻ります。")
         #expect(view.title == "! AIの読み取り回数の上限です")
-        #expect(view.message == "今日のAI読み取り（登録なしで1日5回）を使い切りました。明日の0時に戻ります。")
+        #expect(view.message == "今日のAI読み取り（登録なしで1日3回）を使い切りました。明日の0時に戻ります。")
         #expect(!view.photoProblem)
         #expect(!view.message.contains("ぼやけや反射"))
         #expect(!view.accountAction)
@@ -157,9 +157,9 @@ struct ReceiptPresentationTests {
 
     @Test func readingFailureDoesNotAddSignInHintWhenAGuestReachesTheLimit() {
         let view = KMReceiptPresentation.readingFailure(code: "quota",
-            message: "今日のAI読み取り（1日5回）を使い切りました。", guest: true)
+            message: "今日のAI読み取り（1日3回）を使い切りました。", guest: true)
         #expect(view.title == "! AIの読み取り回数の上限です")
-        #expect(view.message == "今日のAI読み取り（1日5回）を使い切りました。")
+        #expect(view.message == "今日のAI読み取り（1日3回）を使い切りました。")
         #expect(!view.message.contains("ログイン"))
         #expect(!view.photoProblem)
         #expect(!view.accountAction)

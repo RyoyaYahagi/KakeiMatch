@@ -10,7 +10,7 @@ struct NativeAuthModelTests {
         await model.refresh()
         #expect(model.phase == .signedOut)
         #expect(model.usageSummary == KMNativeAuthPresentation.signedOutFreeUsage)
-        #expect(model.settingsRowValue == "1日5回まで")
+        #expect(model.settingsRowValue == "1日3回まで")
         #expect(model.usageFraction == nil)
         #expect(model.supportId == nil)
     }

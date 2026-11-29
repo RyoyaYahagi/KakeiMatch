@@ -97,7 +97,7 @@ describe('native auth on local D1', () => {
 
   it('counts a key bound to an account against its entitlement, and only the daily cap without one', async () => {
     const { db, run } = await makeFixture(fixedNow);
-    const limits = { guestDaily: 5, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+    const limits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
     await db.prepare('INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES (?,?,?,?,?,?)')
       .bind('synthetic-account', 'Synthetic Member', 'member@example.invalid', 1, fixedNow * 1000, fixedNow * 1000).run();
     await db.prepare('UPDATE native_app_keys SET account_user_id=? WHERE key_id=?').bind('synthetic-account', keyId).run();
@@ -106,35 +106,35 @@ describe('native auth on local D1', () => {
     expect(await db.prepare('SELECT user_id, identity FROM native_sessions').first()).toEqual({ user_id: 'synthetic-account', identity: 'guest' });
     expect(await db.prepare('SELECT guest_user_id FROM native_app_keys WHERE key_id=?').bind(keyId).first()).toEqual({ guest_user_id: null });
     const usage = async () => (await run('/api/native/ai/usage', undefined, `Native ${session.sessionToken}`)).json();
-    expect(await usage()).toEqual({ plan: 'free', period: 'day', day: dayKey(fixedNow), used: 0, limit: 5, remaining: 5, supportId: 'synthetic-account' });
-    for (let index = 0; index < 5; index++) expect(await reserveFlow(db, 'synthetic-account', crypto.randomUUID(), `mac-${index}`, fixedNow, limits, 'receipt', 'address')).toBe('reserved');
+    expect(await usage()).toEqual({ plan: 'free', period: 'day', day: dayKey(fixedNow), used: 0, limit: 3, remaining: 3, supportId: 'synthetic-account' });
+    for (let index = 0; index < 3; index++) expect(await reserveFlow(db, 'synthetic-account', crypto.randomUUID(), `mac-${index}`, fixedNow, limits, 'receipt', 'address')).toBe('reserved');
     await db.prepare('UPDATE ai_receipt_flows SET dispatched=1').run();
-    expect(await usage()).toMatchObject({ used: 5, remaining: 0 });
-    expect(await reserveFlow(db, 'synthetic-account', crypto.randomUUID(), 'mac-5', fixedNow, limits, 'receipt', 'address')).toBe('ai_quota_exceeded');
+    expect(await usage()).toMatchObject({ used: 3, remaining: 0 });
+    expect(await reserveFlow(db, 'synthetic-account', crypto.randomUUID(), 'mac-3', fixedNow, limits, 'receipt', 'address')).toBe('ai_quota_exceeded');
     // An explicit entitlement replaces the daily cap with its monthly limit.
     await db.prepare("INSERT INTO account_entitlements(user_id,plan,monthly_ai_limit,updated_at) VALUES ('synthetic-account','pro',10,?)").bind(fixedNow).run();
-    expect(await reserveFlow(db, 'synthetic-account', crypto.randomUUID(), 'mac-6', fixedNow, limits, 'receipt', 'address')).toBe('reserved');
+    expect(await reserveFlow(db, 'synthetic-account', crypto.randomUUID(), 'mac-4', fixedNow, limits, 'receipt', 'address')).toBe('reserved');
     await db.prepare('UPDATE ai_receipt_flows SET dispatched=1').run();
-    expect(await usage()).toMatchObject({ plan: 'pro', period: 'month', used: 6, limit: 10, remaining: 4, supportId: 'synthetic-account' });
+    expect(await usage()).toMatchObject({ plan: 'pro', period: 'month', used: 4, limit: 10, remaining: 6, supportId: 'synthetic-account' });
   });
 
   it('keeps the guest daily cap for a key that has no account', async () => {
     const { db, run } = await makeFixture(fixedNow);
-    const limits = { guestDaily: 5, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+    const limits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
     const session = await guestSignIn(run);
     const guest = await db.prepare('SELECT guest_user_id FROM native_app_keys WHERE key_id=?').bind(keyId).first<{ guest_user_id: string }>();
     expect(guest?.guest_user_id).toMatch(/^[0-9a-f-]{36}$/);
-    for (let index = 0; index < 5; index++) expect(await reserveFlow(db, guest!.guest_user_id, crypto.randomUUID(), `mac-${index}`, fixedNow, limits, 'receipt', 'address')).toBe('reserved');
+    for (let index = 0; index < 3; index++) expect(await reserveFlow(db, guest!.guest_user_id, crypto.randomUUID(), `mac-${index}`, fixedNow, limits, 'receipt', 'address')).toBe('reserved');
     await db.prepare('UPDATE ai_receipt_flows SET dispatched=1').run();
     expect(await (await run('/api/native/ai/usage', undefined, `Native ${session.sessionToken}`)).json())
-      .toEqual({ plan: 'guest', period: 'day', day: dayKey(fixedNow), used: 5, limit: 5, remaining: 0, supportId: guest!.guest_user_id });
-    expect(await reserveFlow(db, guest!.guest_user_id, crypto.randomUUID(), 'mac-5', fixedNow, limits, 'receipt', 'address')).toBe('ai_quota_exceeded');
-    expect(await reserveCategorySuggestionFlow(db, guest!.guest_user_id, crypto.randomUUID(), 'cat-mac-5', fixedNow, limits, 'address')).toBe('ai_quota_exceeded');
+      .toEqual({ plan: 'guest', period: 'day', day: dayKey(fixedNow), used: 3, limit: 3, remaining: 0, supportId: guest!.guest_user_id });
+    expect(await reserveFlow(db, guest!.guest_user_id, crypto.randomUUID(), 'mac-3', fixedNow, limits, 'receipt', 'address')).toBe('ai_quota_exceeded');
+    expect(await reserveCategorySuggestionFlow(db, guest!.guest_user_id, crypto.randomUUID(), 'cat-mac-3', fixedNow, limits, 'address')).toBe('ai_quota_exceeded');
   });
 
   it('applies the monthly entitlement limit to a guest-origin user with an entitlement row', async () => {
     const { db, run } = await makeFixture(fixedNow);
-    const limits = { guestDaily: 5, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+    const limits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
     const session = await guestSignIn(run);
     const guest = await db.prepare('SELECT guest_user_id FROM native_app_keys WHERE key_id=?').bind(keyId).first<{ guest_user_id: string }>();
     const guestUserId = guest!.guest_user_id;

@@ -35,7 +35,7 @@ struct NativeAuthPresentationTests {
     }
 
     @Test func nativeGuidanceExplainsLocalUseWithoutAccountPrompts() {
-        #expect(KMNativeAuthPresentation.signedOutFreeUsage.contains("1日5回"))
+        #expect(KMNativeAuthPresentation.signedOutFreeUsage.contains("1日3回"))
         #expect(KMNativeAuthPresentation.usageLead.contains("正規のアプリ"))
         #expect(KMNativeAuthPresentation.usageLead.contains("家計データは保存しません"))
         #expect(KMNativeAuthPresentation.usageLead.contains("家計簿の閲覧や編集"))

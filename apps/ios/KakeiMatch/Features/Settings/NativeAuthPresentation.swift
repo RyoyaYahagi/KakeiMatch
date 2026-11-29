@@ -12,10 +12,10 @@ enum KMNativeAuthPresentation {
     static let usageLoading = "利用状況を読み込んでいます…"
     static let usageUnavailable = "利用状況を取得できません。オンラインで再度お試しください。"
     static let guestUsageUnavailable = "今日の利用回数を取得できません。オンラインで再度お試しください。"
-    static let signedOutFreeUsage = "AIの読み取りを1日5回まで使えます。"
-    static let signedOutRowValue = "1日5回まで"
+    static let signedOutFreeUsage = "AIの読み取りを1日3回まで使えます。"
+    static let signedOutRowValue = "1日3回まで"
     static let usageLead = "初めてAIを使う時だけ、この端末が正規のアプリかを確かめます。サーバーに記録するのはAIの利用回数だけで、家計データは保存しません。家計簿の閲覧や編集はこの端末で引き続き利用できます。"
-    static let usageExplanation = "レシートの読み取りとカテゴリ提案で1回です。読み取り直すと新たに1回使います。通常は1日5回までで、毎日午前0時（日本時間）に戻ります。プランがあるときは、プランの回数で、毎月1日の午前0時に戻ります。"
+    static let usageExplanation = "レシートの読み取りとカテゴリ提案で1回です。読み取り直すと新たに1回使います。通常は1日3回までで、毎日午前0時（日本時間）に戻ります。プランがあるときは、プランの回数で、毎月1日の午前0時に戻ります。"
     static let guestStartTitle = "確認しています"
     /// PWA `guest-ai.ts` bot-check lead. Native replaces Turnstile with App Attest,
     /// so only the reason for the check differs; the dialog shape stays the same.

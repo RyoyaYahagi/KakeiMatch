@@ -40,7 +40,7 @@ export default defineConfig(({ mode, isPreview }) => {
         APP_STORE_SERVER_API_KEY_ID: bindings.secret(),
         AI_EMERGENCY_STOP: bindings.secret(),
         AI_GUARDRAILS_JSON: bindings.secret(),
-        AI_GUEST_DAILY_LIMIT: bindings.text('5'),
+        AI_GUEST_DAILY_LIMIT: bindings.text('3'),
         GEMINI_API_KEY: bindings.secret(),
         GITHUB_ISSUES_TOKEN: bindings.secret(),
         GITHUB_ISSUES_REPOSITORY: bindings.text('RyoyaYahagi/KakeiMatch'),
