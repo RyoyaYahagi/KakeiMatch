@@ -1,3 +1,5 @@
+// Tests for the Muse export, which only the personal builds (Debug, Personal) contain. See project.yml KM_PERSONAL.
+#if KM_PERSONAL
 import Foundation
 import Testing
 @testable import KakeiMatch
@@ -52,3 +54,4 @@ struct MuseSnapshotRestoreRejectionTests {
         #expect(try store.profile().previous == profileBefore.previous)
     }
 }
+#endif

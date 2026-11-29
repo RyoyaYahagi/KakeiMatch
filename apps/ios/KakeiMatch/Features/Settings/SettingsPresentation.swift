@@ -11,7 +11,9 @@ struct KMSettingsRow: Identifiable, Equatable {
         case accounts
         case reconciliationAutoMatch
         case backup
+#if KM_PERSONAL
         case museExport
+#endif
         case ai
         case appInfo
         case copySupportId
@@ -77,6 +79,14 @@ enum KMSettingsPresentation {
         if let supportId = normalizedSupportId(supportId) {
             appRows.append(.init(id: "settings.supportId", title: "サポートID", value: supportId, destination: .copySupportId))
         }
+        // The Muse export row exists only in the personal builds; Release has no entry for it.
+        var dataRows: [KMSettingsRow] = [
+            .init(id: "settings.backup", title: "バックアップと復元", destination: .backup),
+        ]
+#if KM_PERSONAL
+        dataRows.append(.init(id: "settings.museExport", title: "AIアシスタント向けの書き出し", destination: .museExport))
+#endif
+        dataRows.append(.init(id: "settings.cleanup", title: "原本の整理・全削除", isDestructive: true))
         return [
             KMSettingsSection(title: "家計簿", rows: [
                 .init(id: "settings.categoryRules", title: "分類ルール", destination: .categoryRules),
@@ -87,11 +97,7 @@ enum KMSettingsPresentation {
                 .init(id: "settings.budget", title: "予算設定", destination: .budget),
                 .init(id: "settings.recurring", title: "定期登録", destination: .recurring),
             ]),
-            KMSettingsSection(title: "データ", rows: [
-                .init(id: "settings.backup", title: "バックアップと復元", destination: .backup),
-                .init(id: "settings.museExport", title: "AIアシスタント向けの書き出し", destination: .museExport),
-                .init(id: "settings.cleanup", title: "原本の整理・全削除", isDestructive: true),
-            ]),
+            KMSettingsSection(title: "データ", rows: dataRows),
             KMSettingsSection(title: "写真の読み取り", rows: [
                 .init(id: "settings.aiUsage", title: "利用状況", value: aiUsageValue, destination: .ai),
             ]),

@@ -1,3 +1,5 @@
+// Tests for the Muse export, which only the personal builds (Debug, Personal) contain. See project.yml KM_PERSONAL.
+#if KM_PERSONAL
 import Foundation
 import Testing
 @testable import KakeiMatch
@@ -482,3 +484,4 @@ struct MuseExportModelTests {
         #expect(KMMuseExportPresentation.appVersion(shortVersion: nil, build: "1") == nil)
     }
 }
+#endif

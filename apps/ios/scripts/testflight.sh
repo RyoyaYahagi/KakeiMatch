@@ -5,11 +5,18 @@ usage() {
   cat <<'USAGE'
 Usage: testflight.sh [options]
 
-Archive the current checkout in Release, export it for App Store Connect,
-and upload it to TestFlight. Builds whatever is checked out, so a branch can
-be sent before its pull request is merged.
+Archive the current checkout, export it for App Store Connect, and upload it
+to TestFlight. Builds whatever is checked out, so a branch can be sent before
+its pull request is merged.
 
 Options:
+  --flavor <release|personal>
+                          release (default) archives the Release configuration, the build that is
+                          submitted to App Review, without the Muse export. personal archives the
+                          Personal configuration for the owner's own devices, with the Muse export,
+                          and appends .9 to the build number (YYYYMMDDHHMM.9).
+                          Either way, the archive is checked with scripts/verify-build-flavor.sh
+                          before anything is exported or uploaded.
   --build-number <n>      CFBundleVersion to use. Default: Japan time (Asia/Tokyo) as YYYYMMDDHHMM.
   --work-dir <path>       Directory for the archive, ipa and logs.
                           Default: a new directory under ${TMPDIR:-/tmp}.
@@ -39,6 +46,7 @@ require_env() {
 build_number="$(TZ=Asia/Tokyo date +%Y%m%d%H%M)"
 work_dir=""
 upload=true
+flavor=release
 
 while (($# > 0)); do
   case "$1" in
@@ -50,6 +58,11 @@ while (($# > 0)); do
     --work-dir)
       (($# >= 2)) || fail_usage "--work-dir requires a path"
       work_dir="$2"
+      shift 2
+      ;;
+    --flavor)
+      (($# >= 2)) || fail_usage "--flavor requires release or personal"
+      flavor="$2"
       shift 2
       ;;
     --no-upload)
@@ -65,6 +78,16 @@ while (($# > 0)); do
       ;;
   esac
 done
+
+case "$flavor" in
+  release) configuration=Release ;;
+  personal)
+    configuration=Personal
+    # Personal builds are told apart from submitted ones by the .9 suffix of the build number.
+    [[ "$build_number" == *.9 ]] || build_number="${build_number}.9"
+    ;;
+  *) fail_usage "--flavor must be release or personal: $flavor" ;;
+esac
 
 [[ "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail_usage "build number must be 1-3 dot-separated integers"
 require_env KM_DEVELOPMENT_TEAM
@@ -102,7 +125,7 @@ cat > "$work_dir/export.plist" <<PLIST
 PLIST
 
 cd "$ios_dir"
-printf 'Commit %s, build %s, logs in %s\n' "$(git rev-parse --short HEAD)" "$build_number" "$work_dir"
+printf 'Commit %s, %s build %s, logs in %s\n' "$(git rev-parse --short HEAD)" "$flavor" "$build_number" "$work_dir"
 if [[ -n "$(git status --porcelain -- .)" ]]; then
   printf 'Warning: apps/ios has uncommitted changes; they are included in this build.\n' >&2
 fi
@@ -113,7 +136,7 @@ printf 'Archiving...\n'
 if ! xcodebuild archive \
   -project KakeiMatch.xcodeproj \
   -scheme KakeiMatch \
-  -configuration Release \
+  -configuration "$configuration" \
   -destination 'generic/platform=iOS' \
   -archivePath "$archive" \
   CODE_SIGNING_ALLOWED=YES \
@@ -123,6 +146,15 @@ if ! xcodebuild archive \
   "${auth[@]}" > "$work_dir/archive.log" 2>&1; then
   grep -E 'error:' "$work_dir/archive.log" | sort -u | head -20 >&2 || true
   printf 'Archive failed. See %s\n' "$work_dir/archive.log" >&2
+  exit 1
+fi
+
+# The flavor gate: a build that is not what it claims to be is stopped here, before export and upload.
+printf 'Verifying the %s build...\n' "$flavor"
+app="$archive/Products/Applications/KakeiMatch.app"
+if ! bash "$(dirname "${BASH_SOURCE[0]}")/verify-build-flavor.sh" "$app" "$flavor" > "$work_dir/verify.log" 2>&1; then
+  cat "$work_dir/verify.log" >&2
+  printf 'The archive is not a valid %s build. Nothing was exported or uploaded. See %s\n' "$flavor" "$work_dir/verify.log" >&2
   exit 1
 fi
 

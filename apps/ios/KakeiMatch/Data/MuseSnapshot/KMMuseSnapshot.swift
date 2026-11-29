@@ -1,3 +1,5 @@
+// Muse export: compiled only into the personal builds (Debug, Personal), never into Release. See project.yml KM_PERSONAL.
+#if KM_PERSONAL
 import Foundation
 
 /// JSON written for Muse. The format is fixed by docs/MUSE_SNAPSHOT_SCHEMA_V1.md.
@@ -182,3 +184,4 @@ struct KMMuseSnapshotCategory: Encodable, Equatable, Sendable {
         try container.encode(amountYen, forKey: .amountYen)
     }
 }
+#endif

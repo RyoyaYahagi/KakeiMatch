@@ -1,3 +1,5 @@
+// Muse export: compiled only into the personal builds (Debug, Personal), never into Release. See project.yml KM_PERSONAL.
+#if KM_PERSONAL
 import Foundation
 import Observation
 
@@ -266,3 +268,4 @@ private extension KMYearMonth {
         self.init(rawValue: String(format: "%04d-%02d", year, month))
     }
 }
+#endif

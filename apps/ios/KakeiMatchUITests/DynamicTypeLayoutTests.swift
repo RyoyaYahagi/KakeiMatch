@@ -46,6 +46,8 @@ final class DynamicTypeLayoutTests: XCTestCase {
         for _ in 0..<3 where !theme.isHittable { app.swipeUp() }
         assertTappable(theme, screen: screen)
 
+#if KM_PERSONAL
+        // (Only the personal builds have the Muse export; Release has no such row.)
         // The export page stacks each period label above its year and month pickers at
         // accessibility sizes, so the longest labels must still stay inside the screen.
         // The data section sits above 外観, which the previous step scrolled to.
@@ -69,6 +71,7 @@ final class DynamicTypeLayoutTests: XCTestCase {
         for _ in 0..<4 where !exportButton.isHittable { app.swipeUp(velocity: .slow) }
         assertTappable(exportButton, screen: screen)
         screenshot(app, named: "dynamic-type-xl-muse-export")
+#endif
     }
 
     @MainActor

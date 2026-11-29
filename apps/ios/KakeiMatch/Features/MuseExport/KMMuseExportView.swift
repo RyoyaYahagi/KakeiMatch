@@ -1,3 +1,5 @@
+// Muse export: compiled only into the personal builds (Debug, Personal), never into Release. See project.yml KM_PERSONAL.
+#if KM_PERSONAL
 import Combine
 import SwiftUI
 
@@ -250,4 +252,5 @@ struct KMMuseExportView: View {
 
 #if DEBUG
 #Preview { KMFixturePreview("migration") { KMMuseExportView(onBack: {}) } }
+#endif
 #endif

@@ -7,6 +7,12 @@ options:
   developmentLanguage: ja
   deploymentTarget:
     iOS: '26.0'
+# Debug and Personal are the builds for the owner's own device; Release is the build submitted to App Review.
+# Personal is optimized like Release but compiles the personal-only features (KM_PERSONAL).
+configs:
+  Debug: debug
+  Personal: release
+  Release: release
 settings:
   base:
     SWIFT_VERSION: '6.0'
@@ -17,6 +23,18 @@ settings:
     CURRENT_PROJECT_VERSION: '1'
     KM_NATIVE_HOST: kakeimatch.yhgry.workers.dev
     KM_STOREKIT_SANDBOX_UI: 'NO'
+  configs:
+    # KM_PERSONAL compiles the Muse export (settings > data > "AIアシスタント向けの書き出し").
+    # Release must not set it: the code is absent from the submitted binary, not just hidden.
+    # DEBUG is listed explicitly because this replaces the preset value.
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG KM_PERSONAL
+      KM_BUILD_FLAVOR: personal
+    Personal:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: KM_PERSONAL
+      KM_BUILD_FLAVOR: personal
+    Release:
+      KM_BUILD_FLAVOR: release
 packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation.git
@@ -59,6 +77,8 @@ targets:
       configs:
         Debug:
           KM_APP_ATTEST_ENVIRONMENT: development
+        Personal:
+          KM_APP_ATTEST_ENVIRONMENT: production
         Release:
           KM_APP_ATTEST_ENVIRONMENT: production
     # `INFOPLIST_KEY_` only maps keys Xcode knows, so a custom key would be
@@ -72,6 +92,14 @@ targets:
           plist="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
           /usr/libexec/PlistBuddy -c "Delete :KMNativeAPIHost" "$plist" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :KMNativeAPIHost string ${KM_NATIVE_HOST}" "$plist"
+      # scripts/verify-build-flavor.sh reads this to check that a build is the flavor it claims to be.
+      - name: Inject KMBuildFlavor
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          plist="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
+          /usr/libexec/PlistBuddy -c "Delete :KMBuildFlavor" "$plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :KMBuildFlavor string ${KM_BUILD_FLAVOR:?KM_BUILD_FLAVOR is not set}" "$plist"
       - name: Inject KMStoreKitSandboxUI
         basedOnDependencyAnalysis: false
         script: |

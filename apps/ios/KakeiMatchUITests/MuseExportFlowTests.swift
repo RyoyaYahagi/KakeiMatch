@@ -1,3 +1,5 @@
+// Tests for the Muse export, which only the personal builds (Debug, Personal) contain. See project.yml KM_PERSONAL.
+#if KM_PERSONAL
 import XCTest
 
 final class MuseExportFlowTests: XCTestCase {
@@ -67,3 +69,4 @@ final class MuseExportFlowTests: XCTestCase {
         }
     }
 }
+#endif

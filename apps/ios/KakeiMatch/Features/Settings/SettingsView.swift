@@ -11,7 +11,9 @@ private enum KMSettingsPage: Equatable {
     case accounts
     case reconciliationAutoMatch
     case backup
+#if KM_PERSONAL
     case museExport
+#endif
     case ai
     case appInfo
 }
@@ -56,7 +58,9 @@ struct SettingsView: View {
             case .backup: KMBackupView(onBack: { page = .root }, onDataRestored: {
                 Task { await model.load(repositories) }
             }, onOpenMoneyForward: onOpenMoneyForward)
+#if KM_PERSONAL
             case .museExport: KMMuseExportView(now: museExportNow, onBack: { page = .root })
+#endif
             case .ai: KMNativeAuthView(model: auth, onBack: { page = .root })
             }
         }
@@ -75,6 +79,7 @@ struct SettingsView: View {
         }
     }
 
+#if KM_PERSONAL
     /// UI fixtures keep the bundled reference date; a normal launch uses the real clock so a
     /// screen opened after a month or year rollover does not show the launch month as "today".
     private var museExportNow: () -> Date {
@@ -82,6 +87,7 @@ struct SettingsView: View {
         let reference = repositories.referenceDate
         return { KMFixtureClock.now(reference: reference) }
     }
+#endif
 
     private var settingsRoot: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -155,7 +161,9 @@ struct SettingsView: View {
             case .categories: page = .categories
             case .accounts: page = .accounts
             case .backup: page = .backup
+#if KM_PERSONAL
             case .museExport: page = .museExport
+#endif
             case .ai: page = .ai
             case .appInfo: page = .appInfo
             case .copySupportId:
