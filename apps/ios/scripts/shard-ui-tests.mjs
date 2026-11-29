@@ -21,6 +21,7 @@ export const durations = {
   'BudgetFlowTests/testHomeOpensBudgetSavesAndReflectsUpdatedTotal': 18,
   'DynamicTypeLayoutTests/testAccessibilityXLHomeRecordsEntryAndSettingsStayInsideScreen': 95,
   'DynamicTypeLayoutTests/testAccessibilityXLReceiptAndReconciliationStayInsideScreen': 49,
+  'DynamicTypeLayoutTests/testAccessibilityXXXLDiagnosticTextScalesAndStaysInsideScreen': 30, // no measurement yet: default
   'EntryFlowTests/testManualExpenseScreensAndSaveInLight': 54,
   'EntryFlowTests/testManualExpenseScreensInDark': 50,
   'FixtureLaunchTests/testInvalidFixtureShowsErrorInsteadOfEmptyHousehold': 7,
