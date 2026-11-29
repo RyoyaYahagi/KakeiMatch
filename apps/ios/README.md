@@ -35,7 +35,7 @@ xcrun xcresulttool export attachments --path UITests.xcresult --output-path /tmp
 
 構成の正本は [`project.yml`](project.yml) です。Linux上でpbxprojを手書きして不整合を持ち込まないため、XcodeGenで生成する `KakeiMatch.xcodeproj` はgitignoreにしています。署名は既定で無効です。実機で使う場合はローカルの署名設定を指定してください。
 
-[`ios.yml`](../../.github/workflows/ios.yml) はbuild jobでmacOS上のpackageテストをSimulatorなしで実行し、1回の `build-for-testing` の成果物を共有して、最大4つのUIテストshardを並列実行します。Simulatorで動かすSwift Testing（`KakeiMatchTests`）はshard 0がUIテストの前に同じシミュレーターで実行します。別ジョブにするとmacOS runnerの空き待ちとシミュレーターの起動がもう1回ずつ増えるためです。unit testだけが失敗した場合もUIテストは実行します。別の `release-build` jobが署名なしでReleaseをビルドし、Releaseでしか起きないコンパイルエラーをPRで見つけます。シミュレーターはバックグラウンドで起動し、テスト直前に起動完了を待って外観を設定します。最後の `ios` checkは全ジョブの成功を確認します。
+[`ios.yml`](../../.github/workflows/ios.yml) はbuild jobでmacOS上のpackageテストをSimulatorなしで実行し、1回の `build-for-testing` の成果物を共有して、最大4つのUIテストshardを並列実行します。Simulatorで動かすSwift Testing（`KakeiMatchTests`）はshard 0がUIテストの前に同じシミュレーターで実行します。別ジョブにするとmacOS runnerの空き待ちとシミュレーターの起動がもう1回ずつ増えるためです。unit testだけが失敗した場合もUIテストは実行します。`ready-to-merge` ラベルのないPull Requestではui-testsが動かず、shard 0も動かないため、同じSwift Testingをbuild jobの末尾で実行します（ビルドの完了後にシミュレーターを起動し、パッケージ化と並行させます）。これで、追加したunit testが通らないままマージされることを防ぎます。ラベルあり・mainへのpush・手動実行では、従来どおりshard 0だけが実行し、二重には実行しません。別の `release-build` jobが署名なしでReleaseをビルドし、Releaseでしか起きないコンパイルエラーをPRで見つけます。シミュレーターはバックグラウンドで起動し、テスト直前に起動完了を待って外観を設定します。最後の `ios` checkは全ジョブの成功を確認します。
 
 UIテストは `scripts/shard-ui-tests.mjs` が `KakeiMatchUITests/*.swift` の `XCTestCase` サブクラスの `test` メソッドを自動検出し、過去の実測時間が長いメソッドから見積時間の短いshard（分割先）へ割り当てます。未計測のメソッドは30秒として扱います。各メソッドがちょうど1回割り当てられることをビルドジョブで検査し、その割り当て（`ui-shards.json`）をテスト成果物と一緒に各shardへ渡します。新しいテストを手作業で一覧に追加する必要はありません。matrixの分割先一覧も同じ割り当て結果から生成します。
 
@@ -58,6 +58,7 @@ artifact（CIの保存成果物）は次のとおりです。
 | `ios-test-products` | 実行権限・シンボリックリンクを維持した `DerivedData/Build/Products` のtar。`.xctestrun` とアプリ・テストバンドルを含む | 1日 |
 | `ios-build-results-attempt-<N>` | `Build.xcresult` | 14日 |
 | `ios-test-results-attempt-<N>` | shard 0がSimulatorで実行したSwift Testingの `UnitTests.xcresult`。PRで成功したときは作らない | 14日 |
+| `ios-build-unit-test-results-attempt-<N>` | ラベルのないPRでbuild jobが実行したSwift Testingの `UnitTests.xcresult`。失敗したときだけ作る | 14日 |
 | `parity-report-attempt-<N>` | shard 0がSwift Testingの添付から集めた互換性検査のJSON。名前・形式は従来どおり | 14日 |
 | `ios-test-results-shard-<S>-attempt-<N>` | 各shardの `UITests.xcresult` とテスト割り当て `shard-tests.txt`。PRで成功したshardは作らない | 14日 |
 | `ios-reference-screenshots-shard-<S>-attempt-<N>` | 各shardのPNGと `manifest.json`。PRで成功したshardは作らない | 14日 |
