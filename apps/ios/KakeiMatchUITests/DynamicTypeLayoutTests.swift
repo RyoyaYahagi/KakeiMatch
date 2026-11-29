@@ -225,8 +225,12 @@ final class DynamicTypeLayoutTests: XCTestCase {
         for _ in 0..<10 where !(disclosure.exists && disclosure.isHittable) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(disclosure.isHittable, "診断内容の開閉に届きません")
         disclosure.tap()
-        let preview = app.staticTexts["diagnostics-preview"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 10), "診断テキストが開きません")
+        // 選択できる文字（textSelection）は、StaticText とは別の種類で出ることがあるため、種類を問わずに探す。
+        let preview = app.descendants(matching: .any)["diagnostics-preview"]
+        guard preview.waitForExistence(timeout: 10) else {
+            XCTFail("診断テキストが開きません（\(sizeCategory)）\n\(app.debugDescription)")
+            return (0, false)
+        }
         let frame = preview.frame
         return (frame.height, frame.minX >= screen.frame.minX - 1 && frame.maxX <= screen.frame.maxX + 1)
     }
