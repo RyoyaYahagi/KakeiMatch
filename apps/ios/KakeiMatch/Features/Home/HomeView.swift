@@ -576,9 +576,16 @@ struct HomeView: View {
                     .accessibilityIdentifier("\(idBase).retry")
             case .loaded(let records):
                 ForEach(records.rows.prefix(Self.categoryRecordLimit)) { record in
-                    KMRecordRow(record: categoryRecordSummary(record), identifier: "\(idBase).row.\(record.transaction.id)") {
-                        onOpenCategorySearch(month, categoryId)
+                    // ホームでは `KMRecordRow` の識別子が階層に出ないため、この行だけ自前のコンテナで包み、設計の識別子を付ける。
+                    // 中の行の識別子は別の値にして、同じ識別子が2つ並ばないようにする。
+                    let rowId = "\(idBase).row.\(record.transaction.id)"
+                    VStack(spacing: 0) {
+                        KMRecordRow(record: categoryRecordSummary(record), identifier: "\(rowId).button") {
+                            onOpenCategorySearch(month, categoryId)
+                        }
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(rowId)
                 }
                 if records.totalYen != categoryYen {
                     Text("一部の記録は記録画面で確認してください。")
@@ -669,6 +676,9 @@ struct HomeView: View {
             let accountRows = try await repositories.accounts.accounts(includeClosed: true)
             guard month == selectedMonth else { return }
             dashboard = data
+            // 読み込みを待つ間に前の月で開いた行と、その読み込み中の状態を捨てる（新しい月で `.loading` が残らないように）。
+            expandedCategoryId = nil
+            categoryRecords = [:]
             accounts = Dictionary(uniqueKeysWithValues: accountRows.map { ($0.id, $0.name) })
             offbudgetAccountIds = Set(accountRows.filter { $0.offbudget == true }.map(\.id))
             errorMessage = nil

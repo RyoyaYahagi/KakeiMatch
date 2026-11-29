@@ -91,16 +91,29 @@ final class HomeFlowTests: XCTestCase {
         return app
     }
     /// 画面の下にあれば上へ、上にあれば下へスクロールして、タップできる位置に出す。
+    /// 下部ナビ（浮いたバー）の下に隠れた位置ではタップがナビに当たるため、ナビの上に見えるまで送る。
     @MainActor private func bringIntoView(_ element: XCUIElement, app: XCUIApplication) {
         XCTAssertTrue(element.waitForExistence(timeout: 10), element.identifier)
+        let navTop = app.buttons["home-tab"].frame.minY
+        func isClearOfNavigation() -> Bool { element.isHittable && element.frame.maxY < navTop - 8 }
         for _ in 0..<8 {
-            if element.isHittable { return }
+            if isClearOfNavigation() { return }
             app.swipeUp()
         }
         for _ in 0..<16 {
-            if element.isHittable { return }
+            if isClearOfNavigation() { return }
             app.swipeDown()
         }
+    }
+    /// 記録の検索が、そのカテゴリの条件で開くことを確認する。
+    /// 検索画面の識別子 `records.searchScreen` は、記録画面の中では階層に出ないため、「検索を閉じる」と条件のチップで確かめる。
+    /// 開かないときは、そのときの画面の階層を失敗の内容に残す。
+    @MainActor private func expectRecordsSearch(_ app: XCUIApplication, category: String, _ context: String) {
+        guard app.buttons["records.searchBack"].waitForExistence(timeout: 10) else {
+            XCTFail("\(context): 記録の検索が開かない。records.screen=\(app.otherElements["records.screen"].exists) home.screen=\(app.otherElements["home.screen"].exists)\n\(app.debugDescription)")
+            return
+        }
+        XCTAssertEqual(app.buttons["records.chip.category"].label, "カテゴリ：\(category)", "\(context): カテゴリの条件")
     }
     @MainActor private func tapInView(_ element: XCUIElement, app: XCUIApplication) {
         bringIntoView(element, app: app)
@@ -113,6 +126,10 @@ final class HomeFlowTests: XCTestCase {
     }
     @MainActor private func records(_ app: XCUIApplication, _ categoryId: String) -> XCUIElement {
         app.descendants(matching: .any)["home.category.records.\(categoryId)"]
+    }
+    /// 展開の中の記録の行。識別子は行を包むコンテナに付くので、要素の種類を問わずに探す。
+    @MainActor private func recordRow(_ app: XCUIApplication, _ categoryId: String, _ transaction: String) -> XCUIElement {
+        app.descendants(matching: .any)["home.category.records.\(categoryId).row.fixture-transaction-\(transaction)"]
     }
 
     @MainActor
@@ -129,7 +146,7 @@ final class HomeFlowTests: XCTestCase {
         XCTAssertEqual(food.value as? String, "展開中")
         XCTAssertTrue(records(app, "fixture-category-0").waitForExistence(timeout: 5))
         // 日付の新しい順に3件。照合の件数は出さない。
-        let rows = ["009", "008", "004"].map { app.buttons["home.category.records.fixture-category-0.row.fixture-transaction-\($0)"] }
+        let rows = ["009", "008", "004"].map { recordRow(app, "fixture-category-0", $0) }
         for row in rows { XCTAssertTrue(row.waitForExistence(timeout: 5), row.identifier) }
         XCTAssertLessThan(rows[0].frame.minY, rows[1].frame.minY)
         XCTAssertLessThan(rows[1].frame.minY, rows[2].frame.minY)
@@ -142,7 +159,7 @@ final class HomeFlowTests: XCTestCase {
         tapInView(utilities, app: app)
         XCTAssertEqual(utilities.value as? String, "展開中")
         XCTAssertTrue(records(app, "fixture-category-13").waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["home.category.records.fixture-category-13.row.fixture-transaction-001"].waitForExistence(timeout: 5))
+        XCTAssertTrue(recordRow(app, "fixture-category-13", "001").waitForExistence(timeout: 5))
         XCTAssertEqual(food.value as? String, "折りたたみ")
         XCTAssertFalse(records(app, "fixture-category-0").exists)
 
@@ -163,7 +180,7 @@ final class HomeFlowTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertEqual(row.value as? String, "展開中")
         XCTAssertTrue(records(app, "fixture-category-9").waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["home.category.records.fixture-category-9.row.fixture-transaction-010"].waitForExistence(timeout: 5))
+        XCTAssertTrue(recordRow(app, "fixture-category-9", "010").waitForExistence(timeout: 5))
         XCTAssertTrue(row.isHittable, "行まで送られて、画面に見えている")
         app.terminate()
     }
@@ -176,15 +193,15 @@ final class HomeFlowTests: XCTestCase {
         tapInView(app.buttons["home.category.row.fixture-category-0"], app: app)
         let link = app.buttons["home.category.records.fixture-category-0.open"]
         tapInView(link, app: app)
-        XCTAssertTrue(app.descendants(matching: .any)["records.searchScreen"].waitForExistence(timeout: 10))
+        expectRecordsSearch(app, category: "食費", "リンク")
         app.terminate()
 
         let again = launchPopulated()
         openAllCategories(again)
         tapInView(again.buttons["home.category.row.fixture-category-13"], app: again)
-        let row = again.buttons["home.category.records.fixture-category-13.row.fixture-transaction-001"]
+        let row = recordRow(again, "fixture-category-13", "001")
         tapInView(row, app: again)
-        XCTAssertTrue(again.descendants(matching: .any)["records.searchScreen"].waitForExistence(timeout: 10))
+        expectRecordsSearch(again, category: "水道・光熱", "記録の行")
         again.terminate()
     }
 
