@@ -225,4 +225,57 @@ final class HomeFlowTests: XCTestCase {
         XCTAssertFalse(records(app, "fixture-category-0").exists)
         app.terminate()
     }
+
+    // MARK: その月の記録
+
+    @MainActor private func expectMonthRecordsSearch(_ app: XCUIApplication, period: String, _ context: String) {
+        guard app.buttons["records.searchBack"].waitForExistence(timeout: 10) else {
+            XCTFail("\(context): 記録の検索が開かない。records.screen=\(app.otherElements["records.screen"].exists) home.screen=\(app.otherElements["home.screen"].exists)\n\(app.debugDescription)")
+            return
+        }
+        XCTAssertEqual(app.buttons["records.chip.start"].label, "期間：\(period)", "\(context): 期間の条件")
+        XCTAssertEqual(app.buttons["records.chip.category"].label, "カテゴリ", "\(context): カテゴリ未指定")
+    }
+
+    @MainActor
+    func testMonthRecordsHeadingFollowsMonthSwitchAndEmptyMonth() throws {
+        continueAfterFailure = false
+        let app = launchPopulated()
+        let heading = app.staticTexts["home.monthRecords"]
+        bringIntoView(heading, app: app)
+        XCTAssertEqual(heading.label, "今月の記録")
+        let allButton = app.buttons["home.monthRecords.all"]
+        bringIntoView(allButton, app: app)
+        XCTAssertEqual(allButton.label, "この月の記録をすべて見る（全11件）")
+
+        tapInView(app.buttons["home.month.previous"], app: app)
+        XCTAssertTrue(app.buttons["home.month.current"].waitForExistence(timeout: 5))
+        bringIntoView(heading, app: app)
+        XCTAssertEqual(heading.label, "9月の記録")
+        XCTAssertTrue(app.staticTexts["この月の記録はありません。"].waitForExistence(timeout: 5))
+        XCTAssertFalse(allButton.exists)
+
+        tapInView(app.buttons["home.month.current"], app: app)
+        XCTAssertTrue(app.staticTexts["この月の記録はありません。"].waitForNonExistence(timeout: 5))
+        bringIntoView(heading, app: app)
+        XCTAssertEqual(heading.label, "今月の記録")
+        XCTAssertTrue(allButton.exists)
+        app.terminate()
+    }
+
+    @MainActor
+    func testMonthRecordsLinkAndRowOpenTheMonthSearch() throws {
+        continueAfterFailure = false
+        let app = launchPopulated()
+        let allButton = app.buttons["home.monthRecords.all"]
+        tapInView(allButton, app: app)
+        expectMonthRecordsSearch(app, period: "10/01〜10/31", "すべて見る")
+        app.terminate()
+
+        let again = launchPopulated()
+        let row = again.descendants(matching: .any)["home.monthRecords.row.fixture-transaction-010"]
+        tapInView(row, app: again)
+        expectMonthRecordsSearch(again, period: "10/01〜10/31", "記録の行")
+        again.terminate()
+    }
 }

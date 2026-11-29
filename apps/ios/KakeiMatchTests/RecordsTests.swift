@@ -77,6 +77,24 @@ struct RecordsPresentationTests {
         #expect(nonLeapFeb.startDate == "2026-02-01" && nonLeapFeb.endDate == "2026-02-28" && nonLeapFeb.categoryId == "cat-comm")
     }
 
+    @Test func monthSearchDraftBuildsMonthRangeWithoutCategory() throws {
+        let oct = KMRecordsSearchDraft.forMonth(KMYearMonth(rawValue: "2026-10"))
+        #expect(oct == KMRecordsSearchDraft(startDate: "2026-10-01", endDate: "2026-10-31"))
+        let octQuery = try oct.query()
+        #expect(octQuery.startDate == KMDate(rawValue: "2026-10-01"))
+        #expect(octQuery.endDate == KMDate(rawValue: "2026-10-31"))
+        #expect(octQuery.categoryId == nil && octQuery.kind == nil && octQuery.keyword.isEmpty && octQuery.limit == nil)
+
+        let apr = KMRecordsSearchDraft.forMonth(KMYearMonth(rawValue: "2026-04"))
+        #expect(apr.startDate == "2026-04-01" && apr.endDate == "2026-04-30" && apr.categoryId.isEmpty)
+
+        let leapFeb = KMRecordsSearchDraft.forMonth(KMYearMonth(rawValue: "2024-02"))
+        #expect(leapFeb.startDate == "2024-02-01" && leapFeb.endDate == "2024-02-29" && leapFeb.categoryId.isEmpty)
+
+        let nonLeapFeb = KMRecordsSearchDraft.forMonth(KMYearMonth(rawValue: "2026-02"))
+        #expect(nonLeapFeb.startDate == "2026-02-01" && nonLeapFeb.endDate == "2026-02-28" && nonLeapFeb.categoryId.isEmpty)
+    }
+
     @Test func expenseMemoTitleAndAccessibleDateFollowPWA() {
         let row = KMTransaction(id: "record", date: KMDate(rawValue: "2026-10-07"), amountYen: -3284, kind: .expense,
             payeeName: "スーパーみどり", categoryName: "食費", accountId: "card", categoryId: "food", memo: "  牛乳とパン  ")

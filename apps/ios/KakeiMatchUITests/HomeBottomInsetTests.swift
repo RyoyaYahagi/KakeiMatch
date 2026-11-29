@@ -12,12 +12,13 @@ final class HomeBottomInsetTests: XCTestCase {
 
             let home = app.otherElements["home.screen"]
             XCTAssertTrue(home.waitForExistence(timeout: 10))
-            let lastRecord = app.descendants(matching: .any)
-                .matching(identifier: "home.recent.row.fixture-transaction-008").firstMatch
-            XCTAssertTrue(lastRecord.waitForExistence(timeout: 5))
-            app.scrollViews.firstMatch.swipeUp()
-            XCTAssertTrue(lastRecord.isHittable)
-            let bottomGap = app.buttons["home-tab"].frame.minY - lastRecord.frame.maxY
+            let lastElement = app.buttons["home.monthRecords.all"]
+            XCTAssertTrue(lastElement.waitForExistence(timeout: 5))
+            for _ in 0..<4 {
+                app.scrollViews.firstMatch.swipeUp()
+            }
+            XCTAssertTrue(lastElement.isHittable)
+            let bottomGap = app.buttons["home-tab"].frame.minY - lastElement.frame.maxY
             XCTAssertGreaterThanOrEqual(bottomGap, 0)
             XCTAssertLessThanOrEqual(bottomGap, 48, "本文末尾に余分な安全領域が二重加算されないこと")
             capture(app, "home-bottom-\(appearance)")

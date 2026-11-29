@@ -73,6 +73,9 @@ struct AppShell: View {
                                     }, onOpenCategorySearch: { month, categoryId in
                                         recordsSearchInitialDraft = KMRecordsSearchDraft.forCategory(categoryId, in: month)
                                         tab = .records
+                                    }, onOpenMonthRecords: { month in
+                                        recordsSearchInitialDraft = KMRecordsSearchDraft.forMonth(month)
+                                        tab = .records
                                     })
                                     case .records: RecordsView(refreshToken: recordsRefreshToken,
                                         initialSearch: recordsSearchInitialDraft,
