@@ -13,22 +13,22 @@ KakeiMatch iOS（`apps/ios`）の家計データのうち、残高・取引・�
 
 ## 決定
 
-アプリが本人のGoogle Driveへスナップショットを書き出し、Muse側のCLI（`tools/kakeimatch-read`）がそれを読む。らくストック（Stockpile）のMuse連携と同じ「利用者側で完結する」方式です。
+アプリが共有シートでスナップショットを書き出し、利用者が任意の保存先（本人のGoogle Driveなど）に置いたファイルを、Muse側のCLI（`tools/kakeimatch-read`）が読む。「利用者側で完結する」方式です。
 
 ```text
 iPhone（KakeiMatch iOS）
-  │ 書き出しのみ。アプリはDriveから読み込まない
+  │ 設定→データ→「AIアシスタント向けの書き出し」（共有シートで書き出しのみ）
   ▼
-本人のGoogle Drive: KakeiMatch/snapshot.json
+利用者の保存先（例: Google Drive上の snapshot JSON）
   │ 読むだけ（Drive連携、rclone cat、手動ダウンロードのどれでもよい）
   ▼
 Muse: kakeimatch-read balances | transactions | monthly
 ```
 
-段階を2つに分けます。
+段階を2つに分けて検討しました。
 
-1. **共有シートでの書き出し（先に入れる）**: 設定画面で期間を選んでスナップショットを作り、iOSの共有シートから「ファイル」アプリ経由でDriveの `KakeiMatch` フォルダへ保存する。GoogleのOAuthクライアント登録を待たずに、実データでの読み取りを確かめられる。Drive連携が使えないときの予備にもなる。
-2. **Driveへの直接書き込み（実装済み、実機確認待ち）**: Google Sign-Inで `drive.file` 権限だけを求め、アプリが作った `KakeiMatch/snapshot.json` を上書きする。GCPのOAuthクライアント登録と同意画面の記載を利用者が済ませてから実装した。
+1. **共有シートでの書き出し（採用・運用中）**: 設定画面で期間を選んでスナップショットを作り、iOSの共有シートから「ファイル」アプリ経由で保存する。
+2. **Driveへの直接書き込み（廃止）**: いったんGoogle Sign-In（`drive.file` 権限）による直接書き込みを実装したが、iOSアプリからGoogle Drive連携機能およびGoogleSignIn依存を完全に削除して廃止した。
 
 ### 含めるもの
 
@@ -42,28 +42,9 @@ Muse: kakeimatch-read balances | transactions | monthly
 
 レシート画像、明細CSV、照合の作業データ、予算、定期登録、給与明細の内訳、ログイン情報、AIの利用状況は含めません。必要になったら形式の版を上げずに追加できる項目か、別の形式にするかを都度判断します。
 
-### Driveへの自動書き込み
+### Driveへの自動書き込み（廃止）
 
-設定のトグルは既定でOFFにし、OFFの間は自動・手動ともDriveへ書き込まない（「今すぐ保存」も押せない）。保存済みのGoogle Sign-Inの復元は、ONのときと、利用者が設定ページを開いたときだけ行う。ONにしたときだけ次のタイミングで書き込む（案C）。
-
-- アプリの起動時と、前面に戻ったとき（`scenePhase == .active`）
-- 設定ページの「今すぐ保存」
-
-自動・手動とも、期間は書き出し時点の `KMMuseExportPresentation.defaultRange(today:)`（当月と過去2か月）で、`KMMuseSnapshotBuilder.build(...)` の出力をそのまま送る。保存先はDriveの `KakeiMatch` フォルダ直下の `snapshot.json` 固定で、既存ファイルがあれば中身を差し替える。
-
-Driveに対して行う操作は次の3種類だけにする。中身の取得（`alt=media`）、削除、ゴミ箱への移動、権限の変更は行わない。アプリはDriveから読み込まない。
-
-| 操作 | リクエスト |
-| --- | --- |
-| フォルダの作成 | `KakeiMatch` がなければ `POST /drive/v3/files` |
-| ファイルの作成 | `snapshot.json` がなければ `POST /upload/drive/v3/files?uploadType=multipart` |
-| ファイルの上書き | あれば `PATCH /upload/drive/v3/files/<id>?uploadType=media` |
-
-401のときだけトークンを強制的に更新して1回やり直す。それでも401なら失敗として扱い、5xxなどは再試行しない。送信に失敗したときは最後に送った内容のfingerprintを更新せず、次に前面へ戻ったときにもう一度判定する（連続した再試行はしない）。Driveが返す英語のエラー文は画面に出さず、日本語の理由に置き換える。
-
-接続するGoogleアカウントが変わった場合は、前のアカウントの保存履歴（最後に送った内容と日時）を引き継がず、新しいアカウントへ初回の自動保存を行う。
-
-送信中に自動保存をOFFにした場合やサインアウトした場合は、その送信を中止し、成功日時やfingerprintを保存しない。起動時のサインイン復元が一時的な通信障害で失敗した場合は、次の前面復帰で再試行する。
+iOSアプリからのGoogle Drive直接書き込み（自動保存および「今すぐ保存」）は廃止し、アプリコード・設定・依存ライブラリ（GoogleSignIn / GTMAppAuth / AppAuth）からすべて削除した。Muse向けスナップショットの書き出しは、設定→データ→「AIアシスタント向けの書き出し」の手動書き出し（共有シート）のみを残す。
 
 ### 暗号化しない
 
@@ -84,7 +65,6 @@ Driveに対して行う操作は次の3種類だけにする。中身の取得�
 
 - **データの流れが一方向**: アプリはスナップショットを書き出すだけで、Driveから読み込まない。既存の復元はスナップショットを受け付けない（テストで確認する）。
 - **CLIに書き込み口がない**: CLIはファイルと標準入力から読むだけで、サブコマンドに書き込みがなく、子プロセスも起動しない。Driveからの取得（Drive連携や `rclone cat`）は呼び出す側が行う。rcloneの設定によっては読むだけで書き込みが起きる（`cache` など）ため、CLIの中からは呼ばない。ファイル・ネットワークへの書き込みや子プロセスを使わないことをテストで確認する。
-- **Driveの権限を絞る**: 直接書き込みでは `drive.file` だけを求め、アプリが作ったファイル以外は見えない。
 - **形式の取り違えを防ぐ**: スナップショットは `kind: "kakeimatch-snapshot"` を持ち、CLIは `.kmb` / `.kmib` や未対応の版を推測で読み替えずにエラーにする。
 
 ## 実装の分担
@@ -95,7 +75,7 @@ Driveに対して行う操作は次の3種類だけにする。中身の取得�
 | 2 | CLI（`tools/kakeimatch-read`）と合成データでのテスト。使い方は[CLIのREADME](../tools/kakeimatch-read/README.md) |
 | 3 | iOSでスナップショットを組み立てる処理とテスト |
 | 4 | iOSの設定画面からの共有シートでの書き出し |
-| 5 | iOSのGoogle連携とDriveへの直接書き込み（実装済み、実機確認待ち） |
+| 5 | iOSのGoogle連携とDriveへの直接書き込み（廃止・削除済み） |
 
 iOSにはPWAの対応画面がない新機能です。画面はPWAの設定画面の部品と文言の調子に合わせ、PRの「PWAとの差分」にその旨を書きます。
 

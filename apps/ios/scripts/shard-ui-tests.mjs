@@ -19,8 +19,6 @@ export const durations = {
   'BudgetFlowTests/testBudgetInitialDarkScreenshot': 10,
   'BudgetFlowTests/testBudgetInitialLightScreenshot': 13,
   'BudgetFlowTests/testHomeOpensBudgetSavesAndReflectsUpdatedTotal': 18,
-  'DriveSyncFlowTests/testDriveSyncInitialScreenshotsInLightAndDark': 23,
-  'DriveSyncFlowTests/testSettingsRowShowsOffAndPageOpensWithToggleOff': 18,
   'DynamicTypeLayoutTests/testAccessibilityXLHomeRecordsEntryAndSettingsStayInsideScreen': 95,
   'DynamicTypeLayoutTests/testAccessibilityXLReceiptAndReconciliationStayInsideScreen': 49,
   'DynamicTypeLayoutTests/testAccessibilityXXXLDiagnosticTextScalesAndStaysInsideScreen': 30, // no measurement yet: default
@@ -105,7 +103,6 @@ export const screenshotOnly = [
   'BackupFlowTests/testBackupInitialScreenshotsInLightAndDark',
   'BudgetFlowTests/testBudgetInitialDarkScreenshot',
   'BudgetFlowTests/testBudgetInitialLightScreenshot',
-  'DriveSyncFlowTests/testDriveSyncInitialScreenshotsInLightAndDark',
   'MasterManagementFlowTests/testMasterCategoriesInitialScreenshots',
   'MoneyForwardFlowTests/testMoneyForwardImportScreenshotsLightAndDark',
   'MuseExportFlowTests/testMuseExportInitialScreenshotsInLightAndDark',
