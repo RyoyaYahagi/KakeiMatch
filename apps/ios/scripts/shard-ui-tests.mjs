@@ -89,6 +89,7 @@ export const durations = {
   'SettingsFlowTests/testAppInformationOpensAndReturnsToSettings': 32,
   'SettingsFlowTests/testDarkSettingsRootScreenshot': 12,
   'SettingsFlowTests/testGuestCanReachPolicyAndSupportFromSettings': 12,
+  'SettingsFlowTests/testReconciliationAnalyticsRecordingToggleUpdatesRowValue': 30, // no measurement yet: default
   'SettingsFlowTests/testReconciliationAnalyticsSectionAndPageShowSummaryExportsAndTestReplay': 30, // no measurement yet: default
   'SettingsFlowTests/testThemeSelectionUpdatesRowAndSettingsNavigation': 21,
   'UXExplorationTests/testU1EmptyHomeShowsTabsAndBudgetSetup': 17,
