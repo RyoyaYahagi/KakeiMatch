@@ -225,8 +225,9 @@ final class DynamicTypeLayoutTests: XCTestCase {
         for _ in 0..<10 where !(disclosure.exists && disclosure.isHittable) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(disclosure.isHittable, "診断内容の開閉に届きません")
         disclosure.tap()
-        // 選択できる文字（textSelection）は、StaticText とは別の種類で出ることがあるため、種類を問わずに探す。
-        let preview = app.descendants(matching: .any)["diagnostics-preview"]
+        // 診断テキストの識別子 `diagnostics-preview` は、開閉の `DisclosureGroup` の識別子（`diagnostics-disclosure`）に
+        // 上書きされて階層に出ない（中のボタンも同じ）。そのため、診断テキストの中身（JSON の `appVersion`）で探す。
+        let preview = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "\"appVersion\"")).firstMatch
         guard preview.waitForExistence(timeout: 10) else {
             XCTFail("診断テキストが開きません（\(sizeCategory)）\n\(app.debugDescription)")
             return (0, false)
