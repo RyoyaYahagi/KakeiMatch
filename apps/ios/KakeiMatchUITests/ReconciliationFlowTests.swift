@@ -237,4 +237,12 @@ final class ReconciliationFlowTests: XCTestCase {
         XCTAssertEqual(groupHeader(app, "matched", "month.2026-09").value as? String, "折りたたみ")
         app.terminate()
     }
+
+    @MainActor func testAnalyticsSectionIsAbsentFromReconciliationTab() {
+        continueAfterFailure = false
+        let app = launch("light")
+        XCTAssertTrue(app.buttons["reconciliation.runAgain"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["reconciliation.analytics"].exists)
+        app.terminate()
+    }
 }

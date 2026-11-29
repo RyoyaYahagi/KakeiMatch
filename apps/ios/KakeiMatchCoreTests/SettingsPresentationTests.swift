@@ -10,8 +10,18 @@ struct SettingsPresentationTests {
     private static let dataRowTitles = ["バックアップと復元", "原本の整理・全削除"]
 #endif
 
-    @Test func settingRowsKeepPWAOrderAndExcludeAccountAndContactUI() {
+    @Test func settingRowsKeepPWAOrderAndExcludeAccountAndContactUI() throws {
         let sections = KMSettingsPresentation.sections(theme: .system)
+#if KM_PERSONAL
+        #expect(sections.map(\.title) == ["家計簿", "データ", "分析用データ", "写真の読み取り", "アプリ"])
+        #expect(sections.map { $0.rows.map(\.title) } == [
+            ["分類ルール", "カテゴリ", "支払元", "照合の自動一致", "予算設定", "定期登録"],
+            Self.dataRowTitles,
+            ["照合の分析"],
+            ["利用状況"],
+            ["外観", "アプリ情報"],
+        ])
+#else
         #expect(sections.map(\.title) == ["家計簿", "データ", "写真の読み取り", "アプリ"])
         #expect(sections.map { $0.rows.map(\.title) } == [
             ["分類ルール", "カテゴリ", "支払元", "照合の自動一致", "予算設定", "定期登録"],
@@ -19,6 +29,7 @@ struct SettingsPresentationTests {
             ["利用状況"],
             ["外観", "アプリ情報"],
         ])
+#endif
         #expect(!sections.flatMap(\.rows).contains { $0.title.contains("同期") || $0.title.contains("ログイン") || $0.title.contains("お問い合わせ") })
         #expect(sections[0].rows[3].destination == .reconciliationAutoMatch)
         #expect(sections[0].rows[3].value == "従来どおり")
@@ -30,34 +41,45 @@ struct SettingsPresentationTests {
 #if KM_PERSONAL
         #expect(sections[1].rows[1].destination == .museExport)
         #expect(!sections[1].rows[1].isDestructive)
+        let analyticsSection = try #require(sections.first { $0.title == "分析用データ" })
+        #expect(analyticsSection.rows.map(\.id) == ["settings.reconciliationAnalytics"])
+        #expect(analyticsSection.rows[0].destination == .reconciliationAnalytics)
+        #expect(analyticsSection.footer == "端末内だけに保存します。自動では送りません。")
 #endif
         #expect(sections[1].rows[Self.dataRowTitles.count - 1].isDestructive)
-        #expect(sections[3].rows[0].value == "システム")
-        #expect(sections[3].rows[1].destination == .appInfo)
-        #expect(sections[2].rows[0].destination == .ai)
-        #expect(sections[2].rows[0].value == nil)
+        let aiSection = try #require(sections.first { $0.title == "写真の読み取り" })
+        #expect(aiSection.rows[0].destination == .ai)
+        #expect(aiSection.rows[0].value == nil)
+        let appSection = try #require(sections.first { $0.title == "アプリ" })
+        #expect(appSection.rows[0].value == "システム")
+        #expect(appSection.rows[1].destination == .appInfo)
         #expect(!KMSettingsPresentation.settingsFooter.contains("ログアウト"))
     }
 
     @Test func museExportRowExistsOnlyInPersonalBuilds() {
-        let ids = KMSettingsPresentation.sections(theme: .system)[1].rows.map(\.id)
+        let sections = KMSettingsPresentation.sections(theme: .system)
+        let ids = sections[1].rows.map(\.id)
 #if KM_PERSONAL
         #expect(ids == ["settings.backup", "settings.museExport", "settings.cleanup"])
+        #expect(sections.contains { $0.title == "分析用データ" })
 #else
         #expect(ids == ["settings.backup", "settings.cleanup"])
         #expect(!ids.contains("settings.museExport"))
+        #expect(!sections.contains { $0.title == "分析用データ" })
 #endif
     }
 
-    @Test func supportIdRowIsHiddenWhenAbsentOrBlankAndAppendedWhenPresent() {
+    @Test func supportIdRowIsHiddenWhenAbsentOrBlankAndAppendedWhenPresent() throws {
         for missing in [nil, "", "   \n\t "] {
             let sections = KMSettingsPresentation.sections(theme: .system, supportId: missing)
-            #expect(sections[3].rows.map(\.id) == ["settings.theme", "settings.appInfo"])
+            let appSection = try #require(sections.first { $0.title == "アプリ" })
+            #expect(appSection.rows.map(\.id) == ["settings.theme", "settings.appInfo"])
         }
 
         let sections = KMSettingsPresentation.sections(theme: .system, supportId: "  sup_12345  ")
-        #expect(sections[3].rows.map(\.id) == ["settings.theme", "settings.appInfo", "settings.supportId"])
-        let supportRow = sections[3].rows[2]
+        let appSection = try #require(sections.first { $0.title == "アプリ" })
+        #expect(appSection.rows.map(\.id) == ["settings.theme", "settings.appInfo", "settings.supportId"])
+        let supportRow = appSection.rows[2]
         #expect(supportRow.title == "サポートID")
         #expect(supportRow.value == "sup_12345")
         #expect(supportRow.destination == .copySupportId)

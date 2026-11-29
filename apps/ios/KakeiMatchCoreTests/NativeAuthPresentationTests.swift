@@ -57,10 +57,11 @@ struct NativeAuthPresentationTests {
         }
     }
 
-    @Test func settingsRowCarriesUsageValueAndOpensUsagePage() {
+    @Test func settingsRowCarriesUsageValueAndOpensUsagePage() throws {
         let sections = KMSettingsPresentation.sections(theme: .system, aiUsageValue: "今日 2/5回")
-        #expect(sections[2].rows[0].title == "利用状況")
-        #expect(sections[2].rows[0].value == "今日 2/5回")
-        #expect(sections[2].rows[0].destination == .ai)
+        let aiSection = try #require(sections.first { $0.title == "写真の読み取り" })
+        #expect(aiSection.rows[0].title == "利用状況")
+        #expect(aiSection.rows[0].value == "今日 2/5回")
+        #expect(aiSection.rows[0].destination == .ai)
     }
 }

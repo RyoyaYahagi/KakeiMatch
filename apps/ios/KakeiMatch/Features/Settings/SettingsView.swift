@@ -13,6 +13,7 @@ private enum KMSettingsPage: Equatable {
     case backup
 #if KM_PERSONAL
     case museExport
+    case reconciliationAnalytics
 #endif
     case ai
     case appInfo
@@ -60,6 +61,7 @@ struct SettingsView: View {
             }, onOpenMoneyForward: onOpenMoneyForward)
 #if KM_PERSONAL
             case .museExport: KMMuseExportView(now: museExportNow, onBack: { page = .root })
+            case .reconciliationAnalytics: KMReconciliationAnalyticsView(onBack: { page = .root })
 #endif
             case .ai: KMNativeAuthView(model: auth, onBack: { page = .root })
             }
@@ -136,6 +138,14 @@ struct SettingsView: View {
                     }
                     Rectangle().fill(KMColor.border).frame(height: 1)
                 }
+                if let footer = section.footer {
+                    Text(footer)
+                        .font(KMTypography.note)
+                        .foregroundStyle(KMColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, KMSpacing.space1)
+                        .padding(.top, KMSpacing.space2)
+                }
             }
 
             Text(KMSettingsPresentation.settingsFooter)
@@ -163,6 +173,7 @@ struct SettingsView: View {
             case .backup: page = .backup
 #if KM_PERSONAL
             case .museExport: page = .museExport
+            case .reconciliationAnalytics: page = .reconciliationAnalytics
 #endif
             case .ai: page = .ai
             case .appInfo: page = .appInfo

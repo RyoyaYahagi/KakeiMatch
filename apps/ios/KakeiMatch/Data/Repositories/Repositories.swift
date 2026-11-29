@@ -100,7 +100,9 @@ extension ReceiptRepository {
 }
 
 @MainActor protocol ReconciliationRepository {
+#if KM_PERSONAL
     func runTestReconciliation(id: String, at timestamp: Date) async throws -> KMReconciliationRun
+#endif
     func analysisRuns() async throws -> [KMReconciliationRun]
     func latestRun() async throws -> KMReconciliationRun?
     func runReconciliation(id: String, at timestamp: Date) async throws -> KMReconciliationRun
