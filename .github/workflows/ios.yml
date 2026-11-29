@@ -240,6 +240,10 @@ jobs:
             -resultBundlePath Build.xcresult build-for-testing \
             -enableCodeCoverage NO \
             CODE_SIGNING_ALLOWED=NO IgnoreFileSystemDeviceInodeChanges=YES
+      # The Info.plist keys the app reads (KMNativeAPIHost, KMBuildFlavor, KMStoreKitSandboxUI) must be in the Debug
+      # build the UI tests run, or the cloud screens fail in ways that look like unrelated test failures.
+      - name: Verify the Debug build carries the Info.plist keys
+        run: bash scripts/verify-build-flavor.sh DerivedData/Build/Products/Debug-iphonesimulator/KakeiMatch.app personal
       # Boot the simulator only after the build, so the boot does not slow it down; it overlaps the packaging below.
       - name: Start simulator in background for the unit tests
         if: env.RUN_UNIT_TESTS_IN_BUILD == 'true'
@@ -645,17 +649,32 @@ jobs:
       # The build submitted to App Review must not contain the Muse export or Google sign-in.
       - name: Verify the Release build has the release flavor
         run: bash scripts/verify-build-flavor.sh DerivedData/Build/Products/Release-iphoneos/KakeiMatch.app release
-      # A bundled manifest that differs from the repository's must fail the check, or the check proves nothing.
-      - name: Verify the flavor check rejects a changed privacy manifest
+      # A build that lacks a key, or carries a changed one, must fail the check, or the check proves nothing.
+      - name: Verify the flavor check rejects a changed or incomplete app
         run: |
-          rm -rf "$RUNNER_TEMP/tampered"
-          mkdir "$RUNNER_TEMP/tampered"
-          cp -R DerivedData/Build/Products/Release-iphoneos/KakeiMatch.app "$RUNNER_TEMP/tampered/KakeiMatch.app"
-          plutil -replace NSPrivacyTracking -bool YES "$RUNNER_TEMP/tampered/KakeiMatch.app/PrivacyInfo.xcprivacy"
-          if bash scripts/verify-build-flavor.sh "$RUNNER_TEMP/tampered/KakeiMatch.app" release; then
-            echo "the check accepted a changed privacy manifest" >&2
-            exit 1
-          fi
+          app=DerivedData/Build/Products/Release-iphoneos/KakeiMatch.app
+          reject() {
+            local label="$1"; shift
+            rm -rf "$RUNNER_TEMP/tampered"
+            mkdir "$RUNNER_TEMP/tampered"
+            cp -R "$app" "$RUNNER_TEMP/tampered/KakeiMatch.app"
+            "$@"
+            if bash scripts/verify-build-flavor.sh "$RUNNER_TEMP/tampered/KakeiMatch.app" release > "$RUNNER_TEMP/tampered.log" 2>&1; then
+              echo "the check accepted: $label" >&2
+              exit 1
+            fi
+            grep '^NG:' "$RUNNER_TEMP/tampered.log"
+            echo "rejected as expected: $label"
+          }
+          plist="$RUNNER_TEMP/tampered/KakeiMatch.app/Info.plist"
+          manifest="$RUNNER_TEMP/tampered/KakeiMatch.app/PrivacyInfo.xcprivacy"
+          reject "a changed privacy manifest" plutil -replace NSPrivacyTracking -bool YES "$manifest"
+          reject "no KMNativeAPIHost" plutil -remove KMNativeAPIHost "$plist"
+          reject "no KMBuildFlavor" plutil -remove KMBuildFlavor "$plist"
+          reject "no KMStoreKitSandboxUI" plutil -remove KMStoreKitSandboxUI "$plist"
+          reject "KMStoreKitSandboxUI true in a release build" plutil -replace KMStoreKitSandboxUI -bool YES "$plist"
+          reject "KMStoreKitSandboxUI as a string" plutil -replace KMStoreKitSandboxUI -string false "$plist"
+          reject "a different KMNativeAPIHost" plutil -replace KMNativeAPIHost -string example.invalid "$plist"
       - name: Build Personal for devices without signing
         if: ${{ github.event_name != 'pull_request' }}
         run: |

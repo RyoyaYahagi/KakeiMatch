@@ -123,7 +123,7 @@ userの削除は外部キーでnative session / AI tokenへ伝播します。[`0
 | `NATIVE_APP_ORIGIN` | 本番は `https://kakeimatch.yhgry.workers.dev`。request originと `CLOUD_ACCOUNT_ORIGIN` に完全一致 |
 | `NATIVE_APP_RP_ID` | 上記hostに完全一致。本番は `kakeimatch.yhgry.workers.dev` |
 | `NATIVE_APP_ATTEST_ENVIRONMENT` | `production` / `development`。本番hostでdevelopmentは拒否 |
-| iOS build setting `KM_NATIVE_HOST` | 既定は `kakeimatch.yhgry.workers.dev`。`project.yml` の `postBuildScripts` が署名前に `$(KM_NATIVE_HOST)` を `KMNativeAPIHost` として生成plistへ注入し、`webcredentials:` entitlementへも同じhostを渡す。Xcodeの `INFOPLIST_KEY_` はcustom keyを生成plistへ反映しないため使わない。previewではpreview hostへ上書きし、API URLとAssociated Domainsを同時に切り替える。本番entitlementのままpreview URLだけを指定しない |
+| iOS build setting `KM_NATIVE_HOST` | 既定は `kakeimatch.yhgry.workers.dev`。`project.yml` の `INFOPLIST_FILE`（`apps/ios/Config/Info-*.plist`）が `$(KM_NATIVE_HOST)` を `KMNativeAPIHost` として生成plistへ展開し、`webcredentials:` entitlementへも同じhostを渡す。Xcodeの `INFOPLIST_KEY_` はcustom keyを生成plistへ反映しないため使わない。previewではpreview hostへ上書きし、API URLとAssociated Domainsを同時に切り替える。本番entitlementのままpreview URLだけを指定しない |
 | iOS build setting `KM_APP_ATTEST_ENVIRONMENT` | Debugは `development`、Releaseは `production` を既定値にする。`KM_DEVELOPMENT_TEAM` は外部署名環境から受け取り、sourceへ置かない |
 
 `KMAPIConfiguration` はbundleの `KMNativeAPIHost` から既定のHTTPS API URLを作ります。値が欠損・不正なら初期化を失敗させ、production hostへfallbackしません。hostの自動発見やpreview fallbackは行いません。テスト等では明示URLを注入できますが、署名済みpreview buildでは `KM_NATIVE_HOST` とAssociated Domainsの値を合わせてください。Worker `/api/native/config` の `rpId` もそのURL hostと一致必須です。
@@ -168,7 +168,7 @@ iOS の API 契約（`KMWorkerAPI.swift`）は、アプリが呼ぶ経路とし�
 
 Simulator は `KMLiveAppAttest.isSupported` が常に `false` を返します。App Attest 非対応の端末では、ネイティブ要求を送らず、クラウドのAI機能を使えないことを示します。家計簿の閲覧・編集は続けられます。
 
-`project.yml` は `INFOPLIST_KEY_KMNativeAPIHost` を使わず、`postBuildScripts` で署名前に `$(KM_NATIVE_HOST)` を `KMNativeAPIHost` として生成plistへ注入します。Xcodeの `INFOPLIST_KEY_` は既知のキーしか反映しないためです。Debugは `KM_APP_ATTEST_ENVIRONMENT=development`、Releaseは `production` の既定値を変えません。previewは6節のとおり、hostとAssociated Domainsを同時に切り替えます。
+`project.yml` は `INFOPLIST_KEY_KMNativeAPIHost` を使わず、`INFOPLIST_FILE`（`apps/ios/Config/Info-*.plist`）の `$(KM_NATIVE_HOST)` を `KMNativeAPIHost` として生成plistへ展開します。Xcodeの `INFOPLIST_KEY_` は既知のキーしか反映しないためです。以前はビルドの後段のスクリプトで注入していましたが、Xcodeがplistの生成より先に実行するとキーが消えるため、plist生成そのものに含めました。`apps/ios/scripts/verify-build-flavor.sh` が、ビルド済みアプリに `KMNativeAPIHost` などが入っていることを確かめます。Debugは `KM_APP_ATTEST_ENVIRONMENT=development`、Releaseは `production` の既定値を変えません。previewは6節のとおり、hostとAssociated Domainsを同時に切り替えます。
 
 ## 10. 検証の範囲と残件
 
