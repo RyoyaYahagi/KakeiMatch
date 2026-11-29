@@ -618,9 +618,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Pull request tests run Debug only; verify Release compilation on main pushes and manual runs before TestFlight.
+  # Pull request tests run Debug, so a Release-only break (a missing `#if KM_PERSONAL` guard, for example) would
+  # reach main unseen. This job therefore also runs on pull requests, as the Release build and its flavor check only.
+  # The Personal build runs on main pushes and manual runs.
   release-build:
-    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
+    # The pull request condition is the one the build job uses: no drafts, and a label run only for ready-to-merge.
+    if: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ready-to-merge')) || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -654,10 +657,12 @@ jobs:
             exit 1
           fi
       - name: Build Personal for devices without signing
+        if: ${{ github.event_name != 'pull_request' }}
         run: |
           xcodebuild -project KakeiMatch.xcodeproj -scheme KakeiMatch -configuration Personal \
             -destination 'generic/platform=iOS' -derivedDataPath DerivedData build CODE_SIGNING_ALLOWED=NO
       - name: Verify the Personal build has the personal flavor
+        if: ${{ github.event_name != 'pull_request' }}
         run: bash scripts/verify-build-flavor.sh DerivedData/Build/Products/Personal-iphoneos/KakeiMatch.app personal
 
   ios:
