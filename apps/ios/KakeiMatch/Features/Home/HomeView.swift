@@ -278,10 +278,6 @@ struct HomeView: View {
                     HStack {
                         Text("確認すること").font(KMTypography.body(15, weight: .black)).foregroundStyle(KMColor.text)
                             .accessibilityAddTraits(.isHeader)
-                        Text("\(attention.count)").font(KMTypography.number(13, weight: .bold))
-                            .foregroundStyle(KMColor.warning).padding(.horizontal, 8).padding(.vertical, 4)
-                            .background(KMColor.warningSoft, in: Capsule())
-                            .accessibilityLabel("\(attention.count)件")
                         Spacer()
                         Button { onNavigate(.reconciliation) } label: {
                             Text("照合へ").font(KMTypography.body(14, weight: .medium)).foregroundStyle(KMColor.primary)
@@ -340,15 +336,6 @@ struct HomeView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.statement-import-hint")
-            }
-            if attention.matchedCount > 0 {
-                HStack(spacing: KMSpacing.space3) {
-                    KMCompletedStamp()
-                    Text("\(attention.matchedCount)件 は一致しています")
-                        .font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
-                }
-                .frame(minHeight: 44, alignment: .leading)
-                .accessibilityIdentifier("home.matched")
             }
         }
     }
