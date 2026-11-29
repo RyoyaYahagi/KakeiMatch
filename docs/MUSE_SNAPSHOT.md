@@ -46,6 +46,14 @@ Muse: kakeimatch-read balances | transactions | monthly
 
 iOSアプリからのGoogle Drive直接書き込み（自動保存および「今すぐ保存」）は廃止し、アプリコード・設定・依存ライブラリ（GoogleSignIn / GTMAppAuth / AppAuth）からすべて削除した。Muse向けスナップショットの書き出しは、設定→データ→「AIアシスタント向けの書き出し」の手動書き出し（共有シート）のみを残す。
 
+### 個人用ビルドにだけ入れる
+
+Muse向けの書き出しは、App Reviewに提出するビルド（`Release`）には入れない。コードごと `#if KM_PERSONAL` で囲み、`Debug` と個人用の `Personal` 構成だけで有効にする。設定画面の入口もコードと一緒に消える（実行時に隠すのではない）。
+
+- 提出用: `apps/ios/scripts/testflight.sh`（既定は `--flavor release`）。ビルド番号は `YYYYMMDDHHMM`。
+- 個人用: `apps/ios/scripts/testflight.sh --flavor personal`。ビルド番号は `YYYYMMDDHHMM.9`。
+- `apps/ios/scripts/verify-build-flavor.sh <KakeiMatch.app> <release|personal>` が、アーカイブ直後（アップロード前）とCIの `release-build` で、ReleaseにMuseの記号・文字列が残っていないこと、Personalには入っていることを確かめる。
+
 ### 暗号化しない
 
 ファイルは平文のJSONです。保存先が本人のDriveだけで、らくストックと同じ扱いにすると利用者が判断しました（2026-11-08）。ファイルを他人と共有しないこと、共有フォルダに置かないことをアプリの画面で伝えます。

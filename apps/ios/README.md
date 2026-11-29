@@ -78,12 +78,13 @@ runnerの公式一覧にmacos-15 / Xcode 26.2 / iOS 26.2 / iPhone 17が掲載さ
 
 ### TestFlightへの送信
 
-Macで `scripts/testflight.sh` を実行すると、今checkoutしているコードをReleaseでarchiveし、App Store Connect用に書き出してTestFlightへ送信します。マージ前のbranchからも送れます。ビルド番号は実行環境のタイムゾーンにかかわらず、既定で日本時間（`Asia/Tokyo`）の `YYYYMMDDHHMM` を自動生成するため、手で上げる必要はありません。`--build-number` で明示指定することもできます。回帰テストはリポジトリrootで `node --test scripts/testflight.test.mjs` を実行します。
+Macで `scripts/testflight.sh` を実行すると、今checkoutしているコードをReleaseでarchiveし、App Store Connect用に書き出してTestFlightへ送信します。マージ前のbranchからも送れます。ビルド番号は実行環境のタイムゾーンにかかわらず、既定で日本時間（`Asia/Tokyo`）の `YYYYMMDDHHMM` を自動生成するため、手で上げる必要はありません。`--build-number` で明示指定することもできます。`--flavor release`（既定）はApp Reviewに提出するビルドで、Muse向けの書き出しを含みません。`--flavor personal` はPersonal構成でarchiveする本人用ビルドで、Muse向けの書き出しを含み、ビルド番号の末尾に `.9`（`YYYYMMDDHHMM.9`）が付きます。どちらもarchive直後、アップロードの前に `scripts/verify-build-flavor.sh` で中身を検査し、合わなければ送信しません。回帰テストはリポジトリrootで `node --test scripts/testflight.test.mjs` を実行します。
 
 ```sh
 export KM_DEVELOPMENT_TEAM=<Team ID> ASC_KEY_ID=<API key ID> ASC_ISSUER_ID=<Issuer ID>
 apps/ios/scripts/testflight.sh             # 送信まで
 apps/ios/scripts/testflight.sh --no-upload # ipaの書き出しまで
+apps/ios/scripts/testflight.sh --flavor personal # 本人用（Muse書き出しあり、番号は末尾 .9）
 ```
 
 API keyの `.p8` は `~/.appstoreconnect/private_keys/AuthKey_<ASC_KEY_ID>.p8` に置きます。`project.yml` で `ITSAppUsesNonExemptEncryption = NO`（OS標準の暗号だけを使う）を宣言しているので、App Store Connectの処理（通常5〜15分）が終われば輸出コンプライアンスの回答なしで内部テスターへ配られます。PRのCIは署名なしのReleaseビルドまで確認します。署名・書き出し・App Store Connectの受け付け条件で起きる失敗は、このスクリプトで見つかります。

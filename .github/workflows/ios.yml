@@ -622,7 +622,7 @@ jobs:
   release-build:
     if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
@@ -639,6 +639,15 @@ jobs:
         run: |
           xcodebuild -project KakeiMatch.xcodeproj -scheme KakeiMatch -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath DerivedData build CODE_SIGNING_ALLOWED=NO
+      # The build submitted to App Review must not contain the Muse export or Google sign-in.
+      - name: Verify the Release build has the release flavor
+        run: bash scripts/verify-build-flavor.sh DerivedData/Build/Products/Release-iphoneos/KakeiMatch.app release
+      - name: Build Personal for devices without signing
+        run: |
+          xcodebuild -project KakeiMatch.xcodeproj -scheme KakeiMatch -configuration Personal \
+            -destination 'generic/platform=iOS' -derivedDataPath DerivedData build CODE_SIGNING_ALLOWED=NO
+      - name: Verify the Personal build has the personal flavor
+        run: bash scripts/verify-build-flavor.sh DerivedData/Build/Products/Personal-iphoneos/KakeiMatch.app personal
 
   ios:
     if: ${{ always() && !github.event.pull_request.draft }}

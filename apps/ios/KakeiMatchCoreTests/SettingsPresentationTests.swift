@@ -3,12 +3,19 @@ import Testing
 @testable import KakeiMatchCore
 
 struct SettingsPresentationTests {
+    /// The Muse export row exists only in the personal builds (KM_PERSONAL); the submitted Release build has none.
+#if KM_PERSONAL
+    private static let dataRowTitles = ["バックアップと復元", "AIアシスタント向けの書き出し", "原本の整理・全削除"]
+#else
+    private static let dataRowTitles = ["バックアップと復元", "原本の整理・全削除"]
+#endif
+
     @Test func settingRowsKeepPWAOrderAndExcludeAccountAndContactUI() {
         let sections = KMSettingsPresentation.sections(theme: .system)
         #expect(sections.map(\.title) == ["家計簿", "データ", "写真の読み取り", "アプリ"])
         #expect(sections.map { $0.rows.map(\.title) } == [
             ["分類ルール", "カテゴリ", "支払元", "照合の自動一致", "予算設定", "定期登録"],
-            ["バックアップと復元", "AIアシスタント向けの書き出し", "原本の整理・全削除"],
+            Self.dataRowTitles,
             ["利用状況"],
             ["外観", "アプリ情報"],
         ])
@@ -20,14 +27,26 @@ struct SettingsPresentationTests {
             reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(requireSamePaymentSource: true))
         #expect(sourceOnly[0].rows[3].value == "支払元が一致したもの")
         #expect(sections[1].rows[0].value == nil)
+#if KM_PERSONAL
         #expect(sections[1].rows[1].destination == .museExport)
         #expect(!sections[1].rows[1].isDestructive)
-        #expect(sections[1].rows[2].isDestructive)
+#endif
+        #expect(sections[1].rows[Self.dataRowTitles.count - 1].isDestructive)
         #expect(sections[3].rows[0].value == "システム")
         #expect(sections[3].rows[1].destination == .appInfo)
         #expect(sections[2].rows[0].destination == .ai)
         #expect(sections[2].rows[0].value == nil)
         #expect(!KMSettingsPresentation.settingsFooter.contains("ログアウト"))
+    }
+
+    @Test func museExportRowExistsOnlyInPersonalBuilds() {
+        let ids = KMSettingsPresentation.sections(theme: .system)[1].rows.map(\.id)
+#if KM_PERSONAL
+        #expect(ids == ["settings.backup", "settings.museExport", "settings.cleanup"])
+#else
+        #expect(ids == ["settings.backup", "settings.cleanup"])
+        #expect(!ids.contains("settings.museExport"))
+#endif
     }
 
     @Test func supportIdRowIsHiddenWhenAbsentOrBlankAndAppendedWhenPresent() {

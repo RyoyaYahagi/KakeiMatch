@@ -1,3 +1,5 @@
+// Muse export: compiled only into the personal builds (Debug, Personal), never into Release. See project.yml KM_PERSONAL.
+#if KM_PERSONAL
 import Foundation
 
 /// Copy, month limits, and file naming for the Muse snapshot export screen. The screen is an
@@ -102,3 +104,4 @@ enum KMMuseExportPresentation {
         (to.year * 12 + to.month) - (from.year * 12 + from.month) + 1
     }
 }
+#endif

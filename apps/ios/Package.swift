@@ -109,13 +109,16 @@ let package = Package(
                 "Features/Settings/SettingsPresentation.swift",
                 "Features/Settings/NativeAuthPresentation.swift",
                 "Data/Statements/StatementImportResult.swift",
-            ]
+            ],
+            // `swift test` builds debug, which is a personal build (project.yml: Debug sets KM_PERSONAL).
+            swiftSettings: [.define("KM_PERSONAL", .when(configuration: .debug))]
         ),
         .executableTarget(name: "KMReceiptRedactionEval", dependencies: ["KakeiMatchCore"], path: "Tools/KMReceiptRedactionEval"),
         .testTarget(
             name: "KakeiMatchCoreTests",
             dependencies: ["KakeiMatchCore"],
-            path: "KakeiMatchCoreTests"
+            path: "KakeiMatchCoreTests",
+            swiftSettings: [.define("KM_PERSONAL", .when(configuration: .debug))]
         ),
     ]
 )

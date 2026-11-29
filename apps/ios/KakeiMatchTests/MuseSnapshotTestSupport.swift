@@ -1,3 +1,5 @@
+// Tests for the Muse export, which only the personal builds (Debug, Personal) contain. See project.yml KM_PERSONAL.
+#if KM_PERSONAL
 import Foundation
 import Testing
 @testable import KakeiMatch
@@ -94,3 +96,4 @@ final class MuseSnapshotReadOnlyStore: TransactionRepository, AccountRepository,
     func reorderCategoryGroups(ids: [String]) async throws { throw trap("reorderCategoryGroups") }
     func reorderCategories(groupId: String, ids: [String]) async throws { throw trap("reorderCategories") }
 }
+#endif

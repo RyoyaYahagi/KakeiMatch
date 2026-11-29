@@ -1,3 +1,5 @@
+// Muse export: compiled only into the personal builds (Debug, Personal), never into Release. See project.yml KM_PERSONAL.
+#if KM_PERSONAL
 import Foundation
 
 /// Assembles the Muse snapshot from Repository reads only. Screens and the export/share action
@@ -96,3 +98,4 @@ struct KMMuseSnapshotBuilder {
         return names[id]
     }
 }
+#endif
