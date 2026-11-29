@@ -765,7 +765,7 @@ extension ReceiptModelTests {
             adjustments: [],
             taxes: nil
         )
-        try await repositories.receipts.saveReceipt(receipt)
+        try Self.arrangeAppliedReceipt(receipt, in: repositories)
 
         let model = KMReceiptModel()
         await model.load(repositories, receiptID: receipt.id, editing: true)
@@ -852,7 +852,7 @@ extension ReceiptModelTests {
         legacyItems[0].categoryId = nil
         confirmed.items = legacyItems
         receipt.confirmedValue = confirmed
-        try await repositories.receipts.saveReceipt(receipt)
+        try Self.arrangeAppliedReceipt(receipt, in: repositories)
 
         let model = KMReceiptModel()
         await model.load(repositories, receiptID: receipt.id, editing: true)
@@ -870,6 +870,13 @@ extension ReceiptModelTests {
 
 
 extension ReceiptModelTests {
+    /// 登録済み・登録結果確認中のレシートは、`saveReceipt` では書き換えられない（専用サービスで変更する。KMInMemoryStore のガード）。
+    /// 登録済みの状態を用意するテストでは、そのガードを通さず、ストアの値を直接置き換える。
+    private static func arrangeAppliedReceipt(_ receipt: KMReceipt, in repositories: KMRepositories) throws {
+        let store = try #require(repositories.receipts as? KMInMemoryStore)
+        store.receiptValues = store.receiptValues.map { $0.id == receipt.id ? receipt : $0 }
+    }
+
     @Test func manualItemCategoryRegistersInstantRuleAndAutoAppliesOnNextReceipt() async throws {
         let repositories = try KMFixtureLoader.load(named: "receipt")
         let receipt = try #require(try await repositories.receipts.receipts().first)
