@@ -53,7 +53,7 @@ struct KMAppInformationView: View {
             DisclosureGroup(isExpanded: $showsDiagnostics) {
                 VStack(alignment: .leading, spacing: KMSpacing.space3) {
                     Text(diagnosticText)
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .accessibilityIdentifier("diagnostics-preview")
                     Button("表示を更新") {

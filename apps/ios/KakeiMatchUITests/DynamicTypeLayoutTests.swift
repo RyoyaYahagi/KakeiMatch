@@ -186,4 +186,48 @@ final class DynamicTypeLayoutTests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+    // MARK: 診断テキスト（アプリ情報）
+
+    /// 診断テキスト（`.system(.caption, design: .monospaced)`）は、固定サイズではなく、文字サイズの設定に追従する。
+    /// 標準（L）と最大（AX5）で開いて、AX5 では横に切れず、高さが大きくなる（固定サイズのままなら同じ高さのまま）ことを確かめる。
+    @MainActor
+    func testAccessibilityXXXLDiagnosticTextScalesAndStaysInsideScreen() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 240
+        let regular = diagnosticPreviewMetrics(sizeCategory: "UICTContentSizeCategoryL")
+        let largest = diagnosticPreviewMetrics(sizeCategory: "UICTContentSizeCategoryAccessibilityXXXL")
+        XCTAssertTrue(regular.insideWidth, "標準の文字サイズで診断テキストが横にはみ出しています")
+        XCTAssertTrue(largest.insideWidth, "AX5 で診断テキストが横に切れています")
+        XCTAssertGreaterThan(largest.height, regular.height * 1.5,
+                             "AX5 で診断テキストが拡大されていません（標準 \(regular.height)pt、AX5 \(largest.height)pt）")
+    }
+
+    /// 設定のアプリ情報で「診断内容を確認する」を開き、診断テキストの高さと、横に画面へ収まっているかを返す。
+    @MainActor
+    private func diagnosticPreviewMetrics(sizeCategory: String) -> (height: CGFloat, insideWidth: Bool) {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UITestFixture", "migration", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP",
+                               "-UIPreferredContentSizeCategoryName", sizeCategory]
+        app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = "light"
+        app.launch()
+        defer { app.terminate() }
+        let screen = app.windows.firstMatch
+        XCTAssertTrue(app.otherElements["home.screen"].waitForExistence(timeout: 10))
+        app.buttons["settings-tab"].tap()
+        XCTAssertTrue(app.otherElements["settings.screen"].waitForExistence(timeout: 10))
+        let about = app.buttons["settings.appInfo"]
+        for _ in 0..<10 where !about.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(about.isHittable, "アプリ情報へ進めません")
+        about.tap()
+        XCTAssertTrue(app.staticTexts["settings-page-app-title"].waitForExistence(timeout: 10))
+        // 開閉の見出しは、要素の種類（ボタン・文字）に依存せず、ラベルで探す。
+        let disclosure = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "診断内容を確認する")).firstMatch
+        for _ in 0..<10 where !(disclosure.exists && disclosure.isHittable) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(disclosure.isHittable, "診断内容の開閉に届きません")
+        disclosure.tap()
+        let preview = app.staticTexts["diagnostics-preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10), "診断テキストが開きません")
+        let frame = preview.frame
+        return (frame.height, frame.minX >= screen.frame.minX - 1 && frame.maxX <= screen.frame.maxX + 1)
+    }
 }
