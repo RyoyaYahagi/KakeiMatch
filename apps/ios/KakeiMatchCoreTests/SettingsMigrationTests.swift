@@ -22,16 +22,39 @@ struct SettingsMigrationTests {
         #expect(settings.lastExportAt == nil)
     }
 
-    @Test func settingsStoredBeforeTheReconciliationOptionKeepAutomaticMatchingUnchanged() throws {
-        let data = Data(#"{"theme":"dark"}"#.utf8)
-        let settings = try KMJSON.decoder().decode(KMAppSettings.self, from: data)
-        #expect(settings.requireSamePaymentSourceForAutoMatch == false)
+    @Test func newSettingsDefaultToRequiringSamePaymentSourceForAutoMatch() {
+        let settings = KMAppSettings()
+        #expect(settings.requireSamePaymentSourceForAutoMatch == true)
+        #expect(settings.requireSamePaymentSourceForAutoMatchDefaultMigrated == true)
+    }
 
-        var enabled = settings
-        enabled.requireSamePaymentSourceForAutoMatch = true
-        let encoded = try KMJSON.encoder().encode(enabled)
-        let decoded = try KMJSON.decoder().decode(KMAppSettings.self, from: encoded)
-        #expect(decoded.requireSamePaymentSourceForAutoMatch == true)
-        #expect(decoded.theme == .dark)
+    @Test func missingAutoMatchKeyFallsBackToTrue() throws {
+        let legacy = Data(#"{"theme":"dark"}"#.utf8)
+        let decodedLegacy = try KMJSON.decoder().decode(KMAppSettings.self, from: legacy)
+        #expect(decodedLegacy.requireSamePaymentSourceForAutoMatch == true)
+        #expect(decodedLegacy.requireSamePaymentSourceForAutoMatchDefaultMigrated == true)
+        #expect(decodedLegacy.theme == .dark)
+
+        let migratedMissing = Data(#"{"theme":"light","requireSamePaymentSourceForAutoMatchDefaultMigrated":true}"#.utf8)
+        let decodedMigrated = try KMJSON.decoder().decode(KMAppSettings.self, from: migratedMissing)
+        #expect(decodedMigrated.requireSamePaymentSourceForAutoMatch == true)
+        #expect(decodedMigrated.requireSamePaymentSourceForAutoMatchDefaultMigrated == true)
+        #expect(decodedMigrated.theme == .light)
+    }
+
+    @Test func storedFalseMigratesOnceToTrueAndExplicitOffAfterMigrationIsPreserved() throws {
+        let preMigration = Data(#"{"theme":"dark","requireSamePaymentSourceForAutoMatch":false}"#.utf8)
+        let migrated = try KMJSON.decoder().decode(KMAppSettings.self, from: preMigration)
+        #expect(migrated.requireSamePaymentSourceForAutoMatch == true)
+        #expect(migrated.requireSamePaymentSourceForAutoMatchDefaultMigrated == true)
+        #expect(migrated.theme == .dark)
+
+        var turnedOff = migrated
+        turnedOff.requireSamePaymentSourceForAutoMatch = false
+        let encoded = try KMJSON.encoder().encode(turnedOff)
+        let reloaded = try KMJSON.decoder().decode(KMAppSettings.self, from: encoded)
+        #expect(reloaded.requireSamePaymentSourceForAutoMatch == false)
+        #expect(reloaded.requireSamePaymentSourceForAutoMatchDefaultMigrated == true)
+        #expect(reloaded.theme == .dark)
     }
 }

@@ -117,6 +117,31 @@ import ZIPFoundation
         try KMSQLite(url: path).execute("UPDATE objects SET json=? WHERE collection='settings'", [.blob(Data(legacy.utf8))])
         #expect(try KMStoreDatabase(url: path).load().settingsValue.theme == .light)
     }
+    @Test func autoMatchSameSourceDefaultMigratesOnceAndPreservesExplicitOffAcrossReopen() async throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try KMSQLiteStore(directory: directory)
+        #expect(try await store.settings().requireSamePaymentSourceForAutoMatch == true)
+
+        let path = directory.appendingPathComponent(try store.profile().current.uuidString).appendingPathComponent("household.sqlite")
+        let preMigration = #"{"theme":"dark","lastExportAt":null,"requireSamePaymentSourceForAutoMatch":false}"#
+        try KMSQLite(url: path).execute("UPDATE objects SET json=? WHERE collection='settings'", [.blob(Data(preMigration.utf8))])
+
+        let migrated = try KMSQLiteStore(directory: directory)
+        var settings = try await migrated.settings()
+        #expect(settings.requireSamePaymentSourceForAutoMatch == true)
+        #expect(settings.theme == .dark)
+
+        settings.requireSamePaymentSourceForAutoMatch = false
+        try await migrated.saveSettings(settings)
+
+        let reopened = try KMSQLiteStore(directory: directory)
+        #expect(try await reopened.settings().requireSamePaymentSourceForAutoMatch == false)
+
+        let missingKey = #"{"theme":"light"}"#
+        try KMSQLite(url: path).execute("UPDATE objects SET json=? WHERE collection='settings'", [.blob(Data(missingKey.utf8))])
+        let fallback = try KMSQLiteStore(directory: directory)
+        #expect(try await fallback.settings().requireSamePaymentSourceForAutoMatch == true)
+    }
     @Test func migrationZeroToFourAndFutureVersionAreNonDestructive() throws {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("v0.sqlite")

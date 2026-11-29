@@ -72,7 +72,7 @@ enum KMSettingsPresentation {
     }
 
     static func sections(theme: KMThemePreference, aiUsageValue: String? = nil,
-                         reconciliationAutoMatchValue: String = "従来どおり",
+                         reconciliationAutoMatchValue: String = "支払元が一致したもの",
                          supportId: String? = nil) -> [KMSettingsSection] {
         var appRows: [KMSettingsRow] = [
             .init(id: "settings.theme", title: "外観", value: themeLabel(theme), destination: .theme),
