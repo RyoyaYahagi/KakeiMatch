@@ -1,9 +1,9 @@
 import XCTest
 
 final class SettingsFlowTests: XCTestCase {
-    @MainActor private func launch(_ appearance: String) -> XCUIApplication {
+    @MainActor private func launch(_ appearance: String, fixture: String = "migration") -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-UITestFixture", "migration", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launchArguments = ["-UITestFixture", fixture, "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
         app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = appearance
         app.launch()
         XCTAssertTrue(app.buttons["settings-tab"].waitForExistence(timeout: 10))
@@ -92,4 +92,52 @@ final class SettingsFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["settings.theme"].exists)
         app.terminate()
     }
+
+#if KM_PERSONAL
+    @MainActor func testReconciliationAnalyticsSectionAndPageShowSummaryExportsAndTestReplay() {
+        continueAfterFailure = false
+        let app = launch("light", fixture: "reconciliation")
+
+        let row = app.buttons["settings.reconciliationAnalytics"]
+        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["分析用データ"].exists)
+        XCTAssertTrue(app.staticTexts["端末内だけに保存します。自動では送りません。"].exists)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+
+        XCTAssertTrue(app.staticTexts["reconciliationAnalytics.title"].waitForExistence(timeout: 5))
+        let prefixes = [
+            "保存した照合：",
+            "分析対象の明細：",
+            "1位の採用率：",
+            "候補なし率：",
+            "候補の却下：",
+            "反映の失敗率：",
+        ]
+        for prefix in prefixes {
+            let predicate = NSPredicate(format: "label BEGINSWITH %@", prefix)
+            XCTAssertTrue(app.staticTexts.matching(predicate).firstMatch.waitForExistence(timeout: 5), prefix)
+        }
+        XCTAssertTrue(app.buttons["reconciliation.analysis.exportAnonymous"].exists)
+        XCTAssertTrue(app.buttons["reconciliation.analysis.exportDetailed"].exists)
+        XCTAssertTrue(app.staticTexts["テスト再照合"].exists)
+
+        let testReplay = app.buttons["reconciliation.analysis.testReplay"]
+        for _ in 0..<4 where !testReplay.isHittable { app.swipeUp() }
+        XCTAssertTrue(testReplay.waitForExistence(timeout: 5))
+        testReplay.tap()
+
+        XCTAssertTrue(app.staticTexts["reconciliation.analysis.testStatus"].waitForExistence(timeout: 10))
+        let testAnonymous = app.buttons["reconciliation.analysis.exportTestAnonymous"]
+        let testDetailed = app.buttons["reconciliation.analysis.exportTestDetailed"]
+        for _ in 0..<4 where !testDetailed.isHittable { app.swipeUp() }
+        XCTAssertTrue(testAnonymous.waitForExistence(timeout: 5))
+        XCTAssertTrue(testDetailed.waitForExistence(timeout: 5))
+
+        for _ in 0..<4 where !app.buttons["settings.back"].isHittable { app.swipeDown() }
+        app.buttons["settings.back"].tap()
+        XCTAssertTrue(app.buttons["settings.theme"].waitForExistence(timeout: 5))
+        app.terminate()
+    }
+#endif
 }

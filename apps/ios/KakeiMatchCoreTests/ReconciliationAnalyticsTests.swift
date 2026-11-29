@@ -47,4 +47,19 @@ struct ReconciliationAnalyticsTests {
         let decoded = try JSONDecoder().decode(KMReconciliationAnalysis.self, from: JSONEncoder().encode(value.analysis!))
         #expect(decoded == value.analysis)
     }
+
+    @Test func recordingDefaultsFollowBuildFlavorAndUserDefaults() {
+        let suiteName = "km.test.reconciliation.recording.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+#if KM_PERSONAL
+        #expect(KMReconciliationAnalysisRecording.isEnabled(defaults: defaults) == true)
+        defaults.set(false, forKey: KMReconciliationAnalysisRecording.defaultsKey)
+        #expect(KMReconciliationAnalysisRecording.isEnabled(defaults: defaults) == false)
+        defaults.set(true, forKey: KMReconciliationAnalysisRecording.defaultsKey)
+        #expect(KMReconciliationAnalysisRecording.isEnabled(defaults: defaults) == true)
+#else
+        #expect(KMReconciliationAnalysisRecording.isEnabled(defaults: defaults) == false)
+#endif
+    }
 }

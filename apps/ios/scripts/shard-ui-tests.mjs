@@ -57,6 +57,7 @@ export const durations = {
   'ReceiptFlowTests/testUnfinishedPendingInputIsRestoredAfterLeavingTheEditor': 27,
   'ReceiptFlowTests/testWarningCorrectionSaveAndRecords': 30,
   'ReconciliationBadgeTests/testReconciliationBadgeCountAccessibilityAndEmptyState': 28,
+  'ReconciliationFlowTests/testAnalyticsSectionIsAbsentFromReconciliationTab': 30, // no measurement yet: default
   'ReconciliationFlowTests/testCountsNavigateToHistoryAndPending': 17,
   'ReconciliationFlowTests/testHistoryDefaultsToMonthAndOpensOnlyTheFirstGroup': 30, // no measurement yet: default
   'ReconciliationFlowTests/testHistoryGroupingSwitchResetsTheOpenGroups': 30, // no measurement yet: default
@@ -88,6 +89,7 @@ export const durations = {
   'SettingsFlowTests/testAppInformationOpensAndReturnsToSettings': 32,
   'SettingsFlowTests/testDarkSettingsRootScreenshot': 12,
   'SettingsFlowTests/testGuestCanReachPolicyAndSupportFromSettings': 12,
+  'SettingsFlowTests/testReconciliationAnalyticsSectionAndPageShowSummaryExportsAndTestReplay': 30, // no measurement yet: default
   'SettingsFlowTests/testThemeSelectionUpdatesRowAndSettingsNavigation': 21,
   'UXExplorationTests/testU1EmptyHomeShowsTabsAndBudgetSetup': 17,
   'UXExplorationTests/testU2EmptyEntryObservesSourceAccountTrap': 45,

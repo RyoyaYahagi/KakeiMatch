@@ -280,6 +280,21 @@ struct LocalReconciliationTests {
         #expect(decoded.reconciliation == state)
     }
 
+    @Test func encodedServiceStateOmitsRecordsAnalysis() throws {
+        var state = service()
+        state.recordsAnalysis = false
+        _ = try state.run(id: "one", at: now)
+        let data = try KMJSON.encoder().encode(KMServiceState(reconciliation: state))
+        #expect(!String(decoding: data, as: UTF8.self).contains("recordsAnalysis"))
+    }
+
+    @Test func runSkipsAnalysisWhenRecordingIsDisabled() throws {
+        var state = service()
+        state.recordsAnalysis = false
+        let run = try state.run(id: "no-analysis", at: now)
+        #expect(run.analysis == nil)
+    }
+
     /// 符号化した JSON の文字列から、真偽値のキーだけを全階層で取り除く。
     /// JSONSerialization で往復すると、Decimal の値（score など）が Double を経由して 17 桁に変わり（0.89 → 0.89000000000000001）、
     /// 元の状態との比較が合わなくなるため、文字列のまま取り除く。

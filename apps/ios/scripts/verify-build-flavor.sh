@@ -88,6 +88,18 @@ else
 fi
 
 muse_hits="$(LC_ALL=C grep -a -o -E 'KMMuse(Export|Snapshot)[A-Za-z0-9_]*' "$dump" | sort -u | head -5 || true)"
+# Check both the extracted symbol/string dump and the raw binaries so UTF-8 Japanese literals
+# are found reliably (macOS `strings` only prints ASCII).
+binary_contains_literal() {
+  LC_ALL=C grep -a -q -F -- "$1" "$dump" "${binaries[@]}"
+}
+recon_analytics_needles=(
+  'KMReconciliationAnalytics'
+  '照合の分析'
+  'テスト再照合'
+  '匿名化版を書き出す'
+  '分析用データ'
+)
 
 if [[ "$flavor" == release ]]; then
   # (2) Google sign-in is gone: no client ID and no Google URL scheme.
@@ -98,12 +110,19 @@ if [[ "$flavor" == release ]]; then
   else
     pass "Info.plist has no googleusercontent URL scheme"
   fi
-  # (3) Muse is compiled out, so no symbol or string of it may remain.
+  # (3) Muse and reconciliation analytics are compiled out, so no symbol or string of them may remain.
   if [[ -n "$muse_hits" ]]; then
     fail "the binary contains Muse symbols or strings: $(printf '%s' "$muse_hits" | tr '\n' ' ')"
   else
     pass "the binary has no KMMuseExport / KMMuseSnapshot symbols or strings"
   fi
+  for needle in "${recon_analytics_needles[@]}"; do
+    if binary_contains_literal "$needle"; then
+      fail "the binary contains personal-only reconciliation analytics symbol/string: $needle"
+    else
+      pass "the binary has no '$needle'"
+    fi
+  done
   # (4) No Google framework or bundle ships in the app.
   google_bundles="$(find "$app" \( -iname '*google*' -o -iname '*gtm*' -o -iname '*appauth*' \) 2>/dev/null | head -5 || true)"
   if [[ -n "$google_bundles" ]]; then
@@ -132,12 +151,19 @@ if [[ "$flavor" == release ]]; then
     fi
   fi
 else
-  # The personal build must really contain the Muse export; otherwise the flavor switch is empty.
+  # The personal build must really contain the Muse export and reconciliation analytics; otherwise the flavor switch is empty.
   if [[ -n "$muse_hits" ]]; then
     pass "the binary contains the Muse export ($(printf '%s' "$muse_hits" | head -1))"
   else
     fail "the binary has no Muse symbols or strings"
   fi
+  for needle in "${recon_analytics_needles[@]}"; do
+    if binary_contains_literal "$needle"; then
+      pass "the binary contains '$needle'"
+    else
+      fail "the binary is missing personal-only reconciliation analytics symbol/string: $needle"
+    fi
+  done
 fi
 
 if (( failures > 0 )); then

@@ -65,6 +65,11 @@ jobs:
         run: |
           node --test scripts/check-privacy-manifest.test.mjs
           node scripts/check-privacy-manifest.mjs
+      # Personal-only reconciliation analytics symbols and recording paths must stay inside #if KM_PERSONAL.
+      - name: Check KM_PERSONAL guards in iOS sources
+        run: |
+          node --test scripts/check-personal-guards.test.mjs
+          node scripts/check-personal-guards.mjs
       # The Info.plist keys the app reads must come from the plist processing itself (apps/ios/Config), not from a
       # build phase that Xcode may order before it. Dependency-free like the checks around it.
       - name: Test the Info.plist key setup

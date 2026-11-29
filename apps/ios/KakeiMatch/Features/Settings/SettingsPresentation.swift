@@ -13,6 +13,7 @@ struct KMSettingsRow: Identifiable, Equatable {
         case backup
 #if KM_PERSONAL
         case museExport
+        case reconciliationAnalytics
 #endif
         case ai
         case appInfo
@@ -29,6 +30,7 @@ struct KMSettingsRow: Identifiable, Equatable {
 struct KMSettingsSection: Identifiable, Equatable {
     let title: String
     let rows: [KMSettingsRow]
+    var footer: String? = nil
     var id: String { title }
 }
 
@@ -87,7 +89,7 @@ enum KMSettingsPresentation {
         dataRows.append(.init(id: "settings.museExport", title: "AIアシスタント向けの書き出し", destination: .museExport))
 #endif
         dataRows.append(.init(id: "settings.cleanup", title: "原本の整理・全削除", isDestructive: true))
-        return [
+        var result: [KMSettingsSection] = [
             KMSettingsSection(title: "家計簿", rows: [
                 .init(id: "settings.categoryRules", title: "分類ルール", destination: .categoryRules),
                 .init(id: "settings.categories", title: "カテゴリ", destination: .categories),
@@ -98,11 +100,23 @@ enum KMSettingsPresentation {
                 .init(id: "settings.recurring", title: "定期登録", destination: .recurring),
             ]),
             KMSettingsSection(title: "データ", rows: dataRows),
+        ]
+#if KM_PERSONAL
+        result.append(KMSettingsSection(
+            title: "分析用データ",
+            rows: [
+                .init(id: "settings.reconciliationAnalytics", title: "照合の分析", destination: .reconciliationAnalytics),
+            ],
+            footer: "端末内だけに保存します。自動では送りません。"
+        ))
+#endif
+        result.append(contentsOf: [
             KMSettingsSection(title: "写真の読み取り", rows: [
                 .init(id: "settings.aiUsage", title: "利用状況", value: aiUsageValue, destination: .ai),
             ]),
             KMSettingsSection(title: "アプリ", rows: appRows),
-        ]
+        ])
+        return result
     }
 }
 

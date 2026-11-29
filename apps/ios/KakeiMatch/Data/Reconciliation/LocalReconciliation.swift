@@ -39,7 +39,16 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
     var latest: KMReconciliationRun?
     /// Household setting copied from KMAppSettings by the store. Changing it makes the latest run stale.
     var requireSamePaymentSourceForAutoMatch = false
+    /// Runtime flag populated from KMReconciliationAnalysisRecording.isEnabled() when assembling the service.
+    /// Excluded from CodingKeys so service-state / .kmib persistence format stays unchanged.
+    var recordsAnalysis = KMReconciliationAnalysisRecording.isEnabled()
     private var preparedAtRun: Prepared?
+
+    fileprivate enum CodingKeys: String, CodingKey {
+        case statements, imports, transactions, accounts, categories, receipts
+        case resolutions, aliases, rejections, suspected, manualStatementIds, undoHistory
+        case latest, requireSamePaymentSourceForAutoMatch, preparedAtRun
+    }
 
     struct Prepared: Codable, Equatable, Sendable {
         var statements: [KMStatementTransaction]
@@ -135,7 +144,8 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
         result.receiptResults.removeAll { !waiting.contains($0.receiptId) }
         return result
     }
-    @discardableResult mutating func run(id: String, at timestamp: Date, testMode: Bool = false) throws -> KMReconciliationRun {
+#if KM_PERSONAL
+    @discardableResult mutating func run(id: String, at timestamp: Date, testMode: Bool) throws -> KMReconciliationRun {
         if testMode {
             // Value-copy sandbox: predicted automatic matches can never reach the live ledger or decisions.
             var sandbox = self
@@ -145,16 +155,24 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
             result.mode = "test"
             return result
         }
+        return try run(id: id, at: timestamp)
+    }
+#endif
+    @discardableResult mutating func run(id: String, at timestamp: Date) throws -> KMReconciliationRun {
         let result = calculate()
         var run = KMReconciliationRun(runId: id, createdAt: timestamp, completedAt: timestamp, ruleVersion: result.ruleVersion,
             candidates: result.candidates, statementResults: result.statementResults, receiptResults: result.receiptResults)
-        run.analysis = KMReconciliationAnalysis(statements: result.statementResults.compactMap { row in
-            guard let s = statements.first(where: { $0.id == row.statementTransactionId }) else { return nil }
-            return .init(id: s.id, merchant: s.merchant, date: s.usedDate.rawValue, amountYen: s.amountYen, paymentSource: s.provider.rawValue)
-        }, candidates: Array(Set(result.candidates.map(\.receiptId))).sorted().compactMap { id in
-            guard let t = source(id) else { return nil }
-            return .init(id: id, merchant: t.payeeName ?? "", date: t.date.rawValue, amountYen: abs(t.amountYen), paymentSource: accounts.first { $0.id == t.accountId }?.name ?? t.accountId)
-        })
+#if KM_PERSONAL
+        if recordsAnalysis {
+            run.analysis = KMReconciliationAnalysis(statements: result.statementResults.compactMap { row in
+                guard let s = statements.first(where: { $0.id == row.statementTransactionId }) else { return nil }
+                return .init(id: s.id, merchant: s.merchant, date: s.usedDate.rawValue, amountYen: s.amountYen, paymentSource: s.provider.rawValue)
+            }, candidates: Array(Set(result.candidates.map(\.receiptId))).sorted().compactMap { id in
+                guard let t = source(id) else { return nil }
+                return .init(id: id, merchant: t.payeeName ?? "", date: t.date.rawValue, amountYen: abs(t.amountYen), paymentSource: accounts.first { $0.id == t.accountId }?.name ?? t.accountId)
+            })
+        }
+#endif
         latest = run
         for match in result.statementResults where match.status == .matched {
             guard let receiptId = match.matchedReceiptId, let statement = statements.first(where: { $0.id == match.statementTransactionId }),
@@ -411,6 +429,7 @@ extension KMLocalReconciliation {
         undoHistory = try container.decode([KMReconciliationUndo].self, forKey: .undoHistory)
         latest = try container.decodeIfPresent(KMReconciliationRun.self, forKey: .latest)
         requireSamePaymentSourceForAutoMatch = try container.decodeIfPresent(Bool.self, forKey: .requireSamePaymentSourceForAutoMatch) ?? false
+        recordsAnalysis = KMReconciliationAnalysisRecording.isEnabled()
         preparedAtRun = try container.decodeIfPresent(Prepared.self, forKey: .preparedAtRun)
     }
 }

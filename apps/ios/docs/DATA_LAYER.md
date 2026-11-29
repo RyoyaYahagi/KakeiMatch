@@ -68,7 +68,7 @@ ActualのUUIDとKakeiMatchの参照IDは変更しない。金額は符号付き�
 | `receipt-metadata` | `receipts`。画像のID・抽出・確認値・登録状態を保持。画像は `artifacts` |
 | `category-state`（`receipt-draft:<id>`） | `receipt-drafts`。未完成入力だけを保持し、確認値・登録状態とは混ぜない |
 | `statement-import` / `statement-transaction` | `imports` / `statements`。CSVも `artifacts`。CSVを再解析して行を生成しない |
-| `reconciliation-run` / `reconciliation-resolution` | `runs` / `resolutions`。保存済み結果を表示する。取り込み時に照合や判断の再適用はしない |
+| `reconciliation-run` / `reconciliation-resolution` | `runs` / `resolutions`。保存済み結果を表示する。取り込み時に照合や判断の再適用はしない。照合の分析データ（`run.analysis` と操作イベント）は個人用ビルドだけで記録し、Release ビルドでは記録しない |
 | `payroll-record` | `payroll`。確認済み内訳だけ。給与登録時は手取りの収入取引と同じSQLite transactionで保存し、画像は持ち込まない |
 | 月次予算/支出除外/口座metadata/不正利用疑い/ルール上書き/最終backup日時 | 対応するRepository snapshotへ反映 |
 | 学習観測 / 照合別名・候補却下・手動再確認・取消履歴 / 定期 create 監査の全予約日（取消済みも含む） | `service-state` へ投影。元JSONもprovenanceに保持。取り込み時に照合や生成を再実行しない |
