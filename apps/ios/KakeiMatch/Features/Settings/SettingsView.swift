@@ -12,7 +12,6 @@ private enum KMSettingsPage: Equatable {
     case reconciliationAutoMatch
     case backup
     case museExport
-    case driveSync
     case ai
     case appInfo
 }
@@ -24,7 +23,6 @@ struct SettingsView: View {
     var onAccountsBack: () -> Void = {}
     var onOpenMoneyForward: () -> Void = {}
     @Environment(\.repositories) private var repositories
-    @Environment(\.driveSync) private var driveSync
     @State private var model = KMSettingsModel()
     @State private var auth = KMNativeAuthModel()
     @State private var page = KMSettingsPage.root
@@ -59,12 +57,6 @@ struct SettingsView: View {
                 Task { await model.load(repositories) }
             }, onOpenMoneyForward: onOpenMoneyForward)
             case .museExport: KMMuseExportView(now: museExportNow, onBack: { page = .root })
-            case .driveSync:
-                if let driveSync {
-                    KMDriveSyncView(model: driveSync, onBack: { page = .root })
-                } else {
-                    KMDriveSyncView(now: museExportNow, onBack: { page = .root })
-                }
             case .ai: KMNativeAuthView(model: auth, onBack: { page = .root })
             }
         }
@@ -103,7 +95,6 @@ struct SettingsView: View {
             let sections = KMSettingsPresentation.sections(
                 theme: model.settings.theme,
                 aiUsageValue: auth.settingsRowValue,
-                driveSyncValue: KMSettingsPresentation.driveSyncValue(isEnabled: driveSync?.isEnabled == true),
                 reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(
                     requireSamePaymentSource: model.settings.requireSamePaymentSourceForAutoMatch),
                 supportId: auth.supportId
@@ -165,7 +156,6 @@ struct SettingsView: View {
             case .accounts: page = .accounts
             case .backup: page = .backup
             case .museExport: page = .museExport
-            case .driveSync: page = .driveSync
             case .ai: page = .ai
             case .appInfo: page = .appInfo
             case .copySupportId:

@@ -12,7 +12,6 @@ struct KMSettingsRow: Identifiable, Equatable {
         case reconciliationAutoMatch
         case backup
         case museExport
-        case driveSync
         case ai
         case appInfo
         case copySupportId
@@ -57,10 +56,6 @@ enum KMSettingsPresentation {
         return current - exported >= backupReminderAge
     }
 
-    static func driveSyncValue(isEnabled: Bool) -> String {
-        KMDriveSyncPresentation.rowValue(isEnabled: isEnabled)
-    }
-
     static func reconciliationAutoMatchValue(requireSamePaymentSource: Bool) -> String {
         requireSamePaymentSource ? "支払元が一致したもの" : "従来どおり"
     }
@@ -73,7 +68,7 @@ enum KMSettingsPresentation {
     }
 
     static func sections(theme: KMThemePreference, aiUsageValue: String? = nil,
-                         driveSyncValue: String = "オフ", reconciliationAutoMatchValue: String = "従来どおり",
+                         reconciliationAutoMatchValue: String = "従来どおり",
                          supportId: String? = nil) -> [KMSettingsSection] {
         var appRows: [KMSettingsRow] = [
             .init(id: "settings.theme", title: "外観", value: themeLabel(theme), destination: .theme),
@@ -95,8 +90,6 @@ enum KMSettingsPresentation {
             KMSettingsSection(title: "データ", rows: [
                 .init(id: "settings.backup", title: "バックアップと復元", destination: .backup),
                 .init(id: "settings.museExport", title: "AIアシスタント向けの書き出し", destination: .museExport),
-                .init(id: "settings.driveSync", title: "Google Driveへの自動保存",
-                      value: driveSyncValue, destination: .driveSync),
                 .init(id: "settings.cleanup", title: "原本の整理・全削除", isDestructive: true),
             ]),
             KMSettingsSection(title: "写真の読み取り", rows: [
