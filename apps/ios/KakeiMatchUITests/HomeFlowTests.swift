@@ -91,15 +91,25 @@ final class HomeFlowTests: XCTestCase {
         return app
     }
     /// 画面の下にあれば上へ、上にあれば下へスクロールして、タップできる位置に出す。
+    /// 下部ナビ（浮いたバー）の下に隠れた位置ではタップがナビに当たるため、ナビの上に見えるまで送る。
     @MainActor private func bringIntoView(_ element: XCUIElement, app: XCUIApplication) {
         XCTAssertTrue(element.waitForExistence(timeout: 10), element.identifier)
+        let navTop = app.buttons["home-tab"].frame.minY
+        func isClearOfNavigation() -> Bool { element.isHittable && element.frame.maxY < navTop - 8 }
         for _ in 0..<8 {
-            if element.isHittable { return }
+            if isClearOfNavigation() { return }
             app.swipeUp()
         }
         for _ in 0..<16 {
-            if element.isHittable { return }
+            if isClearOfNavigation() { return }
             app.swipeDown()
+        }
+    }
+    /// 記録の検索が開くことを確認する。開かないときは、そのときの画面の階層を失敗の内容に残す。
+    @MainActor private func expectRecordsSearch(_ app: XCUIApplication, _ context: String) {
+        let search = app.descendants(matching: .any)["records.searchScreen"]
+        if !search.waitForExistence(timeout: 10) {
+            XCTFail("\(context): 記録の検索が開かない。records.screen=\(app.otherElements["records.screen"].exists) home.screen=\(app.otherElements["home.screen"].exists)\n\(app.debugDescription)")
         }
     }
     @MainActor private func tapInView(_ element: XCUIElement, app: XCUIApplication) {
@@ -180,7 +190,7 @@ final class HomeFlowTests: XCTestCase {
         tapInView(app.buttons["home.category.row.fixture-category-0"], app: app)
         let link = app.buttons["home.category.records.fixture-category-0.open"]
         tapInView(link, app: app)
-        XCTAssertTrue(app.descendants(matching: .any)["records.searchScreen"].waitForExistence(timeout: 10))
+        expectRecordsSearch(app, "リンク")
         app.terminate()
 
         let again = launchPopulated()
@@ -188,7 +198,7 @@ final class HomeFlowTests: XCTestCase {
         tapInView(again.buttons["home.category.row.fixture-category-13"], app: again)
         let row = recordRow(again, "fixture-category-13", "001")
         tapInView(row, app: again)
-        XCTAssertTrue(again.descendants(matching: .any)["records.searchScreen"].waitForExistence(timeout: 10))
+        expectRecordsSearch(again, "記録の行")
         again.terminate()
     }
 
