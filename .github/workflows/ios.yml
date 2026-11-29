@@ -642,6 +642,17 @@ jobs:
       # The build submitted to App Review must not contain the Muse export or Google sign-in.
       - name: Verify the Release build has the release flavor
         run: bash scripts/verify-build-flavor.sh DerivedData/Build/Products/Release-iphoneos/KakeiMatch.app release
+      # A bundled manifest that differs from the repository's must fail the check, or the check proves nothing.
+      - name: Verify the flavor check rejects a changed privacy manifest
+        run: |
+          rm -rf "$RUNNER_TEMP/tampered"
+          mkdir "$RUNNER_TEMP/tampered"
+          cp -R DerivedData/Build/Products/Release-iphoneos/KakeiMatch.app "$RUNNER_TEMP/tampered/KakeiMatch.app"
+          plutil -replace NSPrivacyTracking -bool YES "$RUNNER_TEMP/tampered/KakeiMatch.app/PrivacyInfo.xcprivacy"
+          if bash scripts/verify-build-flavor.sh "$RUNNER_TEMP/tampered/KakeiMatch.app" release; then
+            echo "the check accepted a changed privacy manifest" >&2
+            exit 1
+          fi
       - name: Build Personal for devices without signing
         run: |
           xcodebuild -project KakeiMatch.xcodeproj -scheme KakeiMatch -configuration Personal \
