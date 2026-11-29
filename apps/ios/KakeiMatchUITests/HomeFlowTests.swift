@@ -105,12 +105,15 @@ final class HomeFlowTests: XCTestCase {
             app.swipeDown()
         }
     }
-    /// 記録の検索が開くことを確認する。開かないときは、そのときの画面の階層を失敗の内容に残す。
-    @MainActor private func expectRecordsSearch(_ app: XCUIApplication, _ context: String) {
-        let search = app.descendants(matching: .any)["records.searchScreen"]
-        if !search.waitForExistence(timeout: 10) {
+    /// 記録の検索が、そのカテゴリの条件で開くことを確認する。
+    /// 検索画面の識別子 `records.searchScreen` は、記録画面の中では階層に出ないため、「検索を閉じる」と条件のチップで確かめる。
+    /// 開かないときは、そのときの画面の階層を失敗の内容に残す。
+    @MainActor private func expectRecordsSearch(_ app: XCUIApplication, category: String, _ context: String) {
+        guard app.buttons["records.searchBack"].waitForExistence(timeout: 10) else {
             XCTFail("\(context): 記録の検索が開かない。records.screen=\(app.otherElements["records.screen"].exists) home.screen=\(app.otherElements["home.screen"].exists)\n\(app.debugDescription)")
+            return
         }
+        XCTAssertEqual(app.buttons["records.chip.category"].label, "カテゴリ：\(category)", "\(context): カテゴリの条件")
     }
     @MainActor private func tapInView(_ element: XCUIElement, app: XCUIApplication) {
         bringIntoView(element, app: app)
@@ -190,7 +193,7 @@ final class HomeFlowTests: XCTestCase {
         tapInView(app.buttons["home.category.row.fixture-category-0"], app: app)
         let link = app.buttons["home.category.records.fixture-category-0.open"]
         tapInView(link, app: app)
-        expectRecordsSearch(app, "リンク")
+        expectRecordsSearch(app, category: "食費", "リンク")
         app.terminate()
 
         let again = launchPopulated()
@@ -198,7 +201,7 @@ final class HomeFlowTests: XCTestCase {
         tapInView(again.buttons["home.category.row.fixture-category-13"], app: again)
         let row = recordRow(again, "fixture-category-13", "001")
         tapInView(row, app: again)
-        expectRecordsSearch(again, "記録の行")
+        expectRecordsSearch(again, category: "水道・光熱", "記録の行")
         again.terminate()
     }
 
