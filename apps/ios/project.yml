@@ -74,6 +74,15 @@ targets:
         # Only OS-provided encryption (HTTPS, Passkey, App Attest). The owner approved
         # declaring it exempt, so TestFlight builds do not wait for the export question.
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        # `INFOPLIST_KEY_` only maps keys Xcode knows, so the custom keys (KMNativeAPIHost, KMBuildFlavor,
+        # KMStoreKitSandboxUI) live in a partial plist that Xcode merges into the generated Info.plist, with
+        # $(...) expanded from the build settings of each configuration. They are part of the plist
+        # processing itself, so no build phase can run before it and be overwritten. (They used to be
+        # injected by post-build scripts, which Xcode could schedule before plist processing; the keys
+        # were then silently missing.) The file name follows KM_STOREKIT_SANDBOX_UI (NO or YES) because
+        # a plist can only expand strings, and that flag must stay a Boolean. Any other value fails the build.
+        # scripts/verify-build-flavor.sh checks the keys in the built app.
+        INFOPLIST_FILE: Config/Info-$(KM_STOREKIT_SANDBOX_UI).plist
       configs:
         Debug:
           KM_APP_ATTEST_ENVIRONMENT: development
@@ -81,36 +90,6 @@ targets:
           KM_APP_ATTEST_ENVIRONMENT: production
         Release:
           KM_APP_ATTEST_ENVIRONMENT: production
-    # `INFOPLIST_KEY_` only maps keys Xcode knows, so a custom key would be
-    # dropped from the generated Info.plist. Inject it after plist processing;
-    # code signing runs after this phase.
-    postBuildScripts:
-      - name: Inject KMNativeAPIHost
-        basedOnDependencyAnalysis: false
-        script: |
-          set -euo pipefail
-          plist="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
-          /usr/libexec/PlistBuddy -c "Delete :KMNativeAPIHost" "$plist" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :KMNativeAPIHost string ${KM_NATIVE_HOST}" "$plist"
-      # scripts/verify-build-flavor.sh reads this to check that a build is the flavor it claims to be.
-      - name: Inject KMBuildFlavor
-        basedOnDependencyAnalysis: false
-        script: |
-          set -euo pipefail
-          plist="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
-          /usr/libexec/PlistBuddy -c "Delete :KMBuildFlavor" "$plist" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :KMBuildFlavor string ${KM_BUILD_FLAVOR:?KM_BUILD_FLAVOR is not set}" "$plist"
-      - name: Inject KMStoreKitSandboxUI
-        basedOnDependencyAnalysis: false
-        script: |
-          set -euo pipefail
-          plist="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
-          /usr/libexec/PlistBuddy -c "Delete :KMStoreKitSandboxUI" "$plist" 2>/dev/null || true
-          if [ "${KM_STOREKIT_SANDBOX_UI:-NO}" = "YES" ]; then
-            /usr/libexec/PlistBuddy -c "Add :KMStoreKitSandboxUI bool true" "$plist"
-          else
-            /usr/libexec/PlistBuddy -c "Add :KMStoreKitSandboxUI bool false" "$plist"
-          fi
   KakeiMatchTests:
     type: bundle.unit-test
     platform: iOS

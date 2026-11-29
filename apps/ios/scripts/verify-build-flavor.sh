@@ -8,6 +8,7 @@
 #          `#if KM_PERSONAL`, so it has to be absent from the binary, not just hidden.
 # personal The build for the owner's own device. It must say so, and must contain the Muse export.
 #
+# Both flavors must carry the three custom Info.plist keys: KMBuildFlavor, KMNativeAPIHost, KMStoreKitSandboxUI.
 # Needs macOS tools (PlistBuddy, plutil, strings, nm). Exits 1 if any check fails, after reporting all.
 set -euo pipefail
 
@@ -55,6 +56,35 @@ if [[ "$actual_flavor" == "$flavor" ]]; then
   pass "Info.plist KMBuildFlavor is $flavor"
 else
   fail "Info.plist KMBuildFlavor is '${actual_flavor:-<missing>}', expected $flavor"
+fi
+
+# The other custom keys the app reads at run time. They are merged into the generated plist from
+# Config/Info-*.plist (see project.yml); a build that lacks one has silently lost it, e.g. the app then
+# cannot reach its API at all (KMNativeAPIHost) or shows the StoreKit sandbox UI (KMStoreKitSandboxUI).
+expected_host="$(sed -nE 's/^[[:space:]]+KM_NATIVE_HOST:[[:space:]]*([^[:space:]#]+).*/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../project.yml" | head -1)"
+if [[ -z "$expected_host" ]]; then
+  fail "KM_NATIVE_HOST is not found in project.yml, so KMNativeAPIHost cannot be checked"
+else
+  actual_host="$(plist_value KMNativeAPIHost)"
+  if [[ "$actual_host" == "$expected_host" ]]; then
+    pass "Info.plist KMNativeAPIHost is $expected_host"
+  else
+    fail "Info.plist KMNativeAPIHost is '${actual_host:-<missing>}', expected $expected_host"
+  fi
+fi
+# `plutil -p` prints a Boolean as `=> false` and a string as `=> "false"`, so this also checks the type.
+sandbox_line="$(plutil -p "$plist" 2>/dev/null | LC_ALL=C grep -E '"KMStoreKitSandboxUI" =>' || true)"
+case "$sandbox_line" in
+  *"=> false") sandbox_ui=false ;;
+  *"=> true") sandbox_ui=true ;;
+  *) sandbox_ui="" ;;
+esac
+if [[ -z "$sandbox_ui" ]]; then
+  fail "Info.plist KMStoreKitSandboxUI is missing or not a Boolean"
+elif [[ "$flavor" == release && "$sandbox_ui" != false ]]; then
+  fail "Info.plist KMStoreKitSandboxUI is $sandbox_ui; the release build must not show the StoreKit sandbox UI"
+else
+  pass "Info.plist KMStoreKitSandboxUI is the Boolean $sandbox_ui"
 fi
 
 muse_hits="$(LC_ALL=C grep -a -o -E 'KMMuse(Export|Snapshot)[A-Za-z0-9_]*' "$dump" | sort -u | head -5 || true)"

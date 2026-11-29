@@ -65,6 +65,10 @@ jobs:
         run: |
           node --test scripts/check-privacy-manifest.test.mjs
           node scripts/check-privacy-manifest.mjs
+      # The Info.plist keys the app reads must come from the plist processing itself (apps/ios/Config), not from a
+      # build phase that Xcode may order before it. Dependency-free like the checks around it.
+      - name: Test the Info.plist key setup
+        run: node --test scripts/info-plist-keys.test.mjs
       # Dependency-free, so it runs before the dependency install and on iOS-only PRs too.
       - name: Test the read-only snapshot CLI
         run: node --test 'tools/kakeimatch-read/*.test.mjs'
