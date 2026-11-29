@@ -140,6 +140,11 @@ import Testing
         let empty = try await repo.transactions.home(month: KMYearMonth(rawValue: "2026-08"))
         #expect(empty.monthRecords.isEmpty)
         #expect(empty.monthRecordCount == 0)
+
+        #expect(!HomeView.showsAllMonthRecordsButton(totalCount: 0))
+        #expect(!HomeView.showsAllMonthRecordsButton(totalCount: 1))
+        #expect(!HomeView.showsAllMonthRecordsButton(totalCount: 10))
+        #expect(HomeView.showsAllMonthRecordsButton(totalCount: 11))
     }
 
     private func transaction(_ id: String, day: String, amount: Int, category: String, name: String) -> KMTransaction {

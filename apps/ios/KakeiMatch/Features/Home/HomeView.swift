@@ -620,6 +620,10 @@ struct HomeView: View {
 
     private static let monthRecordLimit = 10
 
+    static func showsAllMonthRecordsButton(totalCount: Int) -> Bool {
+        totalCount > monthRecordLimit
+    }
+
     private func monthRecords(_ snapshot: KMHomeSnapshot) -> some View {
         let month = snapshot.summary.yearMonth
         let records = snapshot.monthRecords
@@ -643,12 +647,13 @@ struct HomeView: View {
                         onOpenMonthRecords(month)
                     }
                 }
-                Button(totalCount > Self.monthRecordLimit
-                       ? "この月の記録をすべて見る（全\(totalCount)件）" : "この月の記録を記録で見る") {
-                    onOpenMonthRecords(month)
+                if Self.showsAllMonthRecordsButton(totalCount: totalCount) {
+                    Button("この月の記録をすべて見る（全\(totalCount)件）") {
+                        onOpenMonthRecords(month)
+                    }
+                    .buttonStyle(KMButtonStyle(role: .text))
+                    .accessibilityIdentifier("home.monthRecords.all")
                 }
-                .buttonStyle(KMButtonStyle(role: .text))
-                .accessibilityIdentifier("home.monthRecords.all")
             }
         }
         .padding(.top, KMSpacing.space4)
