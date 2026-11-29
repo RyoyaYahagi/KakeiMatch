@@ -118,6 +118,18 @@ import Testing
         #expect(model.errorMessage != nil)
         #expect(model.statements.count == 1 && model.imports.count == 1)
     }
+    /// 取り込みごとの内訳は持たない。取り込んだ直後は、件数が文言と結果の枠（記録なし）に出る。
+    @Test func countsAreShownRightAfterAnImportWithoutAPerImportBreakdown() async throws {
+        let repositories = try KMFixtureLoader.load(named: "empty")
+        let model = KMReconciliationModel(); await model.load(repositories)
+        let csv = Data(("利用日/キャンセル日,利用店名・商品名,利用者,決済方法,支払区分,利用金額,手数料,支払総額,当月支払金額,翌月以降繰越金額,調整額,当月お支払日\n"
+            + "2026/10/01,合成店,本人,PayPayクレジット,1回,1000,0,1000,1000,0,0,2026/11/27\n").utf8)
+        await model.importCSV(csv, provider: .paypayCard, repositories: repositories)
+        #expect(model.errorMessage == nil)
+        #expect(model.message == "1件を取り込み、照合しました。重複 0件。対象外 0件、要確認 0件。")
+        #expect(model.statements.count == 1 && model.presentation.unmatched == 1)
+        #expect(model.imports.count == 1)
+    }
     @Test func rerunAndConfigurationFailureAreVisible() async throws {
         let model = KMReconciliationModel(); await model.load(nil)
         #expect(model.errorMessage != nil && !model.isLoading)
@@ -325,51 +337,6 @@ import Testing
         #expect(model.errorMessage?.hasPrefix("支払元の紐付けを保存できませんでした。") == true)
         let saved = try await repositories.accounts.accounts(includeClosed: true)
         #expect(saved.first { $0.id == card.id }?.statementProvider == nil)
-    }
-
-    @Test func importSummaryUpdatesCountsAcrossResolutionsAndMatchesTotal() async throws {
-        let repositories = try KMFixtureLoader.load(named: "reconciliation")
-        let model = KMReconciliationModel(); await model.load(repositories)
-        #expect(model.errorMessage == nil)
-
-        let initial = try #require(model.presentation.importSummaries.first)
-        #expect(model.presentation.importSummaries.count == 1)
-        #expect(initial.provider == .paypayCard)
-        #expect(initial.total == 7)
-        #expect(initial.sameExpense == 4)
-        #expect(initial.noReceipt == 0)
-        #expect(initial.transfer == 0)
-        #expect(initial.ignored == 0)
-        #expect(initial.unprocessed == 3)
-        #expect(initial.processed == 4)
-        #expect(initial.processed + initial.unprocessed == initial.total)
-
-        // Confirm 1 needsReview -> sameExpense +1, unprocessed -1
-        let reviewRow = try #require(model.presentation.pending.first { $0.status == .needsReview })
-        let candidate = try #require(reviewRow.candidates.first)
-        await model.perform(.confirm(statement: reviewRow.id, receipt: candidate.receiptId), repositories: repositories)
-        #expect(model.errorMessage == nil)
-
-        // Register 1 unmatched as noReceipt -> noReceipt +1, unprocessed -1
-        let category = try #require(model.categories.first)
-        let firstUnmatched = try #require(model.presentation.pending.first { $0.status == .unmatchedStatement })
-        await model.perform(.register(statement: firstUnmatched.id, category: category.id, destination: nil, excluded: false), repositories: repositories)
-        #expect(model.errorMessage == nil)
-
-        // Ignore remaining 1 unmatched -> ignored +1, unprocessed -1 (reaches 0)
-        let lastUnmatched = try #require(model.presentation.pending.first { $0.status == .unmatchedStatement })
-        await model.perform(.ignore(lastUnmatched.id), repositories: repositories)
-        #expect(model.errorMessage == nil)
-
-        let final = try #require(model.presentation.importSummaries.first)
-        #expect(final.total == 7)
-        #expect(final.sameExpense == 5)
-        #expect(final.noReceipt == 1)
-        #expect(final.transfer == 0)
-        #expect(final.ignored == 1)
-        #expect(final.unprocessed == 0)
-        #expect(final.processed == 7)
-        #expect(final.sameExpense + final.noReceipt + final.transfer + final.ignored + final.unprocessed == final.total)
     }
 }
 
