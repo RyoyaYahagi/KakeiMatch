@@ -59,6 +59,12 @@ jobs:
         run: |
           bash -n apps/ios/scripts/testflight.sh
           node --test scripts/testflight.test.mjs
+      # The manifest's collected data types must match apps/ios/docs/APP_PRIVACY.md (the source for the
+      # App Store Connect answers). Dependency-free, so it also runs on iOS-only PRs.
+      - name: Check the privacy manifest against its source document
+        run: |
+          node --test scripts/check-privacy-manifest.test.mjs
+          node scripts/check-privacy-manifest.mjs
       # Dependency-free, so it runs before the dependency install and on iOS-only PRs too.
       - name: Test the read-only snapshot CLI
         run: node --test 'tools/kakeimatch-read/*.test.mjs'
