@@ -280,6 +280,14 @@ struct LocalReconciliationTests {
         #expect(decoded.reconciliation == state)
     }
 
+    @Test func encodedServiceStateOmitsRecordsAnalysis() throws {
+        var state = service()
+        state.recordsAnalysis = false
+        _ = try state.run(id: "one", at: now)
+        let data = try KMJSON.encoder().encode(KMServiceState(reconciliation: state))
+        #expect(!String(decoding: data, as: UTF8.self).contains("recordsAnalysis"))
+    }
+
     @Test func runSkipsAnalysisWhenRecordingIsDisabled() throws {
         var state = service()
         state.recordsAnalysis = false

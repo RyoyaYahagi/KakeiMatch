@@ -40,8 +40,15 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
     /// Household setting copied from KMAppSettings by the store. Changing it makes the latest run stale.
     var requireSamePaymentSourceForAutoMatch = false
     /// Runtime flag populated from KMReconciliationAnalysisRecording.isEnabled() when assembling the service.
+    /// Excluded from CodingKeys so service-state / .kmib persistence format stays unchanged.
     var recordsAnalysis = KMReconciliationAnalysisRecording.isEnabled()
     private var preparedAtRun: Prepared?
+
+    fileprivate enum CodingKeys: String, CodingKey {
+        case statements, imports, transactions, accounts, categories, receipts
+        case resolutions, aliases, rejections, suspected, manualStatementIds, undoHistory
+        case latest, requireSamePaymentSourceForAutoMatch, preparedAtRun
+    }
 
     struct Prepared: Codable, Equatable, Sendable {
         var statements: [KMStatementTransaction]
@@ -422,7 +429,7 @@ extension KMLocalReconciliation {
         undoHistory = try container.decode([KMReconciliationUndo].self, forKey: .undoHistory)
         latest = try container.decodeIfPresent(KMReconciliationRun.self, forKey: .latest)
         requireSamePaymentSourceForAutoMatch = try container.decodeIfPresent(Bool.self, forKey: .requireSamePaymentSourceForAutoMatch) ?? false
-        recordsAnalysis = try container.decodeIfPresent(Bool.self, forKey: .recordsAnalysis) ?? KMReconciliationAnalysisRecording.isEnabled()
+        recordsAnalysis = KMReconciliationAnalysisRecording.isEnabled()
         preparedAtRun = try container.decodeIfPresent(Prepared.self, forKey: .preparedAtRun)
     }
 }
