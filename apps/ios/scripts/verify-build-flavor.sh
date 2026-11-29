@@ -81,8 +81,26 @@ if [[ "$flavor" == release ]]; then
   else
     pass "no Google-related bundle or framework"
   fi
-  # (5) The privacy manifest ships with the app.
-  if [[ -f "$app/PrivacyInfo.xcprivacy" ]]; then pass "PrivacyInfo.xcprivacy is bundled"; else fail "PrivacyInfo.xcprivacy is not bundled"; fi
+  # (5) The privacy manifest ships with the app and is the one in the repository (the data types declared
+  #     there are what apps/ios/docs/APP_PRIVACY.md and App Store Connect say). Compared as `plutil -p`
+  #     text, which does not depend on whether the build wrote the plist as XML or binary.
+  bundled_manifest="$app/PrivacyInfo.xcprivacy"
+  source_manifest="$(dirname "${BASH_SOURCE[0]}")/../KakeiMatch/PrivacyInfo.xcprivacy"
+  if [[ ! -f "$bundled_manifest" ]]; then
+    fail "PrivacyInfo.xcprivacy is not bundled"
+  elif [[ ! -f "$source_manifest" ]]; then
+    fail "the repository PrivacyInfo.xcprivacy is not found at $source_manifest"
+  else
+    bundled_text="$(plutil -p "$bundled_manifest" 2>/dev/null || true)"
+    source_text="$(plutil -p "$source_manifest" 2>/dev/null || true)"
+    if [[ -z "$source_text" ]]; then
+      fail "the repository PrivacyInfo.xcprivacy cannot be read with plutil"
+    elif [[ "$bundled_text" == "$source_text" ]]; then
+      pass "the bundled PrivacyInfo.xcprivacy matches the repository manifest"
+    else
+      fail "the bundled PrivacyInfo.xcprivacy differs from the repository manifest"
+    fi
+  fi
 else
   # The personal build must really contain the Muse export; otherwise the flavor switch is empty.
   if [[ -n "$muse_hits" ]]; then
