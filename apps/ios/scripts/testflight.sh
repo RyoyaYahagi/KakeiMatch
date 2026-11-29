@@ -101,6 +101,8 @@ if [[ -z "$work_dir" ]]; then
   work_dir="$(mktemp -d "${TMPDIR:-/tmp}/kakeimatch-testflight.XXXXXX")"
 fi
 mkdir -p "$work_dir"
+# The script changes directory below, so every path it uses later must not depend on where it was started.
+work_dir="$(cd "$work_dir" && pwd)"
 archive="$work_dir/KakeiMatch.xcarchive"
 export_dir="$work_dir/export"
 [[ ! -e "$archive" && ! -e "$export_dir" ]] || fail_usage "work dir already has an archive or export: $work_dir"
@@ -152,7 +154,7 @@ fi
 # The flavor gate: a build that is not what it claims to be is stopped here, before export and upload.
 printf 'Verifying the %s build...\n' "$flavor"
 app="$archive/Products/Applications/KakeiMatch.app"
-if ! bash "$(dirname "${BASH_SOURCE[0]}")/verify-build-flavor.sh" "$app" "$flavor" > "$work_dir/verify.log" 2>&1; then
+if ! bash "$ios_dir/scripts/verify-build-flavor.sh" "$app" "$flavor" > "$work_dir/verify.log" 2>&1; then
   cat "$work_dir/verify.log" >&2
   printf 'The archive is not a valid %s build. Nothing was exported or uploaded. See %s\n' "$flavor" "$work_dir/verify.log" >&2
   exit 1
