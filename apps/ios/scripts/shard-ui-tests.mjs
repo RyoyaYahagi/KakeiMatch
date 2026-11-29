@@ -61,6 +61,7 @@ export const durations = {
   'ReconciliationFlowTests/testCountsNavigateToHistoryAndPending': 17,
   'ReconciliationFlowTests/testHistoryDefaultsToMonthAndOpensOnlyTheFirstGroup': 30, // no measurement yet: default
   'ReconciliationFlowTests/testHistoryGroupingSwitchResetsTheOpenGroups': 30, // no measurement yet: default
+  'ReconciliationFlowTests/testImportSummaryIsGoneFromTheReconciliationScreen': 30, // no measurement yet: default
   'ReconciliationFlowTests/testManualMatchHistoryAndConfirmedUndo': 39,
   'ReconciliationFlowTests/testMatchedCountTileOpensTheFirstGroup': 30, // no measurement yet: default
   'ReconciliationFlowTests/testReferenceStatesAndEmptyImporterInDark': 35,

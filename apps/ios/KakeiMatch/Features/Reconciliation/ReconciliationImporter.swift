@@ -50,7 +50,6 @@ struct ReconciliationImporter: View {
             }.buttonStyle(KMButtonStyle(role: .primary)).fixedSize(horizontal: true, vertical: false)
                 .accessibilityIdentifier("reconciliation.importButton")
                 .disabled(model.isBusy)
-            if !model.statements.isEmpty { Text("取り込み済み \(model.statements.count)件").font(KMTypography.note).foregroundStyle(KMColor.muted) }
             ForEach(model.imports) { record in
                 if let rows = record.value.needsReviewRows, !rows.isEmpty {
                     DisclosureGroup("\(KMStatementDownload.label(record.value.provider)) CSVの要確認 \(rows.count)件") {

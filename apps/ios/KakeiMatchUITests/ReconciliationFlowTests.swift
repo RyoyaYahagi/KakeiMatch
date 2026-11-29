@@ -227,6 +227,23 @@ final class ReconciliationFlowTests: XCTestCase {
         app.terminate()
     }
 
+    /// 「取り込みごとの状況」と「取り込み済み N件」は画面に出さない。件数は上部の枠と履歴の見出しだけで見る。
+    @MainActor func testImportSummaryIsGoneFromTheReconciliationScreen() {
+        continueAfterFailure = false
+        let app = launch("light")
+        // The screen has loaded: the fixture has seven statements from one import, which used to produce the block.
+        XCTAssertTrue(app.buttons["reconciliation.count.一致"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["reconciliation.importCsvButton"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["reconciliation.importSummaries"].exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'reconciliation.importSummary'")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["取り込みごとの状況"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '取り込みごと'")).firstMatch.exists)
+        // Opening the importer shows no "取り込み済み N件" total either.
+        tap("reconciliation.importCsvButton", app: app)
+        XCTAssertTrue(app.buttons["reconciliation.importButton"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '取り込み済み'")).firstMatch.exists)
+        app.terminate()
+    }
     @MainActor func testMatchedCountTileOpensTheFirstGroup() {
         continueAfterFailure = false
         let app = launch("light", fixture: "reconciliation-history", extraArguments: defaultGrouping)
