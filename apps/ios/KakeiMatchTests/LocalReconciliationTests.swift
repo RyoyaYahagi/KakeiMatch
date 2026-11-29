@@ -271,6 +271,8 @@ struct LocalReconciliationTests {
         _ = try state.run(id: "one", at: now)
         let current = try KMJSON.encoder().encode(KMServiceState(reconciliation: state))
         let legacy = try Self.removingKey("requireSamePaymentSourceForAutoMatch", from: current)
+        #expect(String(decoding: current, as: UTF8.self).contains("\"requireSamePaymentSourceForAutoMatch\""))
+        #expect(!String(decoding: legacy, as: UTF8.self).contains("requireSamePaymentSourceForAutoMatch"))
 
         let decoded = try KMJSON.decoder().decode(KMServiceState.self, from: legacy)
         #expect(decoded.reconciliation?.requireSamePaymentSourceForAutoMatch == false)
@@ -278,12 +280,16 @@ struct LocalReconciliationTests {
         #expect(decoded.reconciliation == state)
     }
 
+    /// 符号化した JSON の文字列から、真偽値のキーだけを全階層で取り除く。
+    /// JSONSerialization で往復すると、Decimal の値（score など）が Double を経由して 17 桁に変わり（0.89 → 0.89000000000000001）、
+    /// 元の状態との比較が合わなくなるため、文字列のまま取り除く。
     private static func removingKey(_ key: String, from data: Data) throws -> Data {
-        func strip(_ value: Any) -> Any {
-            if let object = value as? [String: Any] { return object.filter { $0.key != key }.mapValues(strip) }
-            if let array = value as? [Any] { return array.map(strip) }
-            return value
+        guard var text = String(data: data, encoding: .utf8) else { throw KMDataError.invalidData("JSON を文字列にできません。") }
+        let member = "\"\(key)\":(?:true|false)"
+        // 前にカンマがある、後ろにカンマがある、1つだけ、の順に取り除く。
+        for pattern in [",\(member)", "\(member),", member] {
+            text = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
         }
-        return try JSONSerialization.data(withJSONObject: strip(JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])), options: [.fragmentsAllowed])
+        return Data(text.utf8)
     }
 }
