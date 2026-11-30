@@ -22,9 +22,12 @@ Options:
                           Default: a new directory under ${TMPDIR:-/tmp}.
   --no-upload             Stop after exporting the ipa.
   --no-whats-new          Do not set What to Test on the uploaded build. By default the titles of the
-                          pull requests merged since the previous build are written to whats-new.txt,
-                          printed, and set as the build's What to Test (Japanese) once App Store
-                          Connect has the build. A failure there is a warning; the upload still counts.
+                          pull requests merged since the previous build, tidied for testers (the
+                          "type(scope):" prefix and the "(#N)" are dropped, and test, chore, ci, build,
+                          docs, style and refactor pull requests are left out), are written to
+                          whats-new.txt, printed, and set as the build's What to Test (Japanese) once
+                          App Store Connect has the build. A failure there is a warning; the upload
+                          still counts. When every pull request is left out, nothing is set.
   -h, --help              Show this help.
 
 Environment:
@@ -52,8 +55,8 @@ require_env() {
 }
 
 # What to Test (the build's whatsNew on App Store Connect).
-# The text is the titles of the pull requests merged since the previous build; the previous build's commit is
-# remembered in a state file. All of this is best effort: the caller reports a failure as a warning and the
+# The text is the titles of the pull requests merged since the previous build, tidied for testers; the previous
+# build's commit is remembered in a state file. All of this is best effort: the caller reports a failure as a warning and the
 # build still counts as uploaded, so every function here returns non-zero instead of exiting.
 whats_new_initial_commit=65b182a # the commit of build 202611292055, used until the state file exists
 whats_new_limit=4000             # App Store Connect's limit for whatsNew, in characters
@@ -96,11 +99,35 @@ whats_new_titles() { # <from> <to>
   done
 }
 
-# The What to Test text for the pull requests merged after <from> up to <to>: their titles as a bulleted list,
-# as they are written. The whole text stays within the App Store Connect limit; titles that do not fit are
-# counted on a last line instead.
+# Tidies one pull request title into a line for testers: the trailing "(#N)" and a leading conventional commit
+# prefix ("feat:", "fix(ios):", "feat(ios)!:") are dropped. Sets whats_new_line and succeeds, or fails for a
+# title that is not for testers: a test, chore, ci, build, docs, style or refactor pull request, or one with
+# nothing left. A title without a known prefix is kept as it is.
+whats_new_clean_title() { # <title>
+  local title="$1" rest type pr_re='[[:space:]]*\(#[0-9]+\)[[:space:]]*$' prefix_re='^([a-z]+)(\([^)]*\))?!?:(.*)$'
+  whats_new_line=""
+  if [[ "$title" =~ $pr_re ]]; then
+    title="${title%"${BASH_REMATCH[0]}"}"
+  fi
+  title="${title#"${title%%[![:space:]]*}"}"
+  if [[ "$title" =~ $prefix_re ]]; then
+    type="${BASH_REMATCH[1]}"
+    rest="${BASH_REMATCH[3]}"
+    case "$type" in
+      test|chore|ci|build|docs|style|refactor) return 1 ;;
+      feat|fix|perf|revert) title="${rest#"${rest%%[![:space:]]*}"}" ;;
+    esac
+  fi
+  title="${title%"${title##*[![:space:]]}"}"
+  [[ -n "$title" ]] || return 1
+  whats_new_line="$title"
+}
+
+# The What to Test text for the pull requests merged after <from> up to <to>: their tidied titles as a bulleted
+# list. The whole text stays within the App Store Connect limit; titles that do not fit are counted on a last line
+# instead. The text is empty when every pull request was left out as not for testers.
 whats_new_text() { # <from commit> <to commit>
-  local titles line out candidate total shown=0
+  local titles line lines="" out candidate total shown=0
   if ! git cat-file -e "$1^{commit}" 2>/dev/null; then
     printf 'The previous build commit %s is not in this checkout.\n' "$1" >&2
     return 1
@@ -110,8 +137,15 @@ whats_new_text() { # <from commit> <to commit>
     printf '前回のビルドからマージされた変更はありません。'
     return 0
   fi
-  total="$(printf '%s\n' "$titles" | wc -l | tr -d ' ')"
-  out='前回のビルドからの変更:'
+  while IFS= read -r line; do
+    if whats_new_clean_title "$line"; then
+      lines+="$whats_new_line"$'\n'
+    fi
+  done <<< "$titles"
+  lines="${lines%$'\n'}"
+  [[ -n "$lines" ]] || return 0
+  total="$(printf '%s\n' "$lines" | wc -l | tr -d ' ')"
+  out='今回の変更点：'
   while IFS= read -r line; do
     candidate="$out"$'\n'"- $line"
     # Keep room for the "ほか N 件" line.
@@ -120,7 +154,7 @@ whats_new_text() { # <from commit> <to commit>
     fi
     out="$candidate"
     shown=$((shown + 1))
-  done <<< "$titles"
+  done <<< "$lines"
   if ((shown < total)); then
     out+=$'\n'"ほか $((total - shown)) 件"
   fi
@@ -398,8 +432,17 @@ whats_new=""
 if [[ "$whats_new_enabled" == true ]]; then
   last_commit="$(whats_new_last_commit)"
   if whats_new="$(whats_new_text "$last_commit" "$head_commit")"; then
-    printf '%s\n' "$whats_new" > "$work_dir/whats-new.txt"
-    printf 'What to Test (changes since %s, also in %s):\n%s\n' "$last_commit" "$work_dir/whats-new.txt" "$whats_new"
+    if [[ -n "$whats_new" ]]; then
+      printf '%s\n' "$whats_new" > "$work_dir/whats-new.txt"
+      printf 'What to Test (changes since %s, also in %s):\n%s\n' "$last_commit" "$work_dir/whats-new.txt" "$whats_new"
+    else
+      # Nothing for testers: keep the titles as they are for a human to look at, and set nothing.
+      {
+        printf '前回のビルドからの変更（内部向けのみのため What to Test には設定していません）:\n'
+        whats_new_titles "$last_commit" "$head_commit" | sed 's/^/- /'
+      } > "$work_dir/whats-new.txt" || true
+      printf 'Warning: every change since %s is for the app'"'"'s internals, so What to Test is not set. The titles are in %s.\n' "$last_commit" "$work_dir/whats-new.txt" >&2
+    fi
   else
     whats_new=""
     printf 'Warning: could not make the What to Test text; the build continues without it.\n' >&2

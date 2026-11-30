@@ -216,13 +216,13 @@ function inScript(code, { cwd, env = {} } = {}) {
   return execFileSync('bash', ['-c', `${setup}\n${code}`, 'testflight.sh'], { cwd, encoding: 'utf8', env: { ...process.env, ...env } });
 }
 
-test('the text lists the titles of the pull requests merged since the previous build, newest first, as written', () => withRepo([
+test('the text lists the tidied titles of the pull requests merged since the previous build, newest first', () => withRepo([
   'chore: before the previous build (#1)',
   'feat(ios): ホームを直す (#2)',
   'fix: 家計簿の合計 (#3)',
 ], ({ dir, commits }) => {
   assert.equal(inScript(`whats_new_text ${commits[0]} ${commits[2]}`, { cwd: dir }),
-    '前回のビルドからの変更:\n- fix: 家計簿の合計 (#3)\n- feat(ios): ホームを直す (#2)');
+    '今回の変更点：\n- 家計簿の合計\n- ホームを直す');
 }));
 
 test('the text skips commits that are not pull requests and reads old-style merge commits', () => withRepo([
@@ -232,7 +232,7 @@ test('the text skips commits that are not pull requests and reads old-style merg
 ], ({ dir, commits }) => {
   git(dir, 'commit', '-q', '--amend', '--allow-empty', '-m', 'Merge pull request #7 from someone/branch', '-m', 'ホームのタイトル');
   const head = git(dir, 'rev-parse', 'HEAD');
-  assert.equal(inScript(`whats_new_text ${commits[0]} ${head}`, { cwd: dir }), '前回のビルドからの変更:\n- ホームのタイトル (#7)');
+  assert.equal(inScript(`whats_new_text ${commits[0]} ${head}`, { cwd: dir }), '今回の変更点：\n- ホームのタイトル');
 }));
 
 test('the text says so when nothing was merged since the previous build', () => withRepo(['one (#1)'], ({ dir, commits }) => {
@@ -255,9 +255,112 @@ test('the text stays within the App Store Connect limit and counts the titles it
     const shown = lines.filter(line => line.startsWith('- ')).length;
     assert.ok(shown > 0 && shown < 60);
     assert.equal(lines.at(-1), `ほか ${60 - shown} 件`);
-    assert.equal(lines[1], `- ${title(61)}`);
+    assert.equal(lines[0], '今回の変更点：');
+    // The prefix and the pull request number are gone from the text that is counted against the limit.
+    assert.equal(lines[1], `- ${'あ'.repeat(90)} 61`);
   });
 });
+
+// whats_new_clean_title: one title in, one line for testers out (or nothing).
+const clean = (title, env = {}) => {
+  const result = spawnSync('bash', ['-c', `${setup}\nif whats_new_clean_title "$TITLE"; then printf '%s' "$whats_new_line"; else printf '<left out>'; fi`, 'testflight.sh'],
+    { encoding: 'utf8', env: { ...process.env, TITLE: title, ...env } });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+};
+
+test('the "type(scope):" prefix and the "(#N)" are dropped from a title', () => {
+  assert.equal(clean('feat(ios): バックアップの中身を標準ZIPにしてv1復元も維持 (#533)'), 'バックアップの中身を標準ZIPにしてv1復元も維持');
+  assert.equal(clean('fix: 家計簿の合計 (#3)'), '家計簿の合計');
+  assert.equal(clean('feat!: 互換を切る (#4)'), '互換を切る');
+  assert.equal(clean('feat(ios)!: 互換を切る (#4)'), '互換を切る');
+  assert.equal(clean('fix(家計簿): 日本語の範囲 (#5)'), '日本語の範囲');
+  assert.equal(clean('feat:詰めた書き方 (#6)'), '詰めた書き方');
+  assert.equal(clean('feat(ios):  余分な空白  (#7)  '), '余分な空白');
+});
+
+test('only a trailing "(#N)" is dropped, and perf and revert pull requests stay', () => {
+  assert.equal(clean('fix: (#12) の表示崩れを直す (#13)'), '(#12) の表示崩れを直す');
+  assert.equal(clean('perf(ios): 起動を速くする (#8)'), '起動を速くする');
+  assert.equal(clean('revert: ホームの変更を戻す (#9)'), 'ホームの変更を戻す');
+});
+
+for (const type of ['test', 'chore', 'ci', 'build', 'docs', 'style', 'refactor']) {
+  test(`a ${type} pull request is left out as not for testers`, () => {
+    assert.equal(clean(`${type}(ios): 内部の変更 (#20)`), '<left out>');
+    assert.equal(clean(`${type}: 内部の変更 (#20)`), '<left out>');
+  });
+}
+
+test('a title without a known prefix is kept as it is, apart from the "(#N)"', () => {
+  assert.equal(clean('無料枠の AI 日次上限を 5 から 3 へ変更 (#514)'), '無料枠の AI 日次上限を 5 から 3 へ変更');
+  assert.equal(clean('機能: 複数税率レシートの税率別税額編集UIを追加 (#490)'), '機能: 複数税率レシートの税率別税額編集UIを追加');
+  assert.equal(clean('Note: 大文字で始まる語は接頭辞ではない (#21)'), 'Note: 大文字で始まる語は接頭辞ではない');
+  assert.equal(clean('integration: 未知の種類は残す (#22)'), 'integration: 未知の種類は残す');
+  assert.equal(clean('feature: 既知の種類ではない (#23)'), 'feature: 既知の種類ではない');
+  assert.equal(clean('Revert "feat: x" (#24)'), 'Revert "feat: x"');
+});
+
+test('a title with nothing left after the prefix and the number is left out', () => {
+  assert.equal(clean('feat: (#25)'), '<left out>');
+  assert.equal(clean(' (#26)'), '<left out>');
+});
+
+test('the text leaves out the pull requests that are not for testers', () => withRepo([
+  'previous build (#1)',
+  'test(ios): 通しテストを足す (#2)',
+  'feat(ios): ホームを直す (#3)',
+  'ci: ワークフローを直す (#4)',
+  'docs: README (#5)',
+  'chore(deps): 更新 (#6)',
+  'fix: 家計簿の合計 (#7)',
+  'refactor: 整理 (#8)',
+  'style: 整形 (#9)',
+  'build: 設定 (#10)',
+], ({ dir, commits }) => {
+  assert.equal(inScript(`whats_new_text ${commits[0]} ${commits.at(-1)}`, { cwd: dir }),
+    '今回の変更点：\n- 家計簿の合計\n- ホームを直す');
+}));
+
+test('the text is empty when every pull request was for the internals', () => withRepo([
+  'previous build (#1)',
+  'test(ios): 通しテストを足す (#2)',
+  'ci: ワークフローを直す (#3)',
+], ({ dir, commits }) => {
+  const result = spawnSync('bash', ['-c', `${setup}\nwhats_new_text ${commits[0]} ${commits[2]}`, 'testflight.sh'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+}));
+
+// The ten pull requests of build 202611301715, from the previous build 202611292055 (65b182a) to e922143, oldest first.
+const build202611301715 = [
+  'previous build (#518)',
+  'feat(ios): 照合画面から取り込みごとの状況を無くす (#519)',
+  'feat(ios): 照合の分析を設定画面へ移し、リリースビルドから外す (#521)',
+  'feat(ios): 照合の分析の記録オン／オフ切り替えを追加 (#525)',
+  'feat(ios): ホーム下部を「その月の記録」（最大10件）へ変更 (#524)',
+  'feat(ios): 照合の自動一致を既定オンへ変更し既存家計簿を移行する (#527)',
+  'feat(ios): ホームのカテゴリ展開で10件以下の末尾ボタンを消す (#529)',
+  'test(ios): 照合の分析の記録切り替えから停止までの通しテストを追加 (#530)',
+  'fix(ios): HomeFlowTests の4件失敗を直す（展開内の行の識別子・月切替のスクロール） (#531)',
+  'feat(ios): TestFlightのWhat to Testを自動設定する (#532)',
+  'feat(ios): バックアップの中身を標準ZIPにしてv1復元も維持 (#533)',
+];
+
+test('the ten pull requests of build 202611301715 become nine plain lines', () => withRepo(build202611301715, ({ dir, commits }) => {
+  assert.equal(inScript(`whats_new_text ${commits[0]} ${commits.at(-1)}`, { cwd: dir }), [
+    '今回の変更点：',
+    '- バックアップの中身を標準ZIPにしてv1復元も維持',
+    '- TestFlightのWhat to Testを自動設定する',
+    '- HomeFlowTests の4件失敗を直す（展開内の行の識別子・月切替のスクロール）',
+    '- ホームのカテゴリ展開で10件以下の末尾ボタンを消す',
+    '- 照合の自動一致を既定オンへ変更し既存家計簿を移行する',
+    '- ホーム下部を「その月の記録」（最大10件）へ変更',
+    '- 照合の分析の記録オン／オフ切り替えを追加',
+    '- 照合の分析を設定画面へ移し、リリースビルドから外す',
+    '- 照合画面から取り込みごとの状況を無くす',
+  ].join('\n'));
+}));
 
 test('the previous build commit starts at 65b182a and then follows the state file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'testflight-state-'));
@@ -342,9 +445,9 @@ function useRealKey(f) {
 }
 
 // The fixture repository gets a recorded previous build and two pull requests merged after it.
-function mergePullRequests(f) {
+function mergePullRequests(f, subjects = ['feat(ios): 一つ目 (#10)', 'fix(ios): 二つ目 (#11)']) {
   const previous = git(f.root, 'rev-parse', 'HEAD');
-  for (const subject of ['feat(ios): 一つ目 (#10)', 'fix(ios): 二つ目 (#11)']) {
+  for (const subject of subjects) {
     git(f.root, 'commit', '-q', '--allow-empty', '-m', subject);
   }
   mkdirSync(join(f.root, 'state'), { recursive: true });
@@ -352,7 +455,7 @@ function mergePullRequests(f) {
   return git(f.root, 'rev-parse', 'HEAD');
 }
 
-const expectedText = '前回のビルドからの変更:\n- fix(ios): 二つ目 (#11)\n- feat(ios): 一つ目 (#10)';
+const expectedText = '今回の変更点：\n- 二つ目\n- 一つ目';
 
 test('an uploaded build gets What to Test created for ja, and the commit is recorded', async () => {
   const f = fixture();
@@ -410,7 +513,7 @@ test('a refusal from App Store Connect only warns: the build stays uploaded and 
     const result = await f.runAsync(['--work-dir', work, '--build-number', '202612011200'], { env: { KM_ASC_API_BASE: asc.url } });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Uploaded build 202612011200/);
-    assert.match(result.stdout, /fix\(ios\): 二つ目 \(#11\)/);
+    assert.ok(result.stdout.includes(expectedText), result.stdout);
     assert.match(result.stderr, /returned HTTP 409/);
     assert.match(result.stderr, /Warning: What to Test was not set on App Store Connect/);
     assert.equal(readFileSync(join(work, 'whats-new.txt'), 'utf8'), `${expectedText}\n`);
@@ -470,3 +573,25 @@ test('a failed upload does not move the recorded commit or touch What to Test', 
   assert.doesNotMatch(result.stderr + result.stdout, /Set What to Test|could not be set|was not set/);
   assert.equal(readFileSync(f.state, 'utf8'), recorded);
 }));
+
+test('when every pull request was for the internals, nothing is set, the titles are kept and the build is recorded', async () => {
+  const f = fixture();
+  const asc = await appStoreConnect();
+  try {
+    useRealKey(f);
+    const head = mergePullRequests(f, ['test(ios): 通しテストを足す (#10)', 'ci: ワークフローを直す (#11)']);
+    const work = join(f.root, 'work');
+    const result = await f.runAsync(['--work-dir', work, '--build-number', '202612011200'], { env: { KM_ASC_API_BASE: asc.url } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Uploaded build 202612011200/);
+    assert.match(result.stderr, /Warning: every change since \w+ is for the app's internals, so What to Test is not set\. The titles are in .*whats-new\.txt/);
+    assert.doesNotMatch(result.stderr, /What to Test was not set on App Store Connect/);
+    assert.equal(asc.requests.length, 0);
+    assert.equal(readFileSync(join(work, 'whats-new.txt'), 'utf8'),
+      '前回のビルドからの変更（内部向けのみのため What to Test には設定していません）:\n- ci: ワークフローを直す (#11)\n- test(ios): 通しテストを足す (#10)\n');
+    assert.equal(readFileSync(f.state, 'utf8'), `${head} 202612011200\n`);
+  } finally {
+    await asc.close();
+    f.cleanup();
+  }
+});
