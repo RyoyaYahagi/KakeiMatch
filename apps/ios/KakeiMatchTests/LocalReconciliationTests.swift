@@ -295,6 +295,37 @@ struct LocalReconciliationTests {
         #expect(run.analysis == nil)
     }
 
+#if KM_PERSONAL
+    @Test @MainActor func togglingAnalysisRecordingOffStopsSavingRunAnalysis() async throws {
+        let key = KMReconciliationAnalysisRecording.defaultsKey
+        let previousValue = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let previousValue { UserDefaults.standard.set(previousValue, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+
+        let store = KMInMemoryStore(
+            transactions: [.init(id: "t", date: KMDate(rawValue: "2026-10-01"), amountYen: -980, kind: .expense,
+                                 payeeName: "人工ストア", accountId: "card")],
+            accounts: [.init(id: "card", name: "PayPayカード", accountType: .creditCard, statementProvider: .paypayCard)],
+            categories: [.init(id: "food", name: "食費")]
+        )
+        store.statementValues = [statement()]
+
+        KMReconciliationAnalysisRecording.setEnabled(true)
+        let onRun = try await store.runReconciliation(id: "recording-on", at: now)
+        #expect(onRun.analysis != nil)
+
+        KMReconciliationAnalysisRecording.setEnabled(false)
+        let offRun = try await store.runReconciliation(id: "recording-off", at: now.addingTimeInterval(1))
+        #expect(offRun.analysis == nil)
+
+        let runs = try await store.analysisRuns()
+        #expect(runs.first(where: { $0.runId == "recording-on" })?.analysis != nil)
+        #expect(runs.first(where: { $0.runId == "recording-off" })?.analysis == nil)
+    }
+#endif
+
     /// 符号化した JSON の文字列から、真偽値のキーだけを全階層で取り除く。
     /// JSONSerialization で往復すると、Decimal の値（score など）が Double を経由して 17 桁に変わり（0.89 → 0.89000000000000001）、
     /// 元の状態との比較が合わなくなるため、文字列のまま取り除く。
