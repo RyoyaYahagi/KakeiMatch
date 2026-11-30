@@ -15,7 +15,42 @@ struct KMReconciliationAnalyticsSummary: Equatable, Sendable {
     }
 }
 
+/// Debug counts per payment source (statement provider): stored statement rows vs. ledger expense records whose account is that source.
+/// The two are independent totals, not a reconciliation result, so they may legitimately differ (manual entries, unreconciled rows).
+struct KMStatementCardCount: Equatable, Identifiable, Sendable {
+    var provider: KMStatementProvider
+    var statements: Int
+    /// nil when no account is linked to this provider, so "not set up" is never shown as 0 records.
+    var ledgerRecords: Int?
+    var id: String { provider.rawValue }
+    var line: String {
+        let name = KMStatementDownload.label(provider)
+        guard let ledgerRecords else { return "\(name)：明細 \(statements)件 ／ 家計簿の記録 支払い元の口座が未設定" }
+        return "\(name)：明細 \(statements)件 ／ 家計簿の記録 \(ledgerRecords)件"
+    }
+}
+
 enum KMReconciliationAnalytics {
+    /// Per provider: the stored statement rows, and the ledger expense records on accounts linked to that provider
+    /// (`KMAccount.statementProvider`, closed accounts included). Reconciliation status is deliberately not consulted.
+    /// Exact counts, never estimates. Providers with neither statements nor a linked account are omitted.
+    static func cardCounts(statements: [KMStatementTransaction], accounts: [KMAccount], transactions: [KMTransaction]) -> [KMStatementCardCount] {
+        var statementTotals: [KMStatementProvider: Int] = [:]
+        for statement in statements { statementTotals[statement.provider, default: 0] += 1 }
+        var providerByAccount: [String: KMStatementProvider] = [:]
+        for account in accounts { if let provider = account.statementProvider { providerByAccount[account.id] = provider } }
+        var ledgerTotals: [KMStatementProvider: Int] = [:]
+        for transaction in transactions where transaction.kind == .expense {
+            if let provider = providerByAccount[transaction.accountId] { ledgerTotals[provider, default: 0] += 1 }
+        }
+        let linkedProviders = Set(providerByAccount.values)
+        return KMStatementProvider.allCases.compactMap { provider in
+            guard statementTotals[provider] != nil || linkedProviders.contains(provider) else { return nil }
+            return KMStatementCardCount(provider: provider, statements: statementTotals[provider] ?? 0,
+                                        ledgerRecords: linkedProviders.contains(provider) ? ledgerTotals[provider] ?? 0 : nil)
+        }
+    }
+
     static func summarize(_ runs: [KMReconciliationRun], includingTests: Bool = false) -> KMReconciliationAnalyticsSummary {
         let runs = runs.filter { includingTests || $0.mode != "test" }
         var summary = KMReconciliationAnalyticsSummary(runs: runs.count, recordedRuns: runs.filter { $0.analysis != nil }.count)
