@@ -30,6 +30,9 @@ struct SettingsView: View {
     @State private var auth = KMNativeAuthModel()
     @State private var page = KMSettingsPage.root
     @State private var supportIdCopied = false
+#if KM_PERSONAL
+    @AppStorage(KMReconciliationAnalysisRecording.defaultsKey) private var recordsReconciliationAnalysis = true
+#endif
 
     init(initialBudgetMonth: KMYearMonth? = nil, initialAccounts: Bool = false,
          onBudgetBack: @escaping () -> Void = {}, onAccountsBack: @escaping () -> Void = {},
@@ -100,6 +103,16 @@ struct SettingsView: View {
                 .padding(.bottom, KMSpacing.space2)
                 .accessibilityAddTraits(.isHeader)
 
+#if KM_PERSONAL
+            let sections = KMSettingsPresentation.sections(
+                theme: model.settings.theme,
+                aiUsageValue: auth.settingsRowValue,
+                reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(
+                    requireSamePaymentSource: model.settings.requireSamePaymentSourceForAutoMatch),
+                supportId: auth.supportId,
+                reconciliationAnalyticsRecording: recordsReconciliationAnalysis
+            )
+#else
             let sections = KMSettingsPresentation.sections(
                 theme: model.settings.theme,
                 aiUsageValue: auth.settingsRowValue,
@@ -107,6 +120,7 @@ struct SettingsView: View {
                     requireSamePaymentSource: model.settings.requireSamePaymentSourceForAutoMatch),
                 supportId: auth.supportId
             )
+#endif
             ForEach(sections) { section in
                 Text(section.title)
                     .font(KMTypography.body(13, weight: .bold))
@@ -160,7 +174,29 @@ struct SettingsView: View {
         .accessibilityIdentifier("settings.screen")
     }
 
+    @ViewBuilder
     private func settingsRow(_ row: KMSettingsRow) -> some View {
+#if KM_PERSONAL
+        if row.destination == .reconciliationAnalyticsRecording {
+            Toggle(isOn: $recordsReconciliationAnalysis) {
+                Text(row.title)
+                    .font(KMTypography.text)
+                    .foregroundStyle(KMColor.text)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .tint(KMColor.primary)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .accessibilityIdentifier(row.id)
+        } else {
+            settingsButtonRow(row)
+        }
+#else
+        settingsButtonRow(row)
+#endif
+    }
+
+    private func settingsButtonRow(_ row: KMSettingsRow) -> some View {
         Button {
             switch row.destination {
             case .theme: page = .theme
@@ -173,6 +209,7 @@ struct SettingsView: View {
             case .backup: page = .backup
 #if KM_PERSONAL
             case .museExport: page = .museExport
+            case .reconciliationAnalyticsRecording: break
             case .reconciliationAnalytics: page = .reconciliationAnalytics
 #endif
             case .ai: page = .ai

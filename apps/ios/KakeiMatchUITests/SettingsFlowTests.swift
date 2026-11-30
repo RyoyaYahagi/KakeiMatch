@@ -94,6 +94,30 @@ final class SettingsFlowTests: XCTestCase {
     }
 
 #if KM_PERSONAL
+    @MainActor func testReconciliationAnalyticsRecordingToggleUpdatesRowValue() {
+        continueAfterFailure = false
+        let app = launch("light", fixture: "reconciliation")
+
+        let toggle = app.switches["settings.reconciliationAnalytics.recording"]
+        let row = app.buttons["settings.reconciliationAnalytics"]
+        for _ in 0..<4 where !toggle.isHittable || !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["分析用データ"].exists)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertTrue(row.label.contains("記録中"))
+
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        XCTAssertTrue(row.label.contains("停止中"))
+
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertTrue(row.label.contains("記録中"))
+
+        app.terminate()
+    }
+
     @MainActor func testReconciliationAnalyticsSectionAndPageShowSummaryExportsAndTestReplay() {
         continueAfterFailure = false
         let app = launch("light", fixture: "reconciliation")
