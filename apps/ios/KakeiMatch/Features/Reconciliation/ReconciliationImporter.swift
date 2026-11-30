@@ -50,15 +50,6 @@ struct ReconciliationImporter: View {
             }.buttonStyle(KMButtonStyle(role: .primary)).fixedSize(horizontal: true, vertical: false)
                 .accessibilityIdentifier("reconciliation.importButton")
                 .disabled(model.isBusy)
-            ForEach(model.imports) { record in
-                if let rows = record.value.needsReviewRows, !rows.isEmpty {
-                    DisclosureGroup("\(KMStatementDownload.label(record.value.provider)) CSVの要確認 \(rows.count)件") {
-                        ForEach(rows, id: \.rowNumber) { row in
-                            Text("\(row.rowNumber)行目: \(row.reason)").font(KMTypography.note).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-            }
         }
         .foregroundStyle(KMColor.text).padding(.bottom, 16)
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: [.commaSeparatedText, .plainText, .data]) { result in
