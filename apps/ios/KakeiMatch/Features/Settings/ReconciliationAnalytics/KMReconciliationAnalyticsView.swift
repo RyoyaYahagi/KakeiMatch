@@ -57,6 +57,29 @@ struct KMReconciliationAnalyticsView: View {
                         .font(KMTypography.note)
                         .foregroundStyle(KMColor.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let counts = model.cardCounts {
+                        Text("カード別の件数（確認用）")
+                            .font(KMTypography.body(16, weight: .bold))
+                            .foregroundStyle(KMColor.text)
+                            .padding(.top, KMSpacing.space2)
+                        if counts.isEmpty {
+                            Text("取り込んだ明細はまだありません。")
+                                .font(KMTypography.body(14))
+                                .foregroundStyle(KMColor.text)
+                                .accessibilityIdentifier("reconciliationAnalytics.cardCounts.empty")
+                        }
+                        ForEach(counts) { count in
+                            Text(count.line)
+                                .font(KMTypography.body(14))
+                                .foregroundStyle(KMColor.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("reconciliationAnalytics.cardCounts.\(count.provider.rawValue)")
+                        }
+                        Text("明細は、端末に保存した明細の行数です。取り込み時に対象外・要確認だった行は含みません。一致は照合画面の「一致」と同じ数え方で、取り消した判断は除きます。")
+                            .font(KMTypography.note)
+                            .foregroundStyle(KMColor.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text("履歴は端末内に保存します。匿名化版には店名・取引日・取引額・支払元名を含めません。差額・日付差・操作日時は含みます。詳細版には照合時点の内容を含めます。")
                         .font(KMTypography.note)
                         .foregroundStyle(KMColor.muted)

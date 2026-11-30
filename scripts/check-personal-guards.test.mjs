@@ -86,3 +86,14 @@ let b = runTestReconciliation
     ],
   );
 });
+
+test('flags the per-card count type outside #if KM_PERSONAL and allows it inside', () => {
+  const source = `
+#if KM_PERSONAL
+let ok: [KMStatementCardCount] = []
+#endif
+let leak: [KMStatementCardCount] = []
+`;
+  const violations = checkSwiftSource(source, 'Sample.swift');
+  assert.deepEqual(violations.map(v => [v.line, v.pattern]), [[5, 'KMStatementCardCount']]);
+});

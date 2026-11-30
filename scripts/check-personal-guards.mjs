@@ -6,6 +6,7 @@ const DEFAULT_ROOT = 'apps/ios/KakeiMatch';
 
 export const FORBIDDEN_PATTERNS = [
   { name: 'KMReconciliationAnalytics', regex: /\bKMReconciliationAnalytics\b/ },
+  { name: 'KMStatementCardCount', regex: /\bKMStatementCardCount\b/ },
   { name: 'runTestReconciliation', regex: /\brunTestReconciliation\b/ },
   { name: 'testMode', regex: /\btestMode\b/ },
   { name: 'run.analysis =', regex: /\brun\.analysis\s*=/ },

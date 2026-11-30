@@ -95,6 +95,8 @@ binary_contains_literal() {
 }
 recon_analytics_needles=(
   'KMReconciliationAnalytics'
+  'KMStatementCardCount'
+  'カード別の件数'
   '照合の分析'
   'テスト再照合'
   '匿名化版を書き出す'

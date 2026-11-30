@@ -52,5 +52,25 @@ struct MasterPresentationTests {
         #expect(model.testRuns.count == before)
         #expect(model.message?.contains("停止中") == true)
     }
+
+    @Test func cardCountsComeFromStoredStatementsAndMatchTheReconciliationScreen() async throws {
+        let repositories = try KMFixtureLoader.load(named: "reconciliation-history")
+        let statements = try await repositories.statements.statementTransactions()
+        let resolutions = try await repositories.reconciliation.resolutions()
+        let run = try await repositories.reconciliation.latestRun()
+        let screen = KMReconciliationPresentation.make(run: run, resolutions: resolutions, suspected: [], statements: statements, receipts: [], transactions: [:])
+
+        let model = KMReconciliationAnalyticsModel()
+        #expect(model.cardCounts == nil)
+        await model.load(repositories)
+        let counts = try #require(model.cardCounts)
+
+        #expect(counts.map(\.statements).reduce(0, +) == statements.count)
+        #expect(counts.map(\.linked).reduce(0, +) == screen.matched.count)
+        #expect(counts.map(\.provider) == [.rakutenCard, .paypayCard])
+        // Fixture: the four matched statements are spread over two cards (statements 3 and 6 on Rakuten, 1 and 4 on PayPay).
+        #expect(counts.first { $0.provider == .rakutenCard } == .init(provider: .rakutenCard, statements: 2, linked: 2))
+        #expect(counts.first { $0.provider == .paypayCard }?.linked == 2)
+    }
 }
 #endif

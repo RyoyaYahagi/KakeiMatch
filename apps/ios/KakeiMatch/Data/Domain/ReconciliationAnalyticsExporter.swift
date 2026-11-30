@@ -15,7 +15,30 @@ struct KMReconciliationAnalyticsSummary: Equatable, Sendable {
     }
 }
 
+/// Debug counts per payment source (statement provider): stored statement rows vs. rows linked to a ledger record.
+struct KMStatementCardCount: Equatable, Identifiable, Sendable {
+    var provider: KMStatementProvider
+    var statements: Int
+    var linked: Int
+    var id: String { provider.rawValue }
+    var line: String { "\(KMStatementDownload.label(provider))：明細 \(statements)件 ／ 家計簿と一致 \(linked)件" }
+}
+
 enum KMReconciliationAnalytics {
+    /// Counts stored statement rows per provider. "Linked" uses the reconciliation screen's own definition of 一致
+    /// (KMReconciliationPresentation.make `matched`): same_expense, applied, not undone. Exact counts, never estimates.
+    static func cardCounts(statements: [KMStatementTransaction], resolutions: [KMReconciliationResolution]) -> [KMStatementCardCount] {
+        let linkedIds = Set(resolutions.filter { $0.resolution == .sameExpense && $0.status == .applied && $0.undoRequestedAt == nil }.map(\.statementId))
+        var total: [KMStatementProvider: Int] = [:], linked: [KMStatementProvider: Int] = [:]
+        for statement in statements {
+            total[statement.provider, default: 0] += 1
+            if linkedIds.contains(statement.id) { linked[statement.provider, default: 0] += 1 }
+        }
+        return KMStatementProvider.allCases.compactMap { provider in
+            total[provider].map { KMStatementCardCount(provider: provider, statements: $0, linked: linked[provider] ?? 0) }
+        }
+    }
+
     static func summarize(_ runs: [KMReconciliationRun], includingTests: Bool = false) -> KMReconciliationAnalyticsSummary {
         let runs = runs.filter { includingTests || $0.mode != "test" }
         var summary = KMReconciliationAnalyticsSummary(runs: runs.count, recordedRuns: runs.filter { $0.analysis != nil }.count)
