@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct KMReconciliationAnalyticsView: View {
     let onBack: () -> Void
     @Environment(\.repositories) private var repositories
+    @AppStorage(KMReconciliationAnalysisRecording.defaultsKey) private var recordsReconciliationAnalysis = true
     @State private var model = KMReconciliationAnalyticsModel()
     @State private var exportingAnalysis = false
     @State private var analysisDocument: AnalysisDocument?
@@ -75,9 +76,16 @@ struct KMReconciliationAnalyticsView: View {
                         .font(KMTypography.note)
                         .foregroundStyle(KMColor.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                    if !recordsReconciliationAnalysis {
+                        Text("記録が停止中のため、新しい照合の分析コピーとテスト再照合は実行されません。設定の「分析用データ」から再開できます。")
+                            .font(KMTypography.note)
+                            .foregroundStyle(KMColor.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("reconciliation.analysis.recordingStoppedNotice")
+                    }
                     Button("テスト再照合する") { Task { await model.testReplay(repositories) } }
                         .buttonStyle(KMButtonStyle(role: .secondary))
-                        .disabled(model.isBusy)
+                        .disabled(model.isBusy || !recordsReconciliationAnalysis)
                         .accessibilityIdentifier("reconciliation.analysis.testReplay")
                     if let latest = model.testRuns.max(by: { $0.completedAt < $1.completedAt }) {
                         Text("保存したテスト：\(model.testRuns.count)回。最新の対象明細\(latest.statementResults.count)件、候補\(latest.candidates.count)件。")

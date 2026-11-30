@@ -11,7 +11,9 @@ import Testing
         #expect(home.summary.balanceYen == 223270)
         #expect(home.budget.budgetYen == 80000)
         #expect(home.budget.remainingYen == 55270)
-        #expect(home.recentRecords.map(\.payeeName) == ["携帯料金", "青果てらだ", "スーパーみどり"])
+        #expect(home.monthRecords.count == 10)
+        #expect(home.monthRecordCount == 11)
+        #expect(home.monthRecords.prefix(3).map(\.payeeName) == ["携帯料金", "青果てらだ", "スーパーみどり"])
         #expect(KMDate(instant: repositories.referenceDate).rawValue == "2026-10-14")
         #expect(try await repositories.transactions.transactions(matching: .init()).count == 11)
         let category = try #require(try await repositories.categories.categories(includeHidden: false).first { $0.name == "食費" })
@@ -71,7 +73,9 @@ import Testing
         try await repositories.transactions.setSpendingExclusion(id: saved.id, excluded: true)
         let home = try await repositories.transactions.home(month: KMYearMonth("2026-10"))
         #expect(home.summary.expenseYen == 24730)
-        #expect(home.recentRecords.first?.id == saved.id)
+        #expect(home.monthRecords.first?.id == saved.id)
+        #expect(home.monthRecords.count == 10)
+        #expect(home.monthRecordCount == 12)
         #expect(try await repositories.transactions.recordDays(matching: .init()).first?.balanceYen == 0)
         try await repositories.transactions.deleteTransaction(id: saved.id)
         #expect(try await repositories.transactions.transaction(id: saved.id) == nil)
@@ -106,8 +110,12 @@ import Testing
         #expect(try await store.transactions(matching: .init()).map(\.id) == ["a", "b"]) // filterSearchTransactions
         #expect(try await store.recordDays(matching: .init()).first?.records.map(\.id) == ["b", "a"]) // getRecentTransactions
         #expect(try await store.transactions(matching: .init(keyword: "子メモ米", limit: nil)).first?.id == "b")
-        #expect(try await store.home(month: KMYearMonth("2026-09")).recentRecords.isEmpty)
-        #expect(try await store.home(month: KMYearMonth("2026-10")).recentRecords.map(\.id) == ["b", "a"])
+        let september = try await store.home(month: KMYearMonth("2026-09"))
+        #expect(september.monthRecords.isEmpty)
+        #expect(september.monthRecordCount == 0)
+        let october = try await store.home(month: KMYearMonth("2026-10"))
+        #expect(october.monthRecords.map(\.id) == ["b", "a"])
+        #expect(october.monthRecordCount == 2)
 
         // PWA gets the latest 100 native parents before hiding incoming transfer sides.
         store.transactionValues = (0..<99).map { index in

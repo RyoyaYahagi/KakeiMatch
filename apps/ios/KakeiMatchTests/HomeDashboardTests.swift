@@ -64,6 +64,8 @@ import Testing
 
         #expect(dashboard == (try await memory.homeDashboard(month: month, today: today)))
         #expect(dashboard.snapshot == (try await repo.transactions.home(month: month)))
+        #expect(dashboard.snapshot.monthRecords.map(\.id) == ["transport", "comm", "daily", "food"])
+        #expect(dashboard.snapshot.monthRecordCount == 4)
         #expect(dashboard.attention.count == 2)
         #expect(!dashboard.attention.showsImportHint)
         #expect(dashboard.attention.items.map(\.merchant) == ["合成レビュー", "合成未登録"])
@@ -88,6 +90,8 @@ import Testing
         let dashboard = try await repositories.transactions.homeDashboard(
             month: month, today: KMDate(instant: repositories.referenceDate))
         #expect(dashboard.snapshot.summary.expenseYen == 24_730)
+        #expect(dashboard.snapshot.monthRecords.count == 10)
+        #expect(dashboard.snapshot.monthRecordCount == 11)
         #expect(dashboard.attention.showsImportHint)
         #expect(dashboard.attention.count == 0)
         #expect(dashboard.categorySlices.first?.name == "食費")
@@ -103,6 +107,44 @@ import Testing
         #expect(!dashboard.attention.showsImportHint)
         #expect(dashboard.attention.items.map(\.reason) == ["金額が¥20違います", "記録が見つかりません", "記録が見つかりません"])
         #expect(dashboard.categorySlices.map(\.name) == ["食費", "水道・光熱", "通信", "その他"])
+    }
+
+    @Test(arguments: [false, true]) func monthRecordsLimitsToTenOrdersByDateAndIdAndExcludesOtherMonths(durable: Bool) async throws {
+        let dir = try directory(); defer { try? FileManager.default.removeItem(at: dir) }
+        let rows: [KMTransaction] = [
+            KMTransaction(id: "prev-month", date: KMDate(rawValue: "2026-09-30"), amountYen: -500, kind: .expense, payeeName: "前月店", accountId: "cash", categoryId: "food"),
+            KMTransaction(id: "next-month", date: KMDate(rawValue: "2026-11-01"), amountYen: -600, kind: .expense, payeeName: "翌月店", accountId: "cash", categoryId: "food"),
+            transaction("d01", day: "01", amount: -100, category: "food", name: "店01"),
+            transaction("d02", day: "02", amount: -100, category: "food", name: "店02"),
+            transaction("d03", day: "03", amount: -100, category: "food", name: "店03"),
+            transaction("d04", day: "04", amount: -100, category: "food", name: "店04"),
+            transaction("d05", day: "05", amount: -100, category: "food", name: "店05"),
+            transaction("d06", day: "06", amount: -100, category: "food", name: "店06"),
+            transaction("d07", day: "07", amount: -100, category: "food", name: "店07"),
+            transaction("d08", day: "08", amount: -100, category: "food", name: "店08"),
+            transaction("d09", day: "09", amount: -100, category: "food", name: "店09"),
+            transaction("d10-a", day: "10", amount: -100, category: "food", name: "店10a"),
+            transaction("d10-c", day: "10", amount: -100, category: "food", name: "店10c"),
+            transaction("d10-b", day: "10", amount: -100, category: "food", name: "店10b"),
+        ]
+        let memory = KMInMemoryStore(transactions: rows, accounts: [.init(id: "cash", name: "合成現金")],
+                                     categories: [.init(id: "food", name: "食費")])
+        let repo = try repositories(memory, durable: durable, directory: dir)
+
+        let oct = try await repo.transactions.home(month: month)
+        #expect(oct.monthRecordCount == 12)
+        #expect(oct.monthRecords.count == 10)
+        #expect(oct.monthRecords.map(\.id) == ["d10-c", "d10-b", "d10-a", "d09", "d08", "d07", "d06", "d05", "d04", "d03"])
+        #expect(oct.monthRecords.allSatisfy { $0.date.yearMonth == month })
+
+        let empty = try await repo.transactions.home(month: KMYearMonth(rawValue: "2026-08"))
+        #expect(empty.monthRecords.isEmpty)
+        #expect(empty.monthRecordCount == 0)
+
+        #expect(!HomeView.showsAllMonthRecordsButton(totalCount: 0))
+        #expect(!HomeView.showsAllMonthRecordsButton(totalCount: 1))
+        #expect(!HomeView.showsAllMonthRecordsButton(totalCount: 10))
+        #expect(HomeView.showsAllMonthRecordsButton(totalCount: 11))
     }
 
     private func transaction(_ id: String, day: String, amount: Int, category: String, name: String) -> KMTransaction {
