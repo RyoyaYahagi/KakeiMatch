@@ -32,3 +32,25 @@ struct MasterPresentationTests {
         #expect(model.error == nil)
     }
 }
+
+#if KM_PERSONAL
+@MainActor struct ReconciliationAnalyticsModelTests {
+    @Test func testReplayDoesNotRunWhenRecordingIsDisabled() async throws {
+        let repositories = try KMFixtureLoader.load(named: "reconciliation")
+        let suiteName = "km.test.reconciliation.analyticsModel.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        KMReconciliationAnalysisRecording.setEnabled(false, defaults: defaults)
+
+        let before = try await repositories.reconciliation.analysisRuns().filter { $0.mode == "test" }.count
+        let model = KMReconciliationAnalyticsModel()
+        await model.load(repositories)
+        await model.testReplay(repositories, defaults: defaults)
+
+        let after = try await repositories.reconciliation.analysisRuns().filter { $0.mode == "test" }.count
+        #expect(after == before)
+        #expect(model.testRuns.count == before)
+        #expect(model.message?.contains("停止中") == true)
+    }
+}
+#endif
