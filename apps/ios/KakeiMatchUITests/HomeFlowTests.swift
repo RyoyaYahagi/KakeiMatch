@@ -82,14 +82,15 @@ final class HomeFlowTests: XCTestCase {
     // fixture populated（2026年10月）：食費 fixture-category-0 は3件（transaction 009・008・004の順）、
     // 水道・光熱 fixture-category-13 は1件（001）、通信 fixture-category-9 は1件（010）。
 
-    @MainActor private func launchPopulated() -> XCUIApplication {
+    @MainActor private func launchFixture(_ fixture: String = "populated") -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-UITestFixture", "populated"]
+        app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-UITestFixture", fixture]
         app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = "light"
         app.launch()
         XCTAssertTrue(app.buttons["home.categories.all"].waitForExistence(timeout: 10))
         return app
     }
+    @MainActor private func launchPopulated() -> XCUIApplication { launchFixture("populated") }
     /// 画面の下にあれば上へ、上にあれば下へスクロールして、タップできる位置に出す。
     /// 下部ナビ（浮いたバー）の下に隠れた位置ではタップがナビに当たるため、ナビの上に見えるまで送る。
     @MainActor private func bringIntoView(_ element: XCUIElement, app: XCUIApplication) {
@@ -150,9 +151,8 @@ final class HomeFlowTests: XCTestCase {
         for row in rows { XCTAssertTrue(row.waitForExistence(timeout: 5), row.identifier) }
         XCTAssertLessThan(rows[0].frame.minY, rows[1].frame.minY)
         XCTAssertLessThan(rows[1].frame.minY, rows[2].frame.minY)
-        let link = app.buttons["home.category.records.fixture-category-0.open"]
-        XCTAssertTrue(link.exists)
-        XCTAssertEqual(link.label, "このカテゴリを記録で見る")
+        // 10件以下で全件出ているときは末尾の「記録で見る」ボタンを出さない。
+        XCTAssertFalse(app.buttons["home.category.records.fixture-category-0.open"].exists)
         XCTAssertEqual(records(app, "fixture-category-0").staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "照合")).count, 0)
 
         // 別の行を開くと、前の行は閉じる。
@@ -188,18 +188,23 @@ final class HomeFlowTests: XCTestCase {
     @MainActor
     func testCategoryLinkAndRecordRowOpenTheRecordsSearch() throws {
         continueAfterFailure = false
-        let app = launchPopulated()
+        let app = launchFixture("home-category-overflow")
         openAllCategories(app)
         tapInView(app.buttons["home.category.row.fixture-category-0"], app: app)
+        XCTAssertTrue(records(app, "fixture-category-0").waitForExistence(timeout: 5))
         let link = app.buttons["home.category.records.fixture-category-0.open"]
-        tapInView(link, app: app)
-        expectRecordsSearch(app, category: "食費", "リンク")
+        bringIntoView(link, app: app)
+        XCTAssertEqual(link.label, "このカテゴリの記録をすべて見る（全11件）")
+        link.tap()
+        expectRecordsSearch(app, category: "食費", "10件超のすべて見るリンク")
         app.terminate()
 
         let again = launchPopulated()
         openAllCategories(again)
         tapInView(again.buttons["home.category.row.fixture-category-13"], app: again)
         let row = recordRow(again, "fixture-category-13", "001")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(again.buttons["home.category.records.fixture-category-13.open"].exists)
         tapInView(row, app: again)
         expectRecordsSearch(again, category: "水道・光熱", "記録の行")
         again.terminate()
