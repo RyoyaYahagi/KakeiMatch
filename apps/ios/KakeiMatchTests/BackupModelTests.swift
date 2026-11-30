@@ -66,7 +66,9 @@ import Testing
         try await seed(source, payee: "合成復元元店", amountYen: 900)
         let good = try await source.exportNativeBackup()
         var damaged = try Data(contentsOf: good)
-        damaged[damaged.count - 1] ^= 1
+        // Flip a byte inside the stored SQLite payload so the entry's checksum no longer matches.
+        let sqlite = try #require(damaged.range(of: Data("SQLite format 3".utf8)))
+        damaged[sqlite.lowerBound + 40] ^= 1
         let damagedURL = directory.appendingPathComponent("damaged.kmib")
         try damaged.write(to: damagedURL)
         #expect(throws: (any Error).self) { _ = try KMNativeBackup.read(url: damagedURL) }
