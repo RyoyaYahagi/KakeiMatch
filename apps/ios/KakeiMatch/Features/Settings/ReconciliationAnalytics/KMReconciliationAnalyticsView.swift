@@ -75,7 +75,7 @@ struct KMReconciliationAnalyticsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("reconciliationAnalytics.cardCounts.\(count.provider.rawValue)")
                         }
-                        Text("明細は、端末に保存した明細の行数です。取り込み時に対象外・要確認だった行は含みません。一致は照合画面の「一致」と同じ数え方で、取り消した判断は除きます。")
+                        Text("明細は、端末に保存した明細の行数です（取り込み時に対象外・要確認だった行は含みません）。家計簿の記録は、そのカードの支払い元に紐付けた口座の支出の件数で、閉じた口座と手入力の記録も含みます。2つは別々に数えた総数で、照合の結果とは関係ありません。数が違っても異常とは限りません。")
                             .font(KMTypography.note)
                             .foregroundStyle(KMColor.muted)
                             .fixedSize(horizontal: false, vertical: true)
