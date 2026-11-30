@@ -6,7 +6,7 @@
 
 iOSの取り込み（`KMStatementParser` と `importParsedStatement`）で、CSVの行が明細（`KMStatementTransaction`）として保存されない経路をすべて挙げます。根拠は [StatementParser.swift](../apps/ios/KakeiMatch/Data/Statements/StatementParser.swift) と [StatementImport.swift](../apps/ios/KakeiMatch/Data/Statements/StatementImport.swift) です。この節は明細として保存するまでの話で、保存後に照合の対象から外れる条件は[端末内の明細照合](LOCAL_RECONCILIATION.md)にあります。
 
-画面には、CSVごとの「要確認」の一覧を出しません。どのCSVのどの行か分からず、利用者が確かめられないためです（2026-11-30に本人が決定）。要確認の行番号と理由は取込記録（`KMStatementImport.needsReviewRows`）に残し、取り込み直後の文言「N件を取り込み、照合しました。…」にだけ出ます。
+画面には、CSVごとの「要確認」の一覧を出しません。どのCSVのどの行か分からず、利用者が確かめられないためです（2026-11-30に本人が決定）。取り込み直後の文言にも、対象外・要確認の件数や行ごとの理由は出しません（同日に本人が決定）。要確認の行番号と理由は取込記録（`KMStatementImport.needsReviewRows`）に残すだけで、画面には出ません。
 
 行番号は、先頭行を1とするCSVのレコード番号です。引用符内の改行は1レコードに数えます。カンマも文字も無い完全な空行は、CSVの読み込みで捨てられ、行番号にも数えません（行の記録も残りません）。
 

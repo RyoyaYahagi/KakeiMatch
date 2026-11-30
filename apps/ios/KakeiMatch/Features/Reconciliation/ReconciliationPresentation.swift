@@ -102,8 +102,7 @@ struct KMReconciliationPresentation {
         after > before ? "照合しました。新しく\(after - before)件が一致しました。" : "照合しました。新しく一致したものはありません。"
     }
     static func importFeedback(_ result: KMStatementImportResult) -> String {
-        "\(result.added)件を取り込み、照合しました。重複 \(result.duplicates)件。対象外 \(result.excluded)件、要確認 \(result.needsReviewRows.count)件。"
-            + result.needsReviewRows.map { "\($0.rowNumber)行目: \($0.reason)" }.joined(separator: " / ")
+        "\(result.added)件を取り込み、照合しました。重複 \(result.duplicates)件。"
     }
     static func categoryChoices(_ categories: [KMCategory], groups: [KMCategoryGroup]) -> [KMCategory] {
         let words = [["食費", "食料", "食品"], ["外食", "飲食店", "カフェ"], ["日用品", "生活用品"],

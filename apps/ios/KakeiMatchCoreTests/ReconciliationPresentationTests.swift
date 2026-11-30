@@ -82,7 +82,7 @@ struct ReconciliationPresentationTests {
         #expect(KMReconciliationPresentation.runFeedback(before: 4, after: 6) == "照合しました。新しく2件が一致しました。")
         #expect(KMReconciliationPresentation.runFeedback(before: 4, after: 4) == "照合しました。新しく一致したものはありません。")
         #expect(KMReconciliationPresentation.importFeedback(.init(id: "i", added: 7, duplicates: 1, excluded: 2, duplicateRowsInFile: 0,
-            needsReviewRows: [.init(rowNumber: 3, reason: "支払方法を確認してください")])) == "7件を取り込み、照合しました。重複 1件。対象外 2件、要確認 1件。3行目: 支払方法を確認してください")
+            needsReviewRows: [.init(rowNumber: 3, reason: "支払方法を確認してください")])) == "7件を取り込み、照合しました。重複 1件。")
     }
     @Test func categoryFrequencyStableRankAndHiddenGroups() {
         let rows = [KMCategory(id: "custom", name: "合成", usageCount: 3), .init(id: "fun", name: "趣味・娯楽"),
