@@ -577,16 +577,11 @@ struct HomeView: View {
                     .accessibilityIdentifier("\(idBase).retry")
             case .loaded(let records):
                 ForEach(records.rows.prefix(Self.categoryRecordLimit)) { record in
-                    // ホームでは `KMRecordRow` の識別子が階層に出ないため、この行だけ自前のコンテナで包み、設計の識別子を付ける。
-                    // 中の行の識別子は別の値にして、同じ識別子が2つ並ばないようにする。
-                    let rowId = "\(idBase).row.\(record.transaction.id)"
-                    VStack(spacing: 0) {
-                        KMRecordRow(record: categoryRecordSummary(record), identifier: "\(rowId).button") {
-                            onOpenCategorySearch(month, categoryId)
-                        }
+                    // 識別子は `KMRecordRow` 自身に付ける（「その月の記録」の行と同じ）。行を識別子つきの `VStack` で包むと、
+                    // 記録が1件のカテゴリでは、子が1つだけの包みが階層から消え、識別子が見えなくなる。
+                    KMRecordRow(record: categoryRecordSummary(record), identifier: "\(idBase).row.\(record.transaction.id)") {
+                        onOpenCategorySearch(month, categoryId)
                     }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier(rowId)
                 }
                 if records.totalYen != categoryYen {
                     Text("一部の記録は記録画面で確認してください。")
