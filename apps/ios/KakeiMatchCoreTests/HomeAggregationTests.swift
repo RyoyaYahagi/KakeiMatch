@@ -19,7 +19,7 @@ struct HomeAggregationTests {
             ], receiptResults: [])
 
         let dashboard = KMHomeAggregation.make(
-            snapshot: .init(summary: summary, budget: budget, recentRecords: []),
+            snapshot: .init(summary: summary, budget: budget, monthRecords: [], monthRecordCount: 0),
             run: run, resolutions: [], suspected: [],
             statements: [statement("review"), statement("matched")],
             today: KMDate(rawValue: "2026-10-14"))
@@ -49,7 +49,7 @@ struct HomeAggregationTests {
             remainingYen: 0, usageRatio: nil, budgetConfigured: false, overallBudgetConfigured: false,
             breakdownEnabled: false)
         let dashboard = KMHomeAggregation.make(
-            snapshot: .init(summary: summary, budget: budget, recentRecords: []),
+            snapshot: .init(summary: summary, budget: budget, monthRecords: [], monthRecordCount: 0),
             run: nil, resolutions: [], suspected: [], statements: [],
             today: KMDate(rawValue: "2026-10-14"))
         #expect(dashboard.attention == .init(count: 0, showsImportHint: true, items: []))

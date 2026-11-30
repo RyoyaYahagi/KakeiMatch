@@ -32,6 +32,8 @@ export const durations = {
   'HomeFlowTests/testCategoryRowOpensItsRecordsInPlaceAndOnlyOneStaysOpen': 30, // no measurement yet: default
   'HomeFlowTests/testHomeReferenceStatesInLightAndDark': 119,
   'HomeFlowTests/testLegendOpensAllCategoriesAndTheCategoryRow': 30, // no measurement yet: default
+  'HomeFlowTests/testMonthRecordsHeadingFollowsMonthSwitchAndEmptyMonth': 30, // no measurement yet: default
+  'HomeFlowTests/testMonthRecordsLinkAndRowOpenTheMonthSearch': 30, // no measurement yet: default
   'HomeFlowTests/testMonthSwitchAndCategoryDisclosureStayReachableAboveNavigation': 13,
   'HomeFlowTests/testMonthSwitchClosesTheOpenCategory': 30, // no measurement yet: default
   'MasterManagementFlowTests/testCreateCategoryFromSettings': 24,
