@@ -100,7 +100,8 @@ import Foundation
             defer { discardCache() }
             let file = try Data(contentsOf: url, options: [.mappedIfSafe])
             let magic = Data(file.prefix(8))
-            if magic == KMNativeBackup.magic {
+            // Native `.kmib`: v1 container (KMIOB001) or v2 ZIP; both go through the same reader and restore.
+            if KMNativeBackup.isNativeBackup(prefix: magic) {
                 let backup = try KMNativeBackup.read(url: url)
                 try importNativeBackup(backup)
                 return

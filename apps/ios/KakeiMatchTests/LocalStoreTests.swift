@@ -296,7 +296,8 @@ import ZIPFoundation
         let dbURL = directory.appendingPathComponent("fixture.sqlite")
         try KMStoreDatabase(url: dbURL).snapshot(to: directory.appendingPathComponent("unused.sqlite"))
         let snapshot = try Data(contentsOf: directory.appendingPathComponent("unused.sqlite"))
-        let good = try KMNativeBackup.package(database: snapshot, artifacts: [], exportedAt: Date())
+        // Tampering below edits the v1 (KMIOB001) layout; v2 ZIP tampering is covered in NativeBackupZipTests.
+        let good = try LegacyNativeBackupV1.package(database: snapshot, artifacts: [], exportedAt: Date())
         let damaged = directory.appendingPathComponent("damaged.kmib")
         var bytes = good; bytes[bytes.count - 1] ^= 1
         let variants = try [bytes,
