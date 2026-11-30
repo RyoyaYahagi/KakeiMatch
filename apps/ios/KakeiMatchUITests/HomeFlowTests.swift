@@ -55,7 +55,9 @@ final class HomeFlowTests: XCTestCase {
         app.buttons["home.month.current"].tap()
         let categories = app.buttons["home.categories.all"]
         XCTAssertTrue(categories.waitForExistence(timeout: 5))
-        app.swipeUp()
+        // 下部に「その月の記録」が並ぶ分ページが長く、1回の swipeUp では「すべてのカテゴリ」が画面の上へ出てしまう。
+        // ナビの上に見える位置まで送ってから、タップできることと、ナビに隠れないことを確かめる。
+        bringIntoView(categories, app: app)
         XCTAssertTrue(categories.isHittable)
         XCTAssertLessThan(categories.frame.maxY, app.buttons["home-tab"].frame.minY)
         categories.tap()
@@ -128,7 +130,7 @@ final class HomeFlowTests: XCTestCase {
     @MainActor private func records(_ app: XCUIApplication, _ categoryId: String) -> XCUIElement {
         app.descendants(matching: .any)["home.category.records.\(categoryId)"]
     }
-    /// 展開の中の記録の行。識別子は行を包むコンテナに付くので、要素の種類を問わずに探す。
+    /// 展開の中の記録の行。識別子は行（`KMRecordRow`）の外側の要素に付き、Button ではないので、要素の種類を問わずに探す。
     @MainActor private func recordRow(_ app: XCUIApplication, _ categoryId: String, _ transaction: String) -> XCUIElement {
         app.descendants(matching: .any)["home.category.records.\(categoryId).row.fixture-transaction-\(transaction)"]
     }
