@@ -3,6 +3,10 @@ import Foundation
 enum KMReconciliationAnalysisRecording {
 #if KM_PERSONAL
     static let defaultsKey = "km.reconciliation.analysisRecording"
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: defaultsKey)
+    }
 #endif
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {

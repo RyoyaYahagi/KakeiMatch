@@ -13,6 +13,7 @@ struct KMSettingsRow: Identifiable, Equatable {
         case backup
 #if KM_PERSONAL
         case museExport
+        case reconciliationAnalyticsRecording
         case reconciliationAnalytics
 #endif
         case ai
@@ -64,6 +65,12 @@ enum KMSettingsPresentation {
         requireSamePaymentSource ? "支払元が一致したもの" : "従来どおり"
     }
 
+#if KM_PERSONAL
+    static func reconciliationAnalyticsRecordingValue(isEnabled: Bool) -> String {
+        isEnabled ? "記録中" : "停止中"
+    }
+#endif
+
     static func normalizedSupportId(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
@@ -74,6 +81,46 @@ enum KMSettingsPresentation {
     static func sections(theme: KMThemePreference, aiUsageValue: String? = nil,
                          reconciliationAutoMatchValue: String = "支払元が一致したもの",
                          supportId: String? = nil) -> [KMSettingsSection] {
+#if KM_PERSONAL
+        return sections(theme: theme, aiUsageValue: aiUsageValue,
+                        reconciliationAutoMatchValue: reconciliationAutoMatchValue,
+                        supportId: supportId,
+                        reconciliationAnalyticsRecording: true)
+#else
+        return buildSections(theme: theme, aiUsageValue: aiUsageValue,
+                             reconciliationAutoMatchValue: reconciliationAutoMatchValue,
+                             supportId: supportId)
+#endif
+    }
+
+#if KM_PERSONAL
+    static func sections(theme: KMThemePreference, aiUsageValue: String? = nil,
+                         reconciliationAutoMatchValue: String = "従来どおり",
+                         supportId: String? = nil,
+                         reconciliationAnalyticsRecording: Bool) -> [KMSettingsSection] {
+        buildSections(theme: theme, aiUsageValue: aiUsageValue,
+                      reconciliationAutoMatchValue: reconciliationAutoMatchValue,
+                      supportId: supportId,
+                      analyticsSection: KMSettingsSection(
+                          title: "分析用データ",
+                          rows: [
+                              .init(id: "settings.reconciliationAnalytics.recording",
+                                    title: "照合の分析を記録する",
+                                    destination: .reconciliationAnalyticsRecording),
+                              .init(id: "settings.reconciliationAnalytics",
+                                    title: "照合の分析",
+                                    value: reconciliationAnalyticsRecordingValue(isEnabled: reconciliationAnalyticsRecording),
+                                    destination: .reconciliationAnalytics),
+                          ],
+                          footer: "端末内だけに保存します。自動では送りません。"
+                      ))
+    }
+#endif
+
+    private static func buildSections(theme: KMThemePreference, aiUsageValue: String?,
+                                      reconciliationAutoMatchValue: String,
+                                      supportId: String?,
+                                      analyticsSection: KMSettingsSection? = nil) -> [KMSettingsSection] {
         var appRows: [KMSettingsRow] = [
             .init(id: "settings.theme", title: "外観", value: themeLabel(theme), destination: .theme),
             .init(id: "settings.appInfo", title: "アプリ情報", value: "診断・ライセンス", destination: .appInfo),
@@ -101,15 +148,9 @@ enum KMSettingsPresentation {
             ]),
             KMSettingsSection(title: "データ", rows: dataRows),
         ]
-#if KM_PERSONAL
-        result.append(KMSettingsSection(
-            title: "分析用データ",
-            rows: [
-                .init(id: "settings.reconciliationAnalytics", title: "照合の分析", destination: .reconciliationAnalytics),
-            ],
-            footer: "端末内だけに保存します。自動では送りません。"
-        ))
-#endif
+        if let analyticsSection {
+            result.append(analyticsSection)
+        }
         result.append(contentsOf: [
             KMSettingsSection(title: "写真の読み取り", rows: [
                 .init(id: "settings.aiUsage", title: "利用状況", value: aiUsageValue, destination: .ai),

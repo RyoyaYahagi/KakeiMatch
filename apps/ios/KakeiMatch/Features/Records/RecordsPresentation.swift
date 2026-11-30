@@ -27,6 +27,13 @@ struct KMRecordsSearchDraft: Equatable, Sendable {
         )
     }
 
+    static func forMonth(_ month: KMYearMonth) -> KMRecordsSearchDraft {
+        KMRecordsSearchDraft(
+            startDate: month.firstDay.rawValue,
+            endDate: month.lastDay.rawValue
+        )
+    }
+
     mutating func setStartDate(_ value: String) {
         startDate = value
         if !value.isEmpty, !endDate.isEmpty,

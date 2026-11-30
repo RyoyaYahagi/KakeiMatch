@@ -85,7 +85,10 @@ import Foundation
     }
     func home(month: KMYearMonth) async throws -> KMHomeSnapshot {
         let summary = try monthly(month)
-        return KMHomeSnapshot(summary: summary, budget: try await budgetSummary(month: month), recentRecords: Array(orderedTransactions().filter { $0.date.yearMonth == month }.prefix(3)))
+        let monthTransactions = orderedTransactions().filter { $0.date.yearMonth == month }
+        return KMHomeSnapshot(summary: summary, budget: try await budgetSummary(month: month),
+                              monthRecords: Array(monthTransactions.prefix(10)),
+                              monthRecordCount: monthTransactions.count)
     }
     func homeDashboard(month: KMYearMonth, today: KMDate) async throws -> KMHomeDashboard {
         KMHomeAggregation.make(snapshot: try await home(month: month), run: try await latestRun(),

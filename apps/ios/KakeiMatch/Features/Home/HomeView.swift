@@ -20,6 +20,7 @@ struct HomeView: View {
     var onNavigate: (KMTab) -> Void = { _ in }
     var onOpenBudget: (KMYearMonth) -> Void = { _ in }
     var onOpenCategorySearch: (KMYearMonth, String) -> Void = { _, _ in }
+    var onOpenMonthRecords: (KMYearMonth) -> Void = { _ in }
 
     private enum CategoryRecordsState: Equatable {
         case loading, loaded(KMHomeCategoryRecords), failed
@@ -41,7 +42,7 @@ struct HomeView: View {
                     budget(dashboard.snapshot.budget, scale: dashboard.budgetScale)
                     attentionSection(dashboard.attention)
                     categoryBreakdown(dashboard)
-                    recentRecords(dashboard.snapshot.recentRecords)
+                    monthRecords(dashboard.snapshot)
                 } else {
                     ProgressView().tint(KMColor.primary).frame(maxWidth: .infinity).padding(.vertical, KMSpacing.space8)
                 }
@@ -617,27 +618,41 @@ struct HomeView: View {
                                memo: transaction.memo, excludedFromSpending: transaction.excludedFromSpending == true)
     }
 
-    private func recentRecords(_ records: [KMTransaction]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("最近の記録").font(KMTypography.body(18, weight: .bold)).foregroundStyle(KMColor.text)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button { onNavigate(.records) } label: {
-                    Text("すべて ›").font(KMTypography.body(15)).foregroundStyle(KMColor.primary)
-                        .frame(minWidth: KMLayout.minimumHit, minHeight: KMLayout.minimumHit).contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("home.recent.all")
-            }
-            .padding(.bottom, KMSpacing.space2)
+    private static let monthRecordLimit = 10
+
+    static func showsAllMonthRecordsButton(totalCount: Int) -> Bool {
+        totalCount > monthRecordLimit
+    }
+
+    private func monthRecords(_ snapshot: KMHomeSnapshot) -> some View {
+        let month = snapshot.summary.yearMonth
+        let records = snapshot.monthRecords
+        let totalCount = snapshot.monthRecordCount
+        let heading = month == currentMonth ? "今月の記録" : "\(month.month)月の記録"
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(heading)
+                .font(KMTypography.body(18, weight: .bold))
+                .foregroundStyle(KMColor.text)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("home.monthRecords")
+                .padding(.bottom, KMSpacing.space2)
             if records.isEmpty {
-                Text("まだ記録がありません。").font(KMTypography.body(15)).foregroundStyle(KMColor.muted)
+                Text("この月の記録はありません。")
+                    .font(KMTypography.body(15))
+                    .foregroundStyle(KMColor.muted)
                     .padding(.vertical, KMSpacing.space4)
             } else {
                 ForEach(records) { transaction in
-                    KMRecordRow(record: recordSummary(transaction), identifier: "home.recent.row.\(transaction.id)") {
-                        onNavigate(.records)
+                    KMRecordRow(record: recordSummary(transaction), identifier: "home.monthRecords.row.\(transaction.id)") {
+                        onOpenMonthRecords(month)
                     }
+                }
+                if Self.showsAllMonthRecordsButton(totalCount: totalCount) {
+                    Button("この月の記録をすべて見る（全\(totalCount)件）") {
+                        onOpenMonthRecords(month)
+                    }
+                    .buttonStyle(KMButtonStyle(role: .text))
+                    .accessibilityIdentifier("home.monthRecords.all")
                 }
             }
         }

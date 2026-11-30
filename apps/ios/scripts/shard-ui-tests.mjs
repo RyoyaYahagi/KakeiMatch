@@ -32,6 +32,8 @@ export const durations = {
   'HomeFlowTests/testCategoryRowOpensItsRecordsInPlaceAndOnlyOneStaysOpen': 30, // no measurement yet: default
   'HomeFlowTests/testHomeReferenceStatesInLightAndDark': 119,
   'HomeFlowTests/testLegendOpensAllCategoriesAndTheCategoryRow': 30, // no measurement yet: default
+  'HomeFlowTests/testMonthRecordsHeadingFollowsMonthSwitchAndEmptyMonth': 30, // no measurement yet: default
+  'HomeFlowTests/testMonthRecordsLinkAndRowOpenTheMonthSearch': 30, // no measurement yet: default
   'HomeFlowTests/testMonthSwitchAndCategoryDisclosureStayReachableAboveNavigation': 13,
   'HomeFlowTests/testMonthSwitchClosesTheOpenCategory': 30, // no measurement yet: default
   'MasterManagementFlowTests/testCreateCategoryFromSettings': 24,
@@ -89,6 +91,7 @@ export const durations = {
   'SettingsFlowTests/testAppInformationOpensAndReturnsToSettings': 32,
   'SettingsFlowTests/testDarkSettingsRootScreenshot': 12,
   'SettingsFlowTests/testGuestCanReachPolicyAndSupportFromSettings': 12,
+  'SettingsFlowTests/testReconciliationAnalyticsRecordingToggleUpdatesRowValue': 30, // no measurement yet: default
   'SettingsFlowTests/testReconciliationAnalyticsSectionAndPageShowSummaryExportsAndTestReplay': 30, // no measurement yet: default
   'SettingsFlowTests/testThemeSelectionUpdatesRowAndSettingsNavigation': 21,
   'UXExplorationTests/testU1EmptyHomeShowsTabsAndBudgetSetup': 17,

@@ -17,7 +17,7 @@ struct SettingsPresentationTests {
         #expect(sections.map { $0.rows.map(\.title) } == [
             ["分類ルール", "カテゴリ", "支払元", "照合の自動一致", "予算設定", "定期登録"],
             Self.dataRowTitles,
-            ["照合の分析"],
+            ["照合の分析を記録する", "照合の分析"],
             ["利用状況"],
             ["外観", "アプリ情報"],
         ])
@@ -42,8 +42,13 @@ struct SettingsPresentationTests {
         #expect(sections[1].rows[1].destination == .museExport)
         #expect(!sections[1].rows[1].isDestructive)
         let analyticsSection = try #require(sections.first { $0.title == "分析用データ" })
-        #expect(analyticsSection.rows.map(\.id) == ["settings.reconciliationAnalytics"])
-        #expect(analyticsSection.rows[0].destination == .reconciliationAnalytics)
+        #expect(analyticsSection.rows.map(\.id) == [
+            "settings.reconciliationAnalytics.recording",
+            "settings.reconciliationAnalytics",
+        ])
+        #expect(analyticsSection.rows[0].destination == .reconciliationAnalyticsRecording)
+        #expect(analyticsSection.rows[1].destination == .reconciliationAnalytics)
+        #expect(analyticsSection.rows[1].value == "記録中")
         #expect(analyticsSection.footer == "端末内だけに保存します。自動では送りません。")
 #endif
         #expect(sections[1].rows[Self.dataRowTitles.count - 1].isDestructive)
@@ -55,6 +60,37 @@ struct SettingsPresentationTests {
         #expect(appSection.rows[1].destination == .appInfo)
         #expect(!KMSettingsPresentation.settingsFooter.contains("ログアウト"))
     }
+
+#if KM_PERSONAL
+    @Test func reconciliationAnalyticsRecordingBindingReflectsDefaultsAndRowValue() throws {
+        let suiteName = "km.test.settings.reconciliationAnalyticsRecording.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(defaults.object(forKey: KMReconciliationAnalysisRecording.defaultsKey) == nil)
+        let initialEnabled = KMReconciliationAnalysisRecording.isEnabled(defaults: defaults)
+        #expect(initialEnabled == true)
+        let initialSections = KMSettingsPresentation.sections(
+            theme: .system,
+            reconciliationAnalyticsRecording: initialEnabled
+        )
+        let initialSection = try #require(initialSections.first { $0.title == "分析用データ" })
+        #expect(initialSection.rows.map(\.id) == [
+            "settings.reconciliationAnalytics.recording",
+            "settings.reconciliationAnalytics",
+        ])
+        #expect(initialSection.rows[1].value == "記録中")
+
+        KMReconciliationAnalysisRecording.setEnabled(false, defaults: defaults)
+        #expect(defaults.object(forKey: KMReconciliationAnalysisRecording.defaultsKey) as? Bool == false)
+        let disabledSections = KMSettingsPresentation.sections(
+            theme: .system,
+            reconciliationAnalyticsRecording: KMReconciliationAnalysisRecording.isEnabled(defaults: defaults)
+        )
+        let disabledSection = try #require(disabledSections.first { $0.title == "分析用データ" })
+        #expect(disabledSection.rows[1].value == "停止中")
+    }
+#endif
 
     @Test func museExportRowExistsOnlyInPersonalBuilds() {
         let sections = KMSettingsPresentation.sections(theme: .system)

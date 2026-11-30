@@ -25,11 +25,12 @@ struct KMRecordDay: Equatable, Identifiable, Sendable {
     var balanceYen: Int
 }
 
-// TS: apps/pwa/src/local-ui.ts refreshRecords (month summary, budgets and the latest three rows).
+// Month summary, budgets, up to 10 month records (newest first, ID desc on ties), and total month record count.
 struct KMHomeSnapshot: Equatable, Sendable {
     var summary: KMMonthlySummary
     var budget: KMMonthlyBudgetSummary
-    var recentRecords: [KMTransaction]
+    var monthRecords: [KMTransaction]
+    var monthRecordCount: Int
 }
 
 // TS: src/lib/actual-browser-ledger.ts summarizeMonth NativeTransaction subset (already expanded split rows).

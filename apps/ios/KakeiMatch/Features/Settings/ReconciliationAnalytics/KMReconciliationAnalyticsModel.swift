@@ -33,7 +33,11 @@ import Observation
         isLoading = false
     }
 
-    func testReplay(_ repositories: KMRepositories?) async {
+    func testReplay(_ repositories: KMRepositories?, defaults: UserDefaults = .standard) async {
+        guard KMReconciliationAnalysisRecording.isEnabled(defaults: defaults) else {
+            message = "記録が停止中のため、テスト再照合は実行できません。"
+            return
+        }
         guard let repositories, !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
