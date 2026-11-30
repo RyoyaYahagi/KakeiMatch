@@ -32,11 +32,11 @@ struct SettingsPresentationTests {
 #endif
         #expect(!sections.flatMap(\.rows).contains { $0.title.contains("同期") || $0.title.contains("ログイン") || $0.title.contains("お問い合わせ") })
         #expect(sections[0].rows[3].destination == .reconciliationAutoMatch)
-        #expect(sections[0].rows[3].value == "従来どおり")
-        let sourceOnly = KMSettingsPresentation.sections(
+        #expect(sections[0].rows[3].value == "支払元が一致したもの")
+        let legacyMode = KMSettingsPresentation.sections(
             theme: .system,
-            reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(requireSamePaymentSource: true))
-        #expect(sourceOnly[0].rows[3].value == "支払元が一致したもの")
+            reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(requireSamePaymentSource: false))
+        #expect(legacyMode[0].rows[3].value == "従来どおり")
         #expect(sections[1].rows[0].value == nil)
 #if KM_PERSONAL
         #expect(sections[1].rows[1].destination == .museExport)

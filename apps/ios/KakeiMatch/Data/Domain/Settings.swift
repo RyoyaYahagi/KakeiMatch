@@ -8,16 +8,26 @@ enum KMThemePreference: String, Codable, CaseIterable, Sendable { case system, l
 struct KMAppSettings: Codable, Equatable, Sendable {
     var theme: KMThemePreference = .system
     var lastExportAt: Date? = nil
-    /// Off (the default) keeps automatic matching unchanged. On limits automatic matches to pairs whose payment sources agree.
-    var requireSamePaymentSourceForAutoMatch = false
+    /// On (the default) limits automatic matches to pairs whose payment sources agree. Off keeps the legacy behavior.
+    var requireSamePaymentSourceForAutoMatch = true
+    /// Marks whether this household has already applied the one-time default migration to `true`.
+    var requireSamePaymentSourceForAutoMatchDefaultMigrated = true
 }
 
 extension KMAppSettings {
-    /// Settings stored before the reconciliation option existed have no key for it; they keep the default.
+    /// Settings stored before the default switched to `true` have no migration marker; they migrate
+    /// once to `true` (even if they stored the previous default `false`). Once migrated, explicit
+    /// `false` is preserved across reloads. Missing setting keys also fall back to `true`.
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         theme = try container.decode(KMThemePreference.self, forKey: .theme)
         lastExportAt = try container.decodeIfPresent(Date.self, forKey: .lastExportAt)
-        requireSamePaymentSourceForAutoMatch = try container.decodeIfPresent(Bool.self, forKey: .requireSamePaymentSourceForAutoMatch) ?? false
+        let migrated = try container.decodeIfPresent(Bool.self, forKey: .requireSamePaymentSourceForAutoMatchDefaultMigrated) ?? false
+        if migrated {
+            requireSamePaymentSourceForAutoMatch = try container.decodeIfPresent(Bool.self, forKey: .requireSamePaymentSourceForAutoMatch) ?? true
+        } else {
+            requireSamePaymentSourceForAutoMatch = true
+        }
+        requireSamePaymentSourceForAutoMatchDefaultMigrated = true
     }
 }

@@ -48,6 +48,7 @@ struct KMMigrationFixture: Decodable, Sendable {
         if scenario.seedsReconciliation {
             var service = KMLocalReconciliation(statements: store.statementValues, imports: store.importValues,
                 transactions: store.transactionValues, accounts: store.accountValues, categories: store.categoryValues)
+            service.requireSamePaymentSourceForAutoMatch = store.settingsValue.requireSamePaymentSourceForAutoMatch
             service.recordsAnalysis = KMReconciliationAnalysisRecording.isEnabled()
             let run = try service.run(id: "fixture-run", at: fixture.now)
             store.runValues = [run]; store.resolutionValues = service.resolutions
