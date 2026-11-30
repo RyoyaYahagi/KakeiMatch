@@ -34,6 +34,8 @@ struct KMMigrationFixture: Decodable, Sendable {
         case migration, populated, empty, budgetWarning = "budget-warning", receipt, receiptApplied = "receipt-applied", reconciliation, payroll
         /// 照合と同じ明細に、履歴のグループ分け（2か月×2枚のカード）を確かめるための置き直しを足したもの。
         case reconciliationHistory = "reconciliation-history"
+        /// 食費の記録を10件超（11件）にして、ホームのカテゴリ展開末尾「すべて見る」導線を確かめるための状態。
+        case homeCategoryOverflow = "home-category-overflow"
         var seedsReconciliation: Bool { self == .reconciliation || self == .reconciliationHistory }
     }
     static func document(bundle: Bundle = .main) throws -> KMMigrationFixture {
@@ -129,6 +131,24 @@ struct KMMigrationFixture: Decodable, Sendable {
                     .init(id: "fixture-receipt-split-food", categoryId: categories.first { $0.name == "食費" }!.id, amountYen: -foodTotal),
                     .init(id: "fixture-receipt-split-household", categoryId: categories.first { $0.name == "日用品" }!.id, amountYen: -householdTotal),
                 ]))
+        }
+        if scenario == .homeCategoryOverflow,
+           let food = categories.first(where: { $0.name == "食費" }),
+           let account = accounts.first {
+            // 食費は既定3件。8件足して11件にし、10件超の末尾導線（「このカテゴリの記録をすべて見る（全11件）」）を確かめる。
+            for index in 1...8 {
+                transactions.append(KMTransaction(
+                    id: String(format: "fixture-transaction-food-extra-%02d", index),
+                    date: KMDate(rawValue: String(format: "2026-10-%02d", index)),
+                    amountYen: -500,
+                    kind: .expense,
+                    payeeName: "食費サンプル\(index)",
+                    categoryName: food.name,
+                    accountId: account.id,
+                    categoryId: food.id,
+                    importedId: "fixture-food-extra-\(index)",
+                    isSplit: false))
+            }
         }
         let store = KMInMemoryStore(transactions: transactions, accounts: accounts, categories: categories, groups: groups)
         store.monthlySettings = try store.monthlySettings.applyingDefaultPlan(

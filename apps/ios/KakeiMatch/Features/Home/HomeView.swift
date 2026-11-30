@@ -593,12 +593,13 @@ struct HomeView: View {
                         .padding(.top, KMSpacing.space2)
                         .accessibilityIdentifier("\(idBase).note")
                 }
-                Button(records.rows.count > Self.categoryRecordLimit
-                       ? "このカテゴリの記録をすべて見る（全\(records.rows.count)件）" : "このカテゴリを記録で見る") {
-                    onOpenCategorySearch(month, categoryId)
+                if records.rows.count > Self.categoryRecordLimit {
+                    Button("このカテゴリの記録をすべて見る（全\(records.rows.count)件）") {
+                        onOpenCategorySearch(month, categoryId)
+                    }
+                    .buttonStyle(KMButtonStyle(role: .text))
+                    .accessibilityIdentifier("\(idBase).open")
                 }
-                .buttonStyle(KMButtonStyle(role: .text))
-                .accessibilityIdentifier("\(idBase).open")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
