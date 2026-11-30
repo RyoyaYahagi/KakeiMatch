@@ -52,5 +52,28 @@ struct MasterPresentationTests {
         #expect(model.testRuns.count == before)
         #expect(model.message?.contains("停止中") == true)
     }
+
+    @Test func cardCountsComeFromStoredStatementsAndLedgerRecordsOnLinkedAccounts() async throws {
+        let repositories = try KMFixtureLoader.load(named: "reconciliation-history")
+        let statements = try await repositories.statements.statementTransactions()
+        let accounts = try await repositories.accounts.accounts(includeClosed: true)
+        let expenses = try await repositories.transactions.transactions(matching: KMTransactionQuery(kind: .expense, limit: nil))
+        let paypayAccountIds = Set(accounts.filter { $0.statementProvider == .paypayCard }.map(\.id))
+        #expect(!paypayAccountIds.isEmpty)
+
+        let model = KMReconciliationAnalyticsModel()
+        #expect(model.cardCounts == nil)
+        await model.load(repositories)
+        let counts = try #require(model.cardCounts)
+
+        #expect(counts.map(\.statements).reduce(0, +) == statements.count)
+        #expect(counts.map(\.provider) == [.rakutenCard, .paypayCard])
+        // Fixture: statements 3 and 6 are on Rakuten, the rest on PayPay; only the PayPay card has a linked account.
+        #expect(counts.first { $0.provider == .rakutenCard } == .init(provider: .rakutenCard, statements: 2, ledgerRecords: nil))
+        let paypay = try #require(counts.first { $0.provider == .paypayCard })
+        #expect(paypay.statements == statements.count - 2)
+        #expect(paypay.ledgerRecords == expenses.filter { paypayAccountIds.contains($0.accountId) }.count)
+        #expect((paypay.ledgerRecords ?? 0) > 0)
+    }
 }
 #endif
