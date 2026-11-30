@@ -1,0 +1,1816 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KakeiMatch 照合エンジン アルゴリズム解説 (v1.2.5)</title>
+<style>
+  :root {
+    --bg: #f6f8fc;
+    --surface: #ffffff;
+    --surface-soft: #f1f5f9;
+    --ink: #0f172a;
+    --ink-muted: #475569;
+    --ink-subtle: #64748b;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --primary: #2563eb;
+    --primary-soft: #eff6ff;
+    --primary-border: #bfdbfe;
+    --emerald: #059669;
+    --emerald-soft: #ecfdf5;
+    --emerald-border: #a7f3d0;
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --amber-border: #fde68a;
+    --rose: #e11d48;
+    --rose-soft: #fff1f2;
+    --rose-border: #fecdd3;
+    --violet: #7c3aed;
+    --violet-soft: #f5f3ff;
+    --violet-border: #ddd6fe;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.07);
+    --radius: 14px;
+    --radius-sm: 9px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.72;
+    font-size: 15.5px;
+  }
+
+  /* Header & Navigation */
+  .hero {
+    background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 58%, #0f766e 100%);
+    color: #fff;
+    padding: 48px 20px 40px;
+    position: relative;
+    overflow: hidden;
+  }
+  .hero::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle at 80% 20%, rgba(56, 189, 248, 0.22), transparent 45%),
+                radial-gradient(circle at 15% 85%, rgba(16, 185, 129, 0.2), transparent 40%);
+    pointer-events: none;
+  }
+  .hero-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+    position: relative;
+    z-index: 1;
+  }
+  .badge-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    backdrop-filter: blur(4px);
+  }
+  .hero h1 {
+    margin: 0 0 12px;
+    font-size: clamp(24px, 4vw, 36px);
+    line-height: 1.28;
+    letter-spacing: -0.01em;
+  }
+  .hero p {
+    margin: 0;
+    max-width: 760px;
+    color: #dbeafe;
+    font-size: 15.5px;
+  }
+
+  .sticky-nav {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .sticky-nav-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .sticky-nav-inner::-webkit-scrollbar { display: none; }
+  .nav-pill {
+    flex: 0 0 auto;
+    text-decoration: none;
+    color: var(--ink-muted);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    transition: all 0.18s ease;
+  }
+  .nav-pill:hover {
+    background: var(--primary-soft);
+    color: var(--primary);
+    border-color: var(--primary-border);
+  }
+
+  /* Main Container */
+  main {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 28px 20px 80px;
+  }
+
+  section {
+    margin-bottom: 42px;
+    scroll-margin-top: 68px;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+  }
+  .step-tag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    background: var(--primary);
+    color: #fff;
+  }
+  .section-head h2 {
+    margin: 0;
+    font-size: clamp(20px, 2.8vw, 25px);
+    line-height: 1.3;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px 24px;
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 18px;
+  }
+  .card h3 {
+    margin: 0 0 10px;
+    font-size: 17px;
+  }
+
+  /* Plain-language callout */
+  .plain-box {
+    background: var(--emerald-soft);
+    border: 1px solid var(--emerald-border);
+    border-left: 4px solid var(--emerald);
+    border-radius: var(--radius-sm);
+    padding: 14px 16px;
+    margin: 14px 0;
+  }
+  .plain-box-title {
+    font-size: 13px;
+    font-weight: 800;
+    color: #047857;
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .plain-box p { margin: 0; font-size: 14.5px; color: #064e3b; }
+
+  .warn-box {
+    background: var(--amber-soft);
+    border: 1px solid var(--amber-border);
+    border-left: 4px solid var(--amber);
+    border-radius: var(--radius-sm);
+    padding: 13px 16px;
+    margin: 14px 0;
+    font-size: 14px;
+    color: #78350f;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.88em;
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    border-radius: 5px;
+    color: #1e293b;
+  }
+
+  .formula-box {
+    background: #0f172a;
+    color: #e2e8f0;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    padding: 14px 18px;
+    border-radius: var(--radius-sm);
+    overflow-x: auto;
+    line-height: 1.7;
+    margin: 12px 0;
+  }
+  .formula-box .hl-blue { color: #93c5fd; font-weight: 700; }
+  .formula-box .hl-green { color: #6ee7b7; font-weight: 700; }
+  .formula-box .hl-amber { color: #fcd34d; font-weight: 700; }
+  .formula-box .hl-pink { color: #fda4af; font-weight: 700; }
+
+  /* Grid helpers */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 16px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 14px;
+  }
+
+  /* Animated Pipeline */
+  .pipeline-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 13.5px;
+    font-weight: 600;
+    padding: 7px 14px;
+    border-radius: 9px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .btn:hover { background: var(--surface-soft); border-color: #94a3b8; }
+  .btn-primary {
+    background: var(--primary);
+    color: #fff;
+    border-color: var(--primary);
+  }
+  .btn-primary:hover { background: #1d4ed8; border-color: #1d4ed8; }
+  .btn-sm { padding: 5px 10px; font-size: 12.5px; }
+  .btn.active {
+    background: var(--primary-soft);
+    color: var(--primary);
+    border-color: var(--primary);
+  }
+
+  .pipeline-track {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  @media (max-width: 780px) {
+    .pipeline-track { grid-template-columns: 1fr; }
+  }
+  .pipe-node {
+    border: 2px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    background: var(--surface-soft);
+    cursor: pointer;
+    transition: all 0.25s ease;
+    position: relative;
+  }
+  .pipe-node .pipe-num {
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--ink-subtle);
+    text-transform: uppercase;
+  }
+  .pipe-node .pipe-title {
+    font-size: 14px;
+    font-weight: 700;
+    margin-top: 2px;
+  }
+  .pipe-node.active {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.14);
+  }
+  .pipe-node.done {
+    border-color: var(--emerald);
+    background: var(--emerald-soft);
+  }
+  .pipe-detail {
+    background: #0f172a;
+    color: #f8fafc;
+    border-radius: 12px;
+    padding: 18px 20px;
+    min-height: 132px;
+    transition: opacity 0.2s ease;
+  }
+  .pipe-detail-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: #93c5fd;
+    margin-bottom: 6px;
+  }
+  .pipe-detail-body {
+    font-size: 14px;
+    color: #e2e8f0;
+    margin-bottom: 8px;
+  }
+  .pipe-detail-example {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: #6ee7b7;
+    background: rgba(255, 255, 255, 0.07);
+    padding: 8px 12px;
+    border-radius: 8px;
+  }
+
+  /* Normalization & Bigram Interactive */
+  .input-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 680px) {
+    .input-row { grid-template-columns: 1fr; }
+  }
+  label.field-label {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    margin-bottom: 5px;
+  }
+  input[type="text"], input[type="number"], select {
+    width: 100%;
+    padding: 9px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    font-size: 14.5px;
+    font-family: var(--sans);
+    background: #fff;
+    color: var(--ink);
+  }
+  input[type="text"]:focus, input[type="number"]:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+  }
+  .norm-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+    margin: 12px 0;
+  }
+  .norm-step {
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 12.5px;
+  }
+  .norm-step .ns-label { color: var(--ink-subtle); font-weight: 700; font-size: 11px; }
+  .norm-step .ns-val { font-family: var(--mono); font-size: 12.5px; word-break: break-all; margin-top: 3px; color: var(--ink); }
+
+  .bigram-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .bigram-chip {
+    font-family: var(--mono);
+    font-size: 13px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--surface-soft);
+    border: 1px solid var(--border-strong);
+    color: var(--ink-muted);
+  }
+  .bigram-chip.hit {
+    background: var(--emerald-soft);
+    border-color: var(--emerald);
+    color: #047857;
+    font-weight: 700;
+  }
+
+  /* Simulator */
+  .sim-layout {
+    display: grid;
+    grid-template-columns: 1.05fr 0.95fr;
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 860px) {
+    .sim-layout { grid-template-columns: 1fr; }
+  }
+  .sim-panel {
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px;
+  }
+  .sim-group { margin-bottom: 13px; }
+  .range-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    margin-bottom: 4px;
+  }
+  .range-val {
+    font-family: var(--mono);
+    color: var(--primary);
+    font-size: 13.5px;
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--primary);
+    cursor: pointer;
+  }
+  .toggle-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  @media (max-width: 520px) {
+    .toggle-grid { grid-template-columns: 1fr; }
+  }
+  .toggle-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 13px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .toggle-item input { accent-color: var(--primary); width: 16px; height: 16px; margin: 0; }
+
+  .verdict-banner {
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+    border: 2px solid transparent;
+    transition: all 0.2s ease;
+  }
+  .verdict-matched { background: var(--emerald-soft); border-color: var(--emerald); color: #065f46; }
+  .verdict-review { background: var(--amber-soft); border-color: var(--amber); color: #92400e; }
+  .verdict-out { background: var(--rose-soft); border-color: var(--rose); color: #9f1239; }
+  .verdict-title { font-size: 18px; font-weight: 800; margin-bottom: 3px; }
+  .verdict-sub { font-size: 13.5px; }
+
+  .score-bars { display: flex; flex-direction: column; gap: 10px; margin: 14px 0; }
+  .bar-row-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 3px;
+  }
+  .bar-track {
+    height: 11px;
+    background: #e2e8f0;
+    border-radius: 999px;
+    overflow: hidden;
+    position: relative;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .bar-threshold {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: #0f172a;
+    opacity: 0.65;
+  }
+
+  .check-list {
+    list-style: none;
+    padding: 0;
+    margin: 10px 0 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .check-list li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    background: #fff;
+    border: 1px solid var(--border);
+  }
+  .check-pass { color: var(--emerald); font-weight: 800; }
+  .check-fail { color: var(--rose); font-weight: 800; }
+
+  .reason-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .reason-tag {
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--violet-soft);
+    border: 1px solid var(--violet-border);
+    color: #5b21b6;
+  }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; margin: 12px 0; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+    background: #fff;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    background: var(--surface-soft);
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  /* Hungarian Visualizer */
+  .hungarian-box {
+    display: grid;
+    grid-template-columns: 1.1fr 0.9fr;
+    gap: 18px;
+    align-items: center;
+  }
+  @media (max-width: 780px) {
+    .hungarian-box { grid-template-columns: 1fr; }
+  }
+  .svg-frame {
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    overflow: hidden;
+  }
+  .svg-frame svg { width: 100%; height: auto; display: block; }
+
+  /* State cards */
+  .action-card {
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 14px 16px;
+    background: #fff;
+  }
+  .action-card h4 {
+    margin: 0 0 6px;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .action-card p { margin: 0; font-size: 13.5px; color: var(--ink-muted); }
+
+  footer {
+    text-align: center;
+    color: var(--ink-subtle);
+    font-size: 13px;
+    padding: 24px 20px 44px;
+    border-top: 1px solid var(--border);
+    background: #fff;
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero-inner">
+    <div class="badge-row">
+      <span class="hero-badge">KakeiMatch iOS</span>
+      <span class="hero-badge">ruleVersion: 1.2.5</span>
+      <span class="hero-badge">ReconciliationEngine.swift &amp; LocalReconciliation.swift</span>
+    </div>
+    <h1>照合エンジン アルゴリズム解説</h1>
+    <p>
+      クレジットカード明細（CSV等）と家計簿の支出記録を、どうやって安全かつ自動でペアにするのか。
+      実際の Swift 実装にもとづく数値・計算式・条件分岐を、図とシミュレーター付きでわかりやすく解説します。
+    </p>
+  </div>
+</header>
+
+<nav class="sticky-nav" aria-label="目次">
+  <div class="sticky-nav-inner">
+    <a class="nav-pill" href="#overview">1. 全体パイプライン</a>
+    <a class="nav-pill" href="#preprocess">2. 前処理と対象絞り込み</a>
+    <a class="nav-pill" href="#merchant">3. 店名正規化＆類似度</a>
+    <a class="nav-pill" href="#scoring">4. 候補生成＆2つのスコア</a>
+    <a class="nav-pill" href="#simulator">5. 対話シミュレーター</a>
+    <a class="nav-pill" href="#automatch">6. 自動照合の厳格ルール</a>
+    <a class="nav-pill" href="#hungarian">7. ハンガリー法と順位付け</a>
+    <a class="nav-pill" href="#lifecycle">8. ユーザー判断・学習・安全装置</a>
+    <a class="nav-pill" href="#constants">9. 定数・計算式リファレンス</a>
+  </div>
+</nav>
+
+<main>
+
+  <!-- 1. Overview -->
+  <section id="overview">
+    <div class="section-head">
+      <span class="step-tag">STEP 0</span>
+      <h2>全体の流れ（5段階パイプライン）</h2>
+    </div>
+    <div class="card">
+      <p>
+        KakeiMatch の照合エンジン（<code>KMReconciliationEngine</code> + <code>KMLocalReconciliation</code>）は、
+        <strong>「確実に同じ支出だと言い切れるペアだけを自動確定し、少しでも迷うペアは人間に分かりやすく並べて提案する」</strong>
+        という保守的な設計になっています。
+      </p>
+      <div class="plain-box">
+        <div class="plain-box-title">💡 中学生でもわかるたとえ</div>
+        <p>
+          テストの答案（カード明細）と名簿（家計簿）を照らし合わせる係を想像してください。
+          「金額・日付・店名がバッチリ一致していて、他の似た答案とも紛らわしくない」ものだけ自動でハンコを押し、
+          ちょっとでも怪しいものは「たぶんこれじゃない？」と上位3件の候補を並べて人間にお願いします。
+        </p>
+      </div>
+
+      <div class="pipeline-controls">
+        <button class="btn btn-primary" id="pipePlayBtn">▶ アニメーション再生</button>
+        <button class="btn" id="pipePrevBtn">← 前へ</button>
+        <button class="btn" id="pipeNextBtn">次へ →</button>
+        <span style="font-size:13px; color:var(--ink-subtle); margin-left:auto;" id="pipeStatusText">ステップ 1 / 5</span>
+      </div>
+
+      <div class="pipeline-track" id="pipeTrack">
+        <div class="pipe-node active" data-step="0">
+          <div class="pipe-num">Stage 1</div>
+          <div class="pipe-title">対象絞り込み</div>
+        </div>
+        <div class="pipe-node" data-step="1">
+          <div class="pipe-num">Stage 2</div>
+          <div class="pipe-title">店名正規化・類似度</div>
+        </div>
+        <div class="pipe-node" data-step="2">
+          <div class="pipe-num">Stage 3</div>
+          <div class="pipe-title">候補生成・2スコア</div>
+        </div>
+        <div class="pipe-node" data-step="3">
+          <div class="pipe-num">Stage 4</div>
+          <div class="pipe-title">自動照合チェック</div>
+        </div>
+        <div class="pipe-node" data-step="4">
+          <div class="pipe-num">Stage 5</div>
+          <div class="pipe-title">ハンガリー法順位付け</div>
+        </div>
+      </div>
+
+      <div class="pipe-detail" id="pipeDetail">
+        <div class="pipe-detail-title" id="pipeDetailTitle"></div>
+        <div class="pipe-detail-body" id="pipeDetailBody"></div>
+        <div class="pipe-detail-example" id="pipeDetailExample"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Preprocessing -->
+  <section id="preprocess">
+    <div class="section-head">
+      <span class="step-tag">STEP 1</span>
+      <h2>前処理と対象絞り込み（LocalReconciliation.swift）</h2>
+    </div>
+    <div class="card">
+      <div class="grid-2">
+        <div>
+          <h3>対象になる家計簿の記録</h3>
+          <ul>
+            <li>各インポートの明細日付範囲（最古日〜最新日）の<strong>前後 ±7日以内</strong>にある取引（<code>scopedTransactions()</code>）</li>
+            <li>種別が支出（<code>kind == .expense</code>）で、金額が負（<code>amountYen &lt; 0</code> かつ <code>&gt;= -9,007,199,254,740,991</code>）</li>
+            <li>まだ消込されていない（<code>cleared == false</code>）</li>
+            <li>確定済みの決議（<code>resolutions</code>）で既に使われていない</li>
+            <li>閉鎖口座でなく（<code>!closed</code>）、かつ<strong>現金口座でない</strong>（<code>accountType != .cash</code>）</li>
+          </ul>
+        </div>
+        <div>
+          <h3>対象になるカード明細</h3>
+          <ul>
+            <li>既に確定済み（<code>resolutions</code>）または不正利用疑い（<code>suspected</code>）の明細は除外</li>
+            <li>候補生成の対象は<strong>購入明細（<code>kind == .purchase</code>）のみ</strong></li>
+            <li>返金明細（<code>kind == .refund</code>）は自動・候補対象外（<code>unmatched_statement</code> / <code>refund_not_supported</code>）</li>
+            <li><code>statement.provider</code> と口座の <code>statementProvider</code> が一致する口座群を <code>preferredAccountIds</code>（支払い元一致判定用）として渡す</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="plain-box">
+        <div class="plain-box-title">💡 中学生でもわかるポイント：「同額一意カウント」は除外前に数える！</div>
+        <p>
+          エンジンは最初に「除外や却下を行う<strong>前の全データ</strong>」を使って、前後 ±7日以内に同じ金額の購入明細・家計簿記録が何件あるかを数えます。
+          もし「金額差 0円」で、しかも±7日以内にその金額の相手が<strong>お互いに1件ずつしか存在しない</strong>なら（<code>uniqueExactAmountPair</code>）、
+          「他に同じ金額のライバルがいない」という強力なヒントになります。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Merchant Normalization & Similarity -->
+  <section id="merchant">
+    <div class="section-head">
+      <span class="step-tag">STEP 2</span>
+      <h2>店名の正規化と類似度（Dice係数）</h2>
+    </div>
+    <div class="card">
+      <p>
+        カード明細の店名は <code>VISA国内利用VS ｽﾀｰﾊﾞｯｸｽ(株)</code> のように表記ゆれが激しいため、
+        <code>normalizeMerchant()</code> で6段階のクリーニングを行ってから、2文字ずつの組（バイグラム）の重なり具合（<strong>Dice係数</strong>）を計算します。
+      </p>
+
+      <div class="formula-box">
+        Dice係数 = <span class="hl-green">2 × |A ∩ B|</span> ÷ <span class="hl-blue">(|A| + |B|)</span>
+        <br>※ A, B は正規化後の文字列から作った「隣り合う2文字（バイグラム）」の重複なし集合（Set）
+        <br>※ 完全一致なら <span class="hl-amber">1.0</span>、空文字または1文字以下（バイグラムが作れない）なら <span class="hl-pink">0.0</span>
+      </div>
+
+      <div class="plain-box">
+        <div class="plain-box-title">💡 中学生でもわかるたとえ</div>
+        <p>
+          まず「(株)」「スペース」「記号」「全角・半角の違い」などをぜんぶ落として、文字をスッキリさせます。
+          次に、文字を2文字ずつのカード（例：「スタバ」→「スタ」「タバ」）に分け、2つの店名で何枚おそろいのカードがあるかを 0〜1 の点数にします。
+        </p>
+      </div>
+
+      <div class="warn-box">
+        <strong>細かなこだわり（自動照合用 vs レビュー用）：</strong>
+        レビュー表示用の類似度（<code>forReview: true</code>）だけは、ひらがな（<code>U+3041..3096, 309D..309E</code>）をカタカナ（<code>+0x60</code>）に変換してから比較します。
+        一方、自動照合用（<code>forReview: false</code>）では変換を行いません（自動確定の保守性とエイリアス同一性を守るため）。
+      </div>
+
+      <h3>試してみよう：店名正規化＆バイグラム可視化</h3>
+      <div class="pipeline-controls">
+        <button class="btn btn-sm" onclick="setNormPreset('VISA国内利用VS ｽﾀｰﾊﾞｯｸｽ(株)', 'スターバックス')">例1: Vpass＋半角カナ＋(株)</button>
+        <button class="btn btn-sm" onclick="setNormPreset('セブン‐イレブン', 'セブンイレブン')">例2: 記号ゆれ</button>
+        <button class="btn btn-sm" onclick="setNormPreset('スターバックス', 'すたーばっくす')">例3: ひらがな vs カタカナ</button>
+        <button class="btn btn-sm" onclick="setNormPreset('株式会社Ａｍａｚｏｎ．ｃｏ．ｊｐ', 'Amazon.co.jp')">例4: 全角英字＋株式会社</button>
+      </div>
+
+      <div class="input-row">
+        <div>
+          <label class="field-label" for="normLeft">カード明細の店名</label>
+          <input type="text" id="normLeft" value="VISA国内利用VS ｽﾀｰﾊﾞｯｸｽ(株)">
+        </div>
+        <div>
+          <label class="field-label" for="normRight">家計簿の店名</label>
+          <input type="text" id="normRight" value="スターバックス">
+        </div>
+      </div>
+
+      <div style="font-size:13px; font-weight:700; color:var(--ink-muted); margin-top:8px;">明細店名の6段階正規化ステップ</div>
+      <div class="norm-steps" id="normSteps"></div>
+
+      <div class="grid-2" style="margin-top:12px;">
+        <div class="sim-panel">
+          <div style="font-size:13px; font-weight:700; color:var(--ink-muted);">明細側のバイグラム（自動用）</div>
+          <div class="bigram-list" id="bigramLeft"></div>
+          <div style="font-size:13px; font-weight:700; color:var(--ink-muted); margin-top:10px;">家計簿側のバイグラム（自動用）</div>
+          <div class="bigram-list" id="bigramRight"></div>
+        </div>
+        <div class="sim-panel">
+          <div style="font-size:13px; font-weight:700; color:var(--ink-muted); margin-bottom:8px;">計算結果</div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+            <span>自動照合用 類似度 (<code>forReview: false</code>)</span>
+            <strong style="font-family:var(--mono); font-size:16px;" id="simAutoOut">-</strong>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+            <span>レビュー用 類似度 (<code>forReview: true</code>)</span>
+            <strong style="font-family:var(--mono); font-size:16px;" id="simReviewOut">-</strong>
+          </div>
+          <div style="font-size:12.5px; color:var(--ink-subtle); margin-top:8px;" id="simFormulaNote"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Candidate Generation & Dual Scoring -->
+  <section id="scoring">
+    <div class="section-head">
+      <span class="step-tag">STEP 3</span>
+      <h2>候補生成の足切りと「2種類のスコア」</h2>
+    </div>
+    <div class="card">
+      <h3>① まず候補に入るための2つの関門</h3>
+      <div class="grid-2">
+        <div class="action-card">
+          <h4>📅 日付差：7日以内</h4>
+          <p><code>distance = |明細日 - 家計簿日| &lt;= 7</code>（<code>candidateWindow = 7</code>）。決済日とカード計上日のズレを吸収します。</p>
+        </div>
+        <div class="action-card">
+          <h4>💴 金額差：100円 または 3% の大きい方まで</h4>
+          <p><code>tolerance = max(100, 明細金額 × 0.03)</code> を超える金額差（<code>delta</code>）は候補外になります。</p>
+        </div>
+      </div>
+
+      <h3 style="margin-top:20px;">② 3つの要素スコア（すべて 0.0 〜 1.0）</h3>
+      <div class="formula-box">
+        <span class="hl-blue">amountScore</span>   = (delta == 0) ? 1.0 : max(0, 1 - delta / tolerance)<br>
+        <span class="hl-green">dateScore</span>     = 1 - distance / 8   <span style="color:#94a3b8;">// 0日差=1.0, 1日差=0.875, 2日差=0.75, ..., 7日差=0.125</span><br>
+        <span class="hl-amber">merchantScore</span> = alias ? 1.0 : similarity  <span style="color:#94a3b8;">(レビュー用)</span><br>
+        <span class="hl-pink">autoMerchantScore</span> = alias ? 1.0 : (sameSource &amp;&amp; uniqueExactAmountPair ? 1.0 : merchantAutoSimilarity)
+      </div>
+
+      <h3 style="margin-top:20px;">③ 目的が違う「2つの総合スコア」</h3>
+      <p>
+        ここが KakeiMatch の大きな特徴です。<strong>自動確定に使うスコア（<code>autoScore</code>）</strong>と、
+        <strong>人間のレビュー画面で候補を並べるスコア（<code>score</code>）</strong>で、重み配分を変えています（いずれも小数第6位で丸め）。
+      </p>
+
+      <div class="grid-2">
+        <div class="action-card" style="border-top: 4px solid var(--primary);">
+          <h4>🤖 自動照合スコア (<code>autoScore</code>)</h4>
+          <div class="formula-box" style="margin:8px 0; font-size:12.5px;">
+            amountScore       × <span class="hl-blue">0.55</span><br>
+          + dateScore         × <span class="hl-green">0.25</span><br>
+          + autoMerchantScore × <span class="hl-amber">0.20</span>
+          </div>
+          <p>
+            金額・日付・店名の3本柱。支払い元一致は直接の加点ではなく、
+            <strong>「支払い元一致 ＋ ±7日以内で同額が一意」なら店名類似度を 1.0 に引き上げるブースト</strong>として働きます。
+          </p>
+        </div>
+        <div class="action-card" style="border-top: 4px solid var(--violet);">
+          <h4>👀 レビュー表示スコア (<code>score</code>)</h4>
+          <div class="formula-box" style="margin:8px 0; font-size:12.5px;">
+            amountScore   × <span class="hl-blue">0.55</span><br>
+          + sameSource    × <span class="hl-pink">0.25</span><br>
+          + dateScore     × <span class="hl-green">0.15</span><br>
+          + merchantScore × <span class="hl-amber">0.05</span>
+          </div>
+          <p>
+            人間が確認するときは「同じカード口座で記録したか（25%）」が非常に強い手がかりになるため、
+            支払い元一致に大きな重みを置いています。
+          </p>
+        </div>
+      </div>
+
+      <div class="plain-box">
+        <div class="plain-box-title">💡 中学生でもわかるたとえ</div>
+        <p>
+          自動確定は「店名や日付もちゃんと同じじゃないと危ない」ので日付25%・店名20%を重視します。
+          一方、人間が画面で見比べる時は「そもそも同じカードで払った記録を上に置いてほしい」ので、支払い元一致に25%の点数を付けています。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Interactive Simulator -->
+  <section id="simulator">
+    <div class="section-head">
+      <span class="step-tag">PLAYGROUND</span>
+      <h2>照合エンジン 対話シミュレーター</h2>
+    </div>
+    <div class="card">
+      <p style="margin-top:0;">
+        金額・日付差・店名・ライバル候補の強さなどを動かして、実際の Swift 実装とまったく同じ計算式で判定がどう変わるか試せます。
+      </p>
+
+      <div class="pipeline-controls">
+        <button class="btn btn-sm" onclick="loadSimPreset('ideal')">✅ 王道の自動照合</button>
+        <button class="btn btn-sm" onclick="loadSimPreset('uniqueBoost')">✨ 店名違いでも同額一意ブースト</button>
+        <button class="btn btn-sm" onclick="loadSimPreset('rival')">⚠️ 2位が僅差で要確認</button>
+        <button class="btn btn-sm" onclick="loadSimPreset('tolerance')">💴 3%許容差で候補入り</button>
+        <button class="btn btn-sm" onclick="loadSimPreset('kana')">🔤 ひらがな vs カタカナ</button>
+      </div>
+
+      <div class="sim-layout">
+        <div class="sim-panel">
+          <div class="input-row" style="margin-bottom:10px;">
+            <div>
+              <label class="field-label" for="simStmtAmount">明細の金額 (円)</label>
+              <input type="number" id="simStmtAmount" value="1280" min="0" step="10">
+            </div>
+            <div>
+              <label class="field-label" for="simRcptAmount">家計簿の金額 (円)</label>
+              <input type="number" id="simRcptAmount" value="1280" min="0" step="10">
+            </div>
+          </div>
+
+          <div class="input-row" style="margin-bottom:10px;">
+            <div>
+              <label class="field-label" for="simStmtMerchant">明細の店名</label>
+              <input type="text" id="simStmtMerchant" value="VISA国内利用VS ｽﾀｰﾊﾞｯｸｽ">
+            </div>
+            <div>
+              <label class="field-label" for="simRcptMerchant">家計簿の店名</label>
+              <input type="text" id="simRcptMerchant" value="スターバックス">
+            </div>
+          </div>
+
+          <div class="sim-group">
+            <div class="range-head">
+              <span>日付差 (<code>distance</code>)</span>
+              <span class="range-val" id="simDaysVal">1 日</span>
+            </div>
+            <input type="range" id="simDays" min="0" max="10" step="1" value="1">
+          </div>
+
+          <div class="sim-group">
+            <div class="range-head">
+              <span>2位候補の autoScore（マージン確認用）</span>
+              <span class="range-val" id="simSecondVal">0.00</span>
+            </div>
+            <input type="range" id="simSecond" min="0" max="1" step="0.01" value="0">
+          </div>
+
+          <div class="toggle-grid">
+            <label class="toggle-item"><input type="checkbox" id="simSameSource" checked> 支払い元一致 (<code>sameSource</code>)</label>
+            <label class="toggle-item"><input type="checkbox" id="simUniqueExact" checked> ±7日以内で同額一意</label>
+            <label class="toggle-item"><input type="checkbox" id="simAlias"> 学習済みエイリアス一致</label>
+            <label class="toggle-item"><input type="checkbox" id="simMutual" checked> 相互1位（両想い）</label>
+            <label class="toggle-item"><input type="checkbox" id="simManual"> 手動確認対象 (<code>manual</code>)</label>
+            <label class="toggle-item"><input type="checkbox" id="simRequireSource"> 設定: 支払い元一致を必須</label>
+          </div>
+        </div>
+
+        <div>
+          <div class="verdict-banner verdict-matched" id="simVerdict">
+            <div class="verdict-title" id="simVerdictTitle">-</div>
+            <div class="verdict-sub" id="simVerdictSub">-</div>
+          </div>
+
+          <div class="sim-panel">
+            <div class="score-bars">
+              <div>
+                <div class="bar-row-head">
+                  <span>🤖 自動照合スコア (<code>autoScore</code> / しきい値 0.88)</span>
+                  <span style="font-family:var(--mono);" id="simAutoScoreText">0.000000</span>
+                </div>
+                <div class="bar-track">
+                  <div class="bar-fill" id="simAutoScoreBar" style="width:0%; background:var(--primary);"></div>
+                  <div class="bar-threshold" style="left:88%;" title="自動照合しきい値 0.88"></div>
+                </div>
+              </div>
+              <div>
+                <div class="bar-row-head">
+                  <span>👀 レビュー表示スコア (<code>score</code>)</span>
+                  <span style="font-family:var(--mono);" id="simReviewScoreText">0.000000</span>
+                </div>
+                <div class="bar-track">
+                  <div class="bar-fill" id="simReviewScoreBar" style="width:0%; background:var(--violet);"></div>
+                </div>
+              </div>
+            </div>
+
+            <div style="font-size:12.5px; color:var(--ink-muted); display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:10px;" id="simSubScores"></div>
+
+            <div style="font-size:13px; font-weight:700; color:var(--ink-muted);">自動照合の条件チェック</div>
+            <ul class="check-list" id="simChecks"></ul>
+
+            <div style="font-size:12.5px; font-weight:700; color:var(--ink-muted); margin-top:12px;">付与される理由コード (<code>reasons</code>)</div>
+            <div class="reason-tags" id="simReasons"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Auto-Match Strict Rules -->
+  <section id="automatch">
+    <div class="section-head">
+      <span class="step-tag">STEP 4</span>
+      <h2>自動照合が成立するための厳格な条件</h2>
+    </div>
+    <div class="card">
+      <p>
+        候補を <code>autoScore</code> 降順（同点時は <code>statementId</code> → <code>receiptId</code> の <code>en_US</code> ロケール昇順）に並べたあと、
+        以下の<strong>すべての条件を同時に満たすペアだけ</strong>が自動で <code>matched</code> になります。1つでも欠けると <code>needs_review</code>（要確認）に回ります。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>条件</th>
+              <th>コード上の正確な式</th>
+              <th>意図（中学生でもわかる説明）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. 相互1位（両想い）</strong></td>
+              <td><code>receiptTop.statementId == statement.id</code></td>
+              <td>明細から見て1番の家計簿と、家計簿から見て1番の明細が一致すること。片思いはNG。</td>
+            </tr>
+            <tr>
+              <td><strong>2. 双方のマージン 0.15 以上</strong></td>
+              <td><code>top.autoScore - second.autoScore &gt;= 0.15</code><br>（明細側・家計簿側の両方）</td>
+              <td>2番手の候補とハッキリ差がついていること。僅差のライバルがいるなら人間が選ぶ。</td>
+            </tr>
+            <tr>
+              <td><strong>3. 金額が1円もズレない</strong></td>
+              <td><code>top.delta == 0</code></td>
+              <td>候補には3%または100円差まで入れるが、自動確定は「完全一致」のみ。</td>
+            </tr>
+            <tr>
+              <td><strong>4. 日付差が2日以内</strong></td>
+              <td><code>top.days &lt;= 2</code> (<code>autoWindow = 2</code>)</td>
+              <td>候補探索は±7日だが、自動確定は±2日以内だけに絞る。</td>
+            </tr>
+            <tr>
+              <td><strong>5. 店名条件</strong></td>
+              <td><code>top.autoSimilarity &gt;= 0.72 || top.aliasMatch</code></td>
+              <td>店名が十分似ているか、過去に学習した別名か、「支払い元一致＋同額一意」ブーストが効いていること。</td>
+            </tr>
+            <tr>
+              <td><strong>6. 自動スコア 0.88 以上</strong></td>
+              <td><code>top.autoScore &gt;= 0.88</code></td>
+              <td>総合点でも高い確信度があること。</td>
+            </tr>
+            <tr>
+              <td><strong>7. 手動確認対象でない</strong></td>
+              <td><code>!manualStatementIds.contains(statement.id)</code></td>
+              <td>ユーザーが一度「取り消し」や「不正疑い」にした明細は、二度と勝手に自動確定しない。</td>
+            </tr>
+            <tr>
+              <td><strong>8. 支払い元設定（任意）</strong></td>
+              <td><code>!requireSamePaymentSourceForAutoMatch || top.sameSource</code></td>
+              <td>設定をONにした場合は、同じカード口座の記録でないと自動確定しない（デフォルトはOFF）。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Hungarian Review Ranking -->
+  <section id="hungarian">
+    <div class="section-head">
+      <span class="step-tag">STEP 5</span>
+      <h2>レビュー候補の並べ替え：ハンガリー法と「0.15 僅差ガード」</h2>
+    </div>
+    <div class="card">
+      <p>
+        自動確定しなかった「要確認」の明細たちは、そのまま <code>score</code> 順に上位3件を出すと、
+        <strong>複数の明細が同じ1つの家計簿記録を1位に取り合ってしまう</strong>ことがあります。
+        そこで <code>computeReviewAssignment()</code> と <code>Assignment.swift</code> が登場します。
+      </p>
+
+      <div class="plain-box">
+        <div class="plain-box-title">💡 中学生でもわかるたとえ</div>
+        <p>
+          2人の生徒（明細A・明細B）と2つの席（家計簿1・家計簿2）があるとき、2人とも「席1が1番いい！」と言ったら困りますよね。
+          ハンガリー法は<strong>「全員の満足度の合計が一番高くなる1対1の組み合わせ」</strong>を一発で見つける数学のワザです。
+          ただし、元の1位とあまりにも点差が大きい（0.15より大きい）のに無理やり順位を入れ替えると不自然なので、
+          <strong>「1位との差が 0.15 以下の僅差のときだけ」</strong>全体最適の相手を1位に繰り上げます。
+        </p>
+      </div>
+
+      <div class="hungarian-box">
+        <div class="svg-frame">
+          <svg viewBox="0 0 460 250" id="hungarianSvg" aria-label="ハンガリー法による二部マッチング図解">
+            <rect x="0" y="0" width="460" height="250" fill="#ffffff" />
+            <text x="80" y="24" text-anchor="middle" font-size="12" font-weight="700" fill="#475569">未確定の明細</text>
+            <text x="380" y="24" text-anchor="middle" font-size="12" font-weight="700" fill="#475569">未確定の家計簿</text>
+
+            <!-- Edges -->
+            <line id="edgeA1" x1="145" y1="80" x2="315" y2="80" stroke="#cbd5e1" stroke-width="2.5" />
+            <line id="edgeA2" x1="145" y1="80" x2="315" y2="180" stroke="#cbd5e1" stroke-width="2.5" />
+            <line id="edgeB1" x1="145" y1="180" x2="315" y2="80" stroke="#cbd5e1" stroke-width="2.5" />
+            <line id="edgeB2" x1="145" y1="180" x2="315" y2="180" stroke="#cbd5e1" stroke-width="2.5" />
+
+            <!-- Edge Labels -->
+            <rect x="206" y="61" width="48" height="20" rx="5" fill="#f8fafc" stroke="#cbd5e1" />
+            <text x="230" y="75" text-anchor="middle" font-size="11.5" font-family="monospace" font-weight="700" fill="#0f172a" id="lblA1">0.90</text>
+
+            <rect x="242" y="138" width="48" height="20" rx="5" fill="#f8fafc" stroke="#cbd5e1" />
+            <text x="266" y="152" text-anchor="middle" font-size="11.5" font-family="monospace" font-weight="700" fill="#0f172a" id="lblA2">0.82</text>
+
+            <rect x="172" y="138" width="48" height="20" rx="5" fill="#f8fafc" stroke="#cbd5e1" />
+            <text x="196" y="152" text-anchor="middle" font-size="11.5" font-family="monospace" font-weight="700" fill="#0f172a" id="lblB1">0.88</text>
+
+            <rect x="206" y="182" width="48" height="20" rx="5" fill="#f8fafc" stroke="#cbd5e1" />
+            <text x="230" y="196" text-anchor="middle" font-size="11.5" font-family="monospace" font-weight="700" fill="#0f172a" id="lblB2">0.50</text>
+
+            <!-- Nodes -->
+            <rect x="15" y="54" width="130" height="52" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2" />
+            <text x="80" y="76" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">明細 A</text>
+            <text x="80" y="94" text-anchor="middle" font-size="11" fill="#475569">コンビニ 500円</text>
+
+            <rect x="15" y="154" width="130" height="52" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2" />
+            <text x="80" y="176" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">明細 B</text>
+            <text x="80" y="194" text-anchor="middle" font-size="11" fill="#475569">コンビニ 500円</text>
+
+            <rect x="315" y="54" width="130" height="52" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="2" />
+            <text x="380" y="76" text-anchor="middle" font-size="13" font-weight="700" fill="#065f46">家計簿 1</text>
+            <text x="380" y="94" text-anchor="middle" font-size="11" fill="#475569">10/1 500円</text>
+
+            <rect x="315" y="154" width="130" height="52" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="2" />
+            <text x="380" y="176" text-anchor="middle" font-size="13" font-weight="700" fill="#065f46">家計簿 2</text>
+            <text x="380" y="194" text-anchor="middle" font-size="11" fill="#475569">10/2 500円</text>
+
+            <text x="230" y="236" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a" id="hungarianSvgCaption"></text>
+          </svg>
+        </div>
+
+        <div class="sim-panel">
+          <div class="sim-group">
+            <div class="range-head">
+              <span>明細A → 家計簿2 のスコア（元の2位）</span>
+              <span class="range-val" id="hungarianA2Val">0.82</span>
+            </div>
+            <input type="range" id="hungarianA2" min="0.55" max="0.89" step="0.01" value="0.82">
+          </div>
+          <div id="hungarianExplain" style="font-size:13.5px; line-height:1.65;"></div>
+          <ul style="font-size:12.5px; color:var(--ink-muted); padding-left:18px; margin:10px 0 0;">
+            <li>重みは <code>round(score × 1,000,000)</code> の整数で厳密計算</li>
+            <li>連結成分ごとに分割し、同点時は UTF-8 辞書順タイブレークで決定的に解く</li>
+            <li><strong>重要：</strong>自動照合の結果（ステータス）は一切変えず、上位3件の1番目の表示順だけを調整する</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8. Lifecycle, Learning, Safety -->
+  <section id="lifecycle">
+    <div class="section-head">
+      <span class="step-tag">STEP 6</span>
+      <h2>ユーザー判断・エイリアス学習・安全装置（LocalReconciliation.swift）</h2>
+    </div>
+    <div class="card">
+      <p>
+        エンジンが計算したあとは、<code>KMLocalReconciliation</code> がユーザーの操作を安全に家計簿へ反映します。
+      </p>
+
+      <div class="grid-2" style="margin-bottom:16px;">
+        <div class="action-card">
+          <h4>🔗 同じ支出として紐付け (<code>same_expense</code>)</h4>
+          <p>
+            家計簿を消込（<code>cleared = true</code>）にし、手動操作なら金額を明細に合わせます（分割取引の金額変更は不可）。
+            <strong>明細と家計簿で店名が違えば、自動で <code>aliases</code> に学習！</strong> 次回から <code>aliasMatch = true</code> になります。
+          </p>
+        </div>
+        <div class="action-card">
+          <h4>🚫 このペアは違う (<code>rejectPair</code>)</h4>
+          <p>
+            <code>rejections</code> に登録され、次回以降の照合でそのペアは候補に出なくなります。
+          </p>
+        </div>
+        <div class="action-card">
+          <h4>📝 レシートなしで登録 (<code>no_receipt</code> / <code>transfer</code>)</h4>
+          <p>
+            未却下の候補が残っていない明細に限り、新規の支出または口座間振替を作成。
+            <code>importedId = "kakeimatch:statement:&lt;id&gt;"</code> により再試行しても二重登録されません。
+          </p>
+        </div>
+        <div class="action-card">
+          <h4>↩️ 取り消し (<code>undoSameExpense</code>) と学習の自動撤回</h4>
+          <p>
+            手動の <code>same_expense</code> はスナップショットから元の金額・消込状態へ戻せます。
+            同時に明細を <code>manualStatementIds</code> へ入れ、他に同じ別名を裏付ける決議がなければ学習済みエイリアスも削除します。
+          </p>
+        </div>
+      </div>
+
+      <h3>その他の安全装置と注意喚起</h3>
+      <div class="grid-3">
+        <div class="action-card">
+          <h4>🔒 Stale Run 防止</h4>
+          <p>
+            実行時の全入力スナップショット（<code>preparedAtRun</code>）を保持。1件でも操作したり設定を変えたりすると <code>stale_run</code> エラーで古い結果への誤操作を防ぎます。
+          </p>
+        </div>
+        <div class="action-card">
+          <h4>🚩 不正利用疑い (<code>suspected</code>)</h4>
+          <p>
+            未確定の明細にフラグを立てると照合対象から外れ、<code>manualStatementIds</code> にも追加されるため、解除後も自動確定されません。
+          </p>
+        </div>
+        <div class="action-card">
+          <h4>🛡️ CSV注意喚起 (<code>attention</code>)</h4>
+          <p>
+            未解決の購入明細に対して、①過去履歴にない店で500円以下、②500円以下の後2日以内に1万円以上、③同日同カード3件以上、を機械的に通知します（不正の断定ではありません）。
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9. Exact Constants Reference -->
+  <section id="constants">
+    <div class="section-head">
+      <span class="step-tag">REF</span>
+      <h2>コード実物の定数・しきい値リファレンス</h2>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>定数・ルール名</th>
+              <th>実値</th>
+              <th>定義場所</th>
+              <th>役割</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>ruleVersion</code></td>
+              <td><code>"1.2.5"</code></td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td>Vpass確定プレフィックス <code>"visa国内利用vs"</code> を双方から対称除去する世代</td>
+            </tr>
+            <tr>
+              <td><code>candidateWindow</code></td>
+              <td><code>7</code> 日</td>
+              <td><code>ReconciliationEngine.swift</code> / <code>LocalReconciliation.swift</code></td>
+              <td>候補探索・スコープ絞り込み・同額一意カウントの日付幅（±7日）</td>
+            </tr>
+            <tr>
+              <td><code>autoWindow</code></td>
+              <td><code>2</code> 日</td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td>自動照合を許可する日付差の上限（±2日）</td>
+            </tr>
+            <tr>
+              <td><code>amountTolerance</code> / <code>amountRatio</code></td>
+              <td><code>100</code> 円 / <code>0.03</code> (3%)</td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td>候補入りの金額差上限：<code>max(100, statement.amountYen * 0.03)</code></td>
+            </tr>
+            <tr>
+              <td><code>candidateMerchantThreshold</code></td>
+              <td><code>0.7</code></td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td>理由コード <code>"merchant_similar"</code> が付与される類似度しきい値</td>
+            </tr>
+            <tr>
+              <td><code>autoMerchantThreshold</code></td>
+              <td><code>0.72</code></td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td>自動照合に必要な店名類似度（エイリアス一致でない場合）</td>
+            </tr>
+            <tr>
+              <td><code>autoScoreThreshold</code></td>
+              <td><code>0.88</code></td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td>自動照合に必要な <code>autoScore</code> の下限</td>
+            </tr>
+            <tr>
+              <td><code>marginThreshold</code></td>
+              <td><code>0.15</code></td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td>①自動照合の1位-2位差の下限（<code>&gt;= 0.15</code>） ②レビュー昇格の僅差上限（<code>&lt;= 0.15</code>）</td>
+            </tr>
+            <tr>
+              <td><code>autoScore</code> 重み</td>
+              <td>金額 <code>0.55</code> / 日付 <code>0.25</code> / 店名 <code>0.20</code></td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td>自動照合の判定と候補の初期ソートに使用（小数第6位丸め）</td>
+            </tr>
+            <tr>
+              <td><code>score</code> 重み</td>
+              <td>金額 <code>0.55</code> / 支払元 <code>0.25</code> / 日付 <code>0.15</code> / 店名 <code>0.05</code></td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td>レビュー画面の表示順位とハンガリー法の重みに使用（小数第6位丸め）</td>
+            </tr>
+            <tr>
+              <td>候補出力上限</td>
+              <td>明細ごとに最大 <code>3</code> 件</td>
+              <td><code>ReconciliationEngine.swift</code></td>
+              <td><code>.prefix(3)</code> で上位3件のみ出力</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  KakeiMatch Reconciliation Engine Explainer — Generated directly from <code>ReconciliationEngine.swift</code>, <code>LocalReconciliation.swift</code>, <code>Assignment.swift</code>, and <code>ReconciliationReview.swift</code> (ruleVersion 1.2.5)
+</footer>
+
+<script>
+// =========================================================================
+// Exact JS port of KMReconciliationEngine logic (ruleVersion 1.2.5)
+// =========================================================================
+const CANDIDATE_WINDOW = 7;
+const AUTO_WINDOW = 2;
+const AMOUNT_TOLERANCE = 100;
+const AMOUNT_RATIO = 0.03;
+const CANDIDATE_MERCHANT_THRESHOLD = 0.7;
+const AUTO_MERCHANT_THRESHOLD = 0.72;
+const AUTO_SCORE_THRESHOLD = 0.88;
+const MARGIN_THRESHOLD = 0.15;
+
+const SEPARATORS = new Set(Array.from("-‐‑‒–—―・,，.．/／\\:：;；|｜_＿()（）[]［］{}｛｝「」『』【】"));
+
+function isJSWhitespace(cp) {
+  return (cp >= 0x09 && cp <= 0x0D) || cp === 0x20 || cp === 0xA0 || cp === 0x1680 ||
+         (cp >= 0x2000 && cp <= 0x200A) || cp === 0x2028 || cp === 0x2029 ||
+         cp === 0x202F || cp === 0x205F || cp === 0x3000 || cp === 0xFEFF;
+}
+
+function normalizeMerchantSteps(merchant) {
+  const s1 = merchant.normalize("NFKC").normalize("NFC");
+  let s2 = "";
+  for (const ch of s1) {
+    const cp = ch.codePointAt(0);
+    s2 += (cp >= 65 && cp <= 90) ? String.fromCodePoint(cp + 32) : ch;
+  }
+  let s3 = "";
+  for (const ch of s2) {
+    if (!isJSWhitespace(ch.codePointAt(0))) s3 += ch;
+  }
+  const forms = ["株式会社", "(株)", "カブシキガイシャ"];
+  let s4 = s3;
+  for (let pass = 0; pass < 2; pass++) {
+    const prev = s4;
+    for (const form of forms) {
+      if (s4.startsWith(form)) s4 = s4.slice(form.length);
+      if (s4.endsWith(form)) s4 = s4.slice(0, s4.length - form.length);
+    }
+    if (prev === s4) break;
+  }
+  let s5 = "";
+  for (const ch of s4) {
+    if (!SEPARATORS.has(ch)) s5 += ch;
+  }
+  const s6 = s5.startsWith("visa国内利用vs") ? s5.slice("visa国内利用vs".length) : s5;
+  return { s1, s2, s3, s4, s5, s6 };
+}
+
+function normalizeMerchant(merchant) {
+  return normalizeMerchantSteps(merchant).s6;
+}
+
+function toScalars(value, forReview) {
+  const norm = normalizeMerchant(value);
+  const out = [];
+  for (const ch of norm) {
+    const cp = ch.codePointAt(0);
+    if (forReview && ((cp >= 0x3041 && cp <= 0x3096) || (cp >= 0x309D && cp <= 0x309E))) {
+      out.push(String.fromCodePoint(cp + 0x60));
+    } else {
+      out.push(ch);
+    }
+  }
+  return out;
+}
+
+function getBigrams(chars) {
+  const set = new Set();
+  if (chars.length <= 1) return set;
+  for (let i = 0; i < chars.length - 1; i++) {
+    set.add(chars[i] + chars[i + 1]);
+  }
+  return set;
+}
+
+function similarityNumber(left, right, forReview = false) {
+  const a = toScalars(left, forReview);
+  const b = toScalars(right, forReview);
+  if (a.length === 0 || b.length === 0) return { sim: 0, aa: new Set(), bb: new Set(), inter: new Set() };
+  const aa = getBigrams(a);
+  const bb = getBigrams(b);
+  const inter = new Set([...aa].filter(x => bb.has(x)));
+  if (a.length === b.length && a.every((v, i) => v === b[i])) {
+    return { sim: 1, aa, bb, inter };
+  }
+  if (aa.size === 0 || bb.size === 0) return { sim: 0, aa, bb, inter };
+  return { sim: (2 * inter.size) / (aa.size + bb.size), aa, bb, inter };
+}
+
+function roundMillion(v) {
+  return Math.round(v * 1_000_000) / 1_000_000;
+}
+
+// =========================================================================
+// 1. Pipeline Animation
+// =========================================================================
+const PIPE_STEPS = [
+  {
+    title: "Stage 1：対象絞り込み ＆ 同額一意カウント",
+    body: "明細の期間（±7日）に入る未消込の非現金支出だけを集めます。除外や却下を適用する前の全データから「±7日以内に同じ金額が何件あるか」も数えておきます。",
+    example: "例：明細「10/10 1,280円 VISA国内利用VS ｽﾀｰﾊﾞｯｸｽ(株)」に対し、10/03〜10/17 の未消込支出を抽出（同額 1,280円 は双方1件ずつ → uniqueExactAmountPair = true）"
+  },
+  {
+    title: "Stage 2：店名正規化 ＆ Dice類似度",
+    body: "NFKC正規化 → 小文字化 → 空白除去 → 法人格除去 → 記号除去 → Vpass接頭辞除去 の6段階を通し、2文字バイグラムの重なり（Dice係数）を計算します。",
+    example: "例：「VISA国内利用VS ｽﾀｰﾊﾞｯｸｽ(株)」→「スターバックス」 / 家計簿「スターバックス」と完全一致 → similarity = 1.000"
+  },
+  {
+    title: "Stage 3：候補生成（±7日・3%/100円）＆ 2つのスコア計算",
+    body: "日付差 7日以内、金額差 max(100円, 3%) 以内のペアを候補にし、自動照合用 autoScore（55/25/20）とレビュー表示用 score（55/25/15/5）を算出します。",
+    example: "例：金額差0円 (amountScore=1.0), 日付差1日 (dateScore=0.875), 店名1.0, 支払元一致 → autoScore = 0.968750, score = 0.981250"
+  },
+  {
+    title: "Stage 4：自動照合の厳格判定（両想い＋マージン＋強条件）",
+    body: "相互1位・双方2位との差 0.15 以上・金額差0円・日付差2日以内・店名0.72以上（または別名）・autoScore 0.88以上 をすべて満たせば自動確定します。",
+    example: "例：全条件クリア！ → status = matched (automatic_high_confidence_match) で家計簿を自動消込（cleared = true）"
+  },
+  {
+    title: "Stage 5：ハンガリー法によるレビュー候補の順位付け",
+    body: "自動確定しなかった「要確認」ペアは、全体最適（最大重み二部マッチング）を計算し、1位とのスコア差が 0.15 以内の僅差ならその相手を1位に昇格して上位3件を提示します。",
+    example: "例：同額コンビニ明細2件が同じ1件の記録を取り合う衝突を解消し、ユーザーが迷わず選べる順番で表示"
+  }
+];
+
+let currentPipe = 0;
+let pipeTimer = null;
+
+function renderPipe() {
+  const nodes = document.querySelectorAll(".pipe-node");
+  nodes.forEach((el, idx) => {
+    el.classList.toggle("active", idx === currentPipe);
+    el.classList.toggle("done", idx < currentPipe);
+  });
+  const s = PIPE_STEPS[currentPipe];
+  document.getElementById("pipeDetailTitle").textContent = s.title;
+  document.getElementById("pipeDetailBody").textContent = s.body;
+  document.getElementById("pipeDetailExample").textContent = s.example;
+  document.getElementById("pipeStatusText").textContent = `ステップ ${currentPipe + 1} / ${PIPE_STEPS.length}`;
+}
+
+document.querySelectorAll(".pipe-node").forEach(el => {
+  el.addEventListener("click", () => {
+    stopPipeAnim();
+    currentPipe = Number(el.dataset.step);
+    renderPipe();
+  });
+});
+
+function stopPipeAnim() {
+  if (pipeTimer) {
+    clearInterval(pipeTimer);
+    pipeTimer = null;
+    document.getElementById("pipePlayBtn").textContent = "▶ アニメーション再生";
+  }
+}
+
+document.getElementById("pipePlayBtn").addEventListener("click", () => {
+  if (pipeTimer) { stopPipeAnim(); return; }
+  document.getElementById("pipePlayBtn").textContent = "⏸ 停止";
+  pipeTimer = setInterval(() => {
+    currentPipe = (currentPipe + 1) % PIPE_STEPS.length;
+    renderPipe();
+  }, 2400);
+});
+document.getElementById("pipePrevBtn").addEventListener("click", () => {
+  stopPipeAnim();
+  currentPipe = (currentPipe - 1 + PIPE_STEPS.length) % PIPE_STEPS.length;
+  renderPipe();
+});
+document.getElementById("pipeNextBtn").addEventListener("click", () => {
+  stopPipeAnim();
+  currentPipe = (currentPipe + 1) % PIPE_STEPS.length;
+  renderPipe();
+});
+
+// =========================================================================
+// 2. Merchant Normalization & Bigram Visualizer
+// =========================================================================
+function setNormPreset(l, r) {
+  document.getElementById("normLeft").value = l;
+  document.getElementById("normRight").value = r;
+  renderNorm();
+}
+
+function renderNorm() {
+  const left = document.getElementById("normLeft").value;
+  const right = document.getElementById("normRight").value;
+  const st = normalizeMerchantSteps(left);
+  const stepList = [
+    ["1. NFKC+NFC", st.s1],
+    ["2. ASCII小文字化", st.s2],
+    ["3. 空白除去", st.s3],
+    ["4. 法人格除去", st.s4],
+    ["5. 記号除去", st.s5],
+    ["6. Vpass接頭辞除去", st.s6]
+  ];
+  document.getElementById("normSteps").innerHTML = stepList.map(([label, val]) => `
+    <div class="norm-step">
+      <div class="ns-label">${label}</div>
+      <div class="ns-val">${escapeHtml(val || "(空)")}</div>
+    </div>
+  `).join("");
+
+  const autoRes = similarityNumber(left, right, false);
+  const revRes = similarityNumber(left, right, true);
+
+  const renderChips = (set, inter) => {
+    if (set.size === 0) return '<span style="font-size:12px;color:var(--ink-subtle);">(バイグラムなし)</span>';
+    return [...set].map(bg => `<span class="bigram-chip ${inter.has(bg) ? "hit" : ""}">${escapeHtml(bg)}</span>`).join("");
+  };
+
+  document.getElementById("bigramLeft").innerHTML = renderChips(autoRes.aa, autoRes.inter);
+  document.getElementById("bigramRight").innerHTML = renderChips(autoRes.bb, autoRes.inter);
+  document.getElementById("simAutoOut").textContent = autoRes.sim.toFixed(4);
+  document.getElementById("simReviewOut").textContent = revRes.sim.toFixed(4);
+  document.getElementById("simFormulaNote").textContent =
+    autoRes.aa.size && autoRes.bb.size
+      ? `自動用: 2 × ${autoRes.inter.size} ÷ (${autoRes.aa.size} + ${autoRes.bb.size}) = ${autoRes.sim.toFixed(4)}`
+      : "完全一致なら 1.0、1文字以下なら 0.0";
+}
+
+document.getElementById("normLeft").addEventListener("input", renderNorm);
+document.getElementById("normRight").addEventListener("input", renderNorm);
+
+// =========================================================================
+// 3. Interactive Reconciliation Simulator
+// =========================================================================
+function loadSimPreset(name) {
+  const set = (id, val) => {
+    const el = document.getElementById(id);
+    if (el.type === "checkbox") el.checked = val;
+    else el.value = val;
+  };
+  if (name === "ideal") {
+    set("simStmtAmount", 1280); set("simRcptAmount", 1280);
+    set("simStmtMerchant", "VISA国内利用VS ｽﾀｰﾊﾞｯｸｽ"); set("simRcptMerchant", "スターバックス");
+    set("simDays", 1); set("simSecond", 0);
+    set("simSameSource", true); set("simUniqueExact", true); set("simAlias", false);
+    set("simMutual", true); set("simManual", false); set("simRequireSource", false);
+  } else if (name === "uniqueBoost") {
+    set("simStmtAmount", 3480); set("simRcptAmount", 3480);
+    set("simStmtMerchant", "ABCﾏｰｹｯﾄ渋谷"); set("simRcptMerchant", "スーパー買い物");
+    set("simDays", 2); set("simSecond", 0);
+    set("simSameSource", true); set("simUniqueExact", true); set("simAlias", false);
+    set("simMutual", true); set("simManual", false); set("simRequireSource", false);
+  } else if (name === "rival") {
+    set("simStmtAmount", 500); set("simRcptAmount", 500);
+    set("simStmtMerchant", "セブンイレブン"); set("simRcptMerchant", "セブンイレブン");
+    set("simDays", 0); set("simSecond", 0.90);
+    set("simSameSource", true); set("simUniqueExact", false); set("simAlias", false);
+    set("simMutual", true); set("simManual", false); set("simRequireSource", false);
+  } else if (name === "tolerance") {
+    set("simStmtAmount", 10000); set("simRcptAmount", 9750);
+    set("simStmtMerchant", "ヨドバシカメラ"); set("simRcptMerchant", "ヨドバシカメラ");
+    set("simDays", 1); set("simSecond", 0);
+    set("simSameSource", true); set("simUniqueExact", false); set("simAlias", false);
+    set("simMutual", true); set("simManual", false); set("simRequireSource", false);
+  } else if (name === "kana") {
+    set("simStmtAmount", 650); set("simRcptAmount", 650);
+    set("simStmtMerchant", "スターバックス"); set("simRcptMerchant", "すたーばっくす");
+    set("simDays", 1); set("simSecond", 0);
+    set("simSameSource", false); set("simUniqueExact", false); set("simAlias", false);
+    set("simMutual", true); set("simManual", false); set("simRequireSource", false);
+  }
+  renderSim();
+}
+
+function renderSim() {
+  const sAmt = Math.max(0, Number(document.getElementById("simStmtAmount").value) || 0);
+  const rAmt = Math.max(0, Number(document.getElementById("simRcptAmount").value) || 0);
+  const sMer = document.getElementById("simStmtMerchant").value;
+  const rMer = document.getElementById("simRcptMerchant").value;
+  const days = Number(document.getElementById("simDays").value);
+  const secondScore = Number(document.getElementById("simSecond").value);
+  const sameSource = document.getElementById("simSameSource").checked;
+  const uniqueExact = document.getElementById("simUniqueExact").checked;
+  const alias = document.getElementById("simAlias").checked;
+  const mutual = document.getElementById("simMutual").checked;
+  const isManual = document.getElementById("simManual").checked;
+  const reqSource = document.getElementById("simRequireSource").checked;
+
+  document.getElementById("simDaysVal").textContent = `${days} 日`;
+  document.getElementById("simSecondVal").textContent = secondScore.toFixed(2);
+
+  const delta = Math.abs(sAmt - rAmt);
+  const tolerance = Math.max(AMOUNT_TOLERANCE, sAmt * AMOUNT_RATIO);
+  const inDateWindow = days <= CANDIDATE_WINDOW;
+  const inAmountTolerance = delta <= tolerance;
+  const isCandidate = inDateWindow && inAmountTolerance;
+
+  const stmtNorm = normalizeMerchant(sMer);
+  const merchantAutoSim = similarityNumber(stmtNorm, rMer, false).sim;
+  const reviewSim = similarityNumber(stmtNorm, rMer, true).sim;
+  const uniqueExactPair = (delta === 0) && uniqueExact;
+  const autoSim = (sameSource && uniqueExactPair) ? 1 : merchantAutoSim;
+
+  const dateScore = 1 - days / 8;
+  const amountScore = delta === 0 ? 1 : Math.max(0, 1 - delta / tolerance);
+  const merchantScore = alias ? 1 : reviewSim;
+  const autoMerchantScore = alias ? 1 : autoSim;
+
+  const reviewScore = roundMillion(
+    amountScore * 0.55 + dateScore * 0.15 + merchantScore * 0.05 + (sameSource ? 0.25 : 0)
+  );
+  const autoScore = roundMillion(
+    amountScore * 0.55 + dateScore * 0.25 + autoMerchantScore * 0.20
+  );
+
+  const margin = autoScore - secondScore;
+  const sourceAllowsAuto = !reqSource || sameSource;
+
+  const checks = [
+    ["候補入り（日付 ≦ 7日 かつ 金額差 ≦ " + Math.round(tolerance) + "円）", isCandidate],
+    ["手動確認対象 (manualStatementIds) でない", !isManual],
+    ["相互1位（両想い）", mutual],
+    ["2位とのマージン ≧ 0.15（現在 " + margin.toFixed(3) + "）", margin >= MARGIN_THRESHOLD],
+    ["金額完全一致（delta == 0）", delta === 0],
+    ["日付差 ≦ 2日（autoWindow = 2）", days <= AUTO_WINDOW],
+    ["店名 autoSimilarity ≧ 0.72 または エイリアス（現在 " + autoSim.toFixed(3) + "）", autoSim >= AUTO_MERCHANT_THRESHOLD || alias],
+    ["autoScore ≧ 0.88（現在 " + autoScore.toFixed(4) + "）", autoScore >= AUTO_SCORE_THRESHOLD],
+    ["支払い元一致設定クリア", sourceAllowsAuto]
+  ];
+
+  const isAutoMatched = checks.every(c => c[1]);
+
+  const verdictEl = document.getElementById("simVerdict");
+  const titleEl = document.getElementById("simVerdictTitle");
+  const subEl = document.getElementById("simVerdictSub");
+  verdictEl.className = "verdict-banner";
+
+  if (!isCandidate) {
+    verdictEl.classList.add("verdict-out");
+    titleEl.textContent = "❌ 候補外（unmatched）";
+    subEl.textContent = !inDateWindow
+      ? `日付差が ${days} 日で、探索ウィンドウ（±7日）を超えています。`
+      : `金額差が ${delta} 円で、許容差（max(100円, 3%) = ${tolerance.toFixed(1)}円）を超えています。`;
+  } else if (isAutoMatched) {
+    verdictEl.classList.add("verdict-matched");
+    titleEl.textContent = "✅ 自動照合で確定（matched）";
+    subEl.textContent = "すべての厳格条件をクリアしたため、自動で家計簿が消込（cleared = true）になります。";
+  } else {
+    verdictEl.classList.add("verdict-review");
+    titleEl.textContent = "👀 要確認（needs_review）";
+    subEl.textContent = "候補には入りますが、自動確定の厳格条件を満たさない項目があるため人間が確認します。";
+  }
+
+  document.getElementById("simAutoScoreText").textContent = isCandidate ? autoScore.toFixed(6) : "対象外";
+  document.getElementById("simReviewScoreText").textContent = isCandidate ? reviewScore.toFixed(6) : "対象外";
+  document.getElementById("simAutoScoreBar").style.width = isCandidate ? `${Math.min(100, Math.max(0, autoScore * 100))}%` : "0%";
+  document.getElementById("simReviewScoreBar").style.width = isCandidate ? `${Math.min(100, Math.max(0, reviewScore * 100))}%` : "0%";
+
+  document.getElementById("simSubScores").innerHTML = `
+    <div>金額スコア: <code>${amountScore.toFixed(3)}</code> (差 ${delta}円)</div>
+    <div>日付スコア: <code>${dateScore.toFixed(3)}</code> (${days}日差)</div>
+    <div>自動用店名: <code>${autoMerchantScore.toFixed(3)}</code>${(sameSource && uniqueExactPair && !alias) ? " ✨ブースト" : ""}</div>
+    <div>レビュー用店名: <code>${merchantScore.toFixed(3)}</code></div>
+  `;
+
+  document.getElementById("simChecks").innerHTML = checks.map(([label, ok]) => `
+    <li>
+      <span>${label}</span>
+      <span class="${ok ? "check-pass" : "check-fail"}">${ok ? "✅ OK" : "❌ NG"}</span>
+    </li>
+  `).join("");
+
+  const reasons = [];
+  if (isCandidate) {
+    reasons.push(delta === 0 ? "amount_exact" : "amount_close");
+    reasons.push(days <= AUTO_WINDOW ? "date_close" : "date_within_window");
+    if (reviewSim >= CANDIDATE_MERCHANT_THRESHOLD) reasons.push("merchant_similar");
+    if (alias) reasons.push("merchant_alias_match");
+    if (sameSource) reasons.push("payment_source_match");
+    if (margin < MARGIN_THRESHOLD || !mutual) reasons.push("ambiguous_candidates");
+    if (isAutoMatched) reasons.push("automatic_high_confidence_match");
+    else reasons.push("candidate_requires_review");
+  } else {
+    reasons.push("no_candidate");
+  }
+  document.getElementById("simReasons").innerHTML = reasons.map(r => `<span class="reason-tag">${r}</span>`).join("");
+}
+
+[
+  "simStmtAmount", "simRcptAmount", "simStmtMerchant", "simRcptMerchant",
+  "simDays", "simSecond", "simSameSource", "simUniqueExact", "simAlias",
+  "simMutual", "simManual", "simRequireSource"
+].forEach(id => {
+  document.getElementById(id).addEventListener("input", renderSim);
+  document.getElementById(id).addEventListener("change", renderSim);
+});
+
+// =========================================================================
+// 4. Hungarian Review-Ranking Visualizer
+// =========================================================================
+function renderHungarian() {
+  const a1 = 0.90;
+  const a2 = Number(document.getElementById("hungarianA2").value);
+  const b1 = 0.88;
+  const b2 = 0.50;
+
+  document.getElementById("hungarianA2Val").textContent = a2.toFixed(2);
+  document.getElementById("lblA2").textContent = a2.toFixed(2);
+
+  const sumCross = a2 + b1; // A->2, B->1
+  const sumStraight = a1 + b2; // A->1, B->2
+  const hungarianPicksCross = sumCross > sumStraight;
+  const gapForA = roundMillion(a1 - a2);
+  const promoted = hungarianPicksCross && gapForA <= MARGIN_THRESHOLD;
+
+  const setEdge = (id, color, width, dash = "") => {
+    const el = document.getElementById(id);
+    el.setAttribute("stroke", color);
+    el.setAttribute("stroke-width", width);
+    el.setAttribute("stroke-dasharray", dash);
+  };
+
+  // Reset
+  setEdge("edgeA1", "#cbd5e1", "2");
+  setEdge("edgeA2", "#cbd5e1", "2");
+  setEdge("edgeB1", "#cbd5e1", "2");
+  setEdge("edgeB2", "#cbd5e1", "2");
+
+  if (promoted) {
+    setEdge("edgeA2", "#059669", "4");
+    setEdge("edgeB1", "#059669", "4");
+    document.getElementById("hungarianSvgCaption").textContent =
+      `合計最大 (A→2 & B→1 = ${sumCross.toFixed(2)}) かつ差 ${gapForA.toFixed(2)} ≦ 0.15 → 明細Aの1位を家計簿2へ昇格！`;
+  } else if (hungarianPicksCross) {
+    setEdge("edgeA1", "#d97706", "3.5");
+    setEdge("edgeB1", "#d97706", "3.5");
+    setEdge("edgeA2", "#059669", "2.5", "6 4");
+    document.getElementById("hungarianSvgCaption").textContent =
+      `全体最適は A→2 だが、1位との差 ${gapForA.toFixed(2)} > 0.15 → 僅差ガードが働きスコア順 (A→1) を維持`;
+  } else {
+    setEdge("edgeA1", "#2563eb", "4");
+    setEdge("edgeB2", "#2563eb", "4");
+    document.getElementById("hungarianSvgCaption").textContent =
+      `合計最大が A→1 & B→2 (${sumStraight.toFixed(2)}) のためそのまま`;
+  }
+
+  document.getElementById("hungarianExplain").innerHTML = `
+    <p style="margin:0 0 8px;">
+      <strong>単純なスコア順：</strong>明細Aも明細Bも「家計簿1」が1位になり衝突します。<br>
+      <strong>ハンガリー法の合計比較：</strong><br>
+      ・A→1 ＆ B→2 の合計 = <code>${sumStraight.toFixed(2)}</code><br>
+      ・A→2 ＆ B→1 の合計 = <code>${sumCross.toFixed(2)}</code>
+    </p>
+    <p style="margin:0;">
+      明細Aの1位(0.90)と割当相手(${a2.toFixed(2)})の差は <code>${gapForA.toFixed(2)}</code>。<br>
+      ${promoted
+        ? `<strong style="color:var(--emerald);">✅ 0.15 以下の僅差なので、明細Aの1位に「家計簿2」を昇格します。</strong>`
+        : `<strong style="color:var(--amber);">🛡️ 0.15 を超える大差なので昇格せず、分かりやすいスコア順（1位: 家計簿1）を保ちます。</strong>`
+      }
+    </p>
+  `;
+}
+
+document.getElementById("hungarianA2").addEventListener("input", renderHungarian);
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, m => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[m]));
+}
+
+// Initial renders
+renderPipe();
+renderNorm();
+renderSim();
+renderHungarian();
+</script>
+</body>
+</html>
