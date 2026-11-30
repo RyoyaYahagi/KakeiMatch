@@ -1,4 +1,4 @@
-src/lib/local-backup-format.ts: 245d3af31bb760cfe26746f9dd0d3c42f7b13fa195a729efc8b5daae88b59113
+src/lib/local-backup-format.ts: 78e3bc35babd33dcf5c9298c11c2805c4181f25b44cbb089278a0901bdf18c1b
 src/lib/local-data.ts: d3a5bf4aa80c88a03a056beed543278e3ec706257525d3b391d1bdc7ef42f2c5
 src/lib/actual-browser-ledger.ts: 637cfcf4a9589c41b7eb14197c2913a2ae37fd35e6e52955a45a5ccb9468f6d6
 src/lib/recurring-schedule.ts: 12efbbf85c19d5cb92af253c016766682e2f5025be6aa97146dd855aa71e4a87

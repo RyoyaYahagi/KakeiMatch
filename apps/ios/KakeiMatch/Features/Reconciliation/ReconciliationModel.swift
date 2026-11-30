@@ -237,6 +237,19 @@ import Observation
             errorMessage = (saved ? "明細は保存しましたが、照合結果を更新できませんでした。「もう一度照合する」を押してください。 " : "") + Self.errorText(error)
         }
     }
+    /// Dismisses CSV needs-review rows. Rows were never statements, so no reconciliation rerun is needed.
+    func dismissReviewRows(importId: String, rowNumbers: [Int], repositories: KMRepositories?) async {
+        guard let repositories, !isBusy else { return }
+        isBusy = true; errorMessage = nil
+        defer { isBusy = false }
+        do {
+            try await repositories.statements.dismissStatementReviewRows(importId: importId, rowNumbers: rowNumbers, at: now(repositories))
+            imports = try await repositories.statements.statementImports()
+        } catch {
+            KMContactDiagnosticRecorder.shared.recordFailure(error, screen: .reconciliation)
+            errorMessage = "要確認の行を破棄できませんでした。\(Self.errorText(error))"
+        }
+    }
     static func errorText(_ error: Error) -> String {
         guard let error = error as? KMReconciliationError else { return error.localizedDescription }
         switch error.code {

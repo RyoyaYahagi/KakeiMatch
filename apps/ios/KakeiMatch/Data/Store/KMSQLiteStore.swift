@@ -334,6 +334,9 @@ import Foundation
     func importStatement(data: Data, provider: KMStatementProvider, at timestamp: Date) async throws -> KMStatementImportResult {
         try await access(true) { try await $0.importStatement(data: data, provider: provider, at: timestamp) }
     }
+    func dismissStatementReviewRows(importId: String, rowNumbers: [Int], at timestamp: Date) async throws {
+        try await access(true) { try await $0.dismissStatementReviewRows(importId: importId, rowNumbers: rowNumbers, at: timestamp) }
+    }
     func previewMoneyForward(rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice] = [:], at timestamp: Date) async throws -> [KMMoneyForwardPreview] {
         try await access { try await $0.previewMoneyForward(rows: rows, mappings: mappings, choices: choices, at: timestamp) }
     }

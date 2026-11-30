@@ -8,6 +8,12 @@ struct ReconciliationImporter: View {
     @State private var showsFiles = false
     @State private var selectedData: Data?
     @State private var filename: String?
+    @State private var dismissAll: DismissAll?
+    private struct DismissAll: Identifiable {
+        var id: String
+        var title: String
+        var rowNumbers: [Int]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -52,15 +58,31 @@ struct ReconciliationImporter: View {
                 .disabled(model.isBusy)
             ForEach(model.imports) { record in
                 if let rows = record.value.needsReviewRows, !rows.isEmpty {
-                    DisclosureGroup("\(KMStatementDownload.label(record.value.provider)) CSVの要確認 \(rows.count)件") {
+                    let title = "\(KMStatementDownload.label(record.value.provider)) CSVの要確認 \(rows.count)件"
+                    DisclosureGroup(title) {
                         ForEach(rows, id: \.rowNumber) { row in
-                            Text("\(row.rowNumber)行目: \(row.reason)").font(KMTypography.note).frame(maxWidth: .infinity, alignment: .leading)
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("\(row.rowNumber)行目: \(row.reason)").font(KMTypography.note).frame(maxWidth: .infinity, alignment: .leading)
+                                Button("破棄") { dismiss(importId: record.id, rowNumbers: [row.rowNumber]) }
+                                    .buttonStyle(KMButtonStyle(role: .secondary)).fixedSize(horizontal: true, vertical: false)
+                                    .accessibilityLabel("\(row.rowNumber)行目の要確認を破棄")
+                                    .accessibilityIdentifier("statement-review-dismiss-\(record.id)-\(row.rowNumber)")
+                            }
                         }
+                        Button("すべて破棄") { dismissAll = DismissAll(id: record.id, title: title, rowNumbers: rows.map(\.rowNumber)) }
+                            .buttonStyle(KMButtonStyle(role: .secondary)).fixedSize(horizontal: true, vertical: false)
+                            .accessibilityIdentifier("statement-review-dismiss-all-\(record.id)")
                     }
                 }
             }
         }
         .foregroundStyle(KMColor.text).padding(.bottom, 16)
+        .alert(item: $dismissAll) { value in
+            Alert(title: Text("要確認をすべて破棄しますか？"),
+                  message: Text("\(value.title)を破棄します。破棄した行は元に戻せません。"),
+                  primaryButton: .destructive(Text("すべて破棄")) { dismiss(importId: value.id, rowNumbers: value.rowNumbers) },
+                  secondaryButton: .cancel(Text("キャンセル")))
+        }
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: [.commaSeparatedText, .plainText, .data]) { result in
             do {
                 let url = try result.get()
@@ -72,5 +94,8 @@ struct ReconciliationImporter: View {
                 model.errorMessage = nil
             } catch { model.errorMessage = "CSVファイルを読み込めませんでした。\(error.localizedDescription)" }
         }
+    }
+    private func dismiss(importId: String, rowNumbers: [Int]) {
+        Task { await model.dismissReviewRows(importId: importId, rowNumbers: rowNumbers, repositories: repositories) }
     }
 }

@@ -16,6 +16,8 @@ struct KMStatementImport: Codable, Equatable, Sendable {
     var excludedRows: Int
     var duplicateRowsInFile: Int
     var needsReviewRows: [NeedsReviewRow]?
+    /// Row numbers the user dismissed from `needsReviewRows`. A re-import of the same file (same hash) keeps them hidden.
+    var dismissedReviewRows: [Int]?
     var createdAt: Date
 }
 

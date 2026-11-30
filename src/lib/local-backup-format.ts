@@ -81,6 +81,7 @@ const statementImport = z.object({
   headerSignature: z.string(), totalRows: z.number().int().safe().nonnegative(), excludedRows: z.number().int().safe().nonnegative(),
   duplicateRowsInFile: z.number().int().safe().nonnegative(),
   needsReviewRows: z.array(z.object({ rowNumber: z.number().int().positive(), reason: z.string().min(1).max(100) }).strict()).optional(),
+  dismissedReviewRows: z.array(z.number().int().positive()).optional(),
   createdAt: isoDateTime,
 }).strict();
 const statement = z.object({

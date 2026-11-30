@@ -241,6 +241,19 @@ describe("portable local backup format", () => {
     });
   });
 
+  it("preserves the dismissed CSV review rows and rejects malformed row numbers", async () => {
+    const data = fixture();
+    const value = data.records.find((record) => record.id === "statement-import-synthetic")!.value as Record<string, unknown>;
+    value.needsReviewRows = [{ rowNumber: 4, reason: "1回払い以外の可能性があります" }];
+    value.dismissedReviewRows = [2, 3];
+    const restored = await readPortableBackup(await create(data));
+    expect(restored.localData.records.find((record) => record.id === "statement-import-synthetic")?.value).toMatchObject({
+      needsReviewRows: [{ rowNumber: 4, reason: "1回払い以外の可能性があります" }], dismissedReviewRows: [2, 3],
+    });
+    value.dismissedReviewRows = [0];
+    await expect(create(data)).rejects.toThrow(/statement-import/);
+  });
+
   it("preserves custom-category learning observations and learned suggestions", async () => {
     const data = fixture();
     const observation = { targetType: "category-learning", receiptId: "receipt:synthetic-1", normalizedMerchant: "synthetic cafe", merchantCategoryId: "custom-category",

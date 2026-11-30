@@ -86,6 +86,7 @@ extension ReceiptRepository {
     func statementImports() async throws -> [KMLocalRecord<KMStatementImport>]
     func statementTransactions() async throws -> [KMStatementTransaction]
     func importStatement(data: Data, provider: KMStatementProvider, at timestamp: Date) async throws -> KMStatementImportResult
+    func dismissStatementReviewRows(importId: String, rowNumbers: [Int], at timestamp: Date) async throws
     func previewMoneyForward(rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice], at timestamp: Date) async throws -> [KMMoneyForwardPreview]
     func importMoneyForward(id: String, rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice], rememberMappings: Bool, at timestamp: Date) async throws -> KMMoneyForwardBatch
     func moneyForwardHistory() async throws -> [KMMoneyForwardBatch]
