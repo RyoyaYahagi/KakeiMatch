@@ -92,6 +92,7 @@ let package = Package(
                 "Data/Domain/ReconciliationAnalyticsExporter.swift",
                 "Data/Domain/Recurring.swift",
                 "Data/Domain/Settings.swift",
+                "Data/Domain/StatementProviderDefaults.swift",
                 "Data/Domain/Transaction.swift",
                 "Data/Ledger/KMPayeeNormalization.swift",
                 "Data/Ledger/KMReceiptAllocation.swift",

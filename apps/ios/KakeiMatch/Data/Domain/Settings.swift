@@ -12,6 +12,9 @@ struct KMAppSettings: Codable, Equatable, Sendable {
     var requireSamePaymentSourceForAutoMatch = true
     /// Marks whether this household has already applied the one-time default migration to `true`.
     var requireSamePaymentSourceForAutoMatchDefaultMigrated = true
+    /// Marks whether the one-time `statementProvider` default (from the account name) has been applied to existing accounts.
+    /// A new household has nothing to migrate, so it starts `true`; settings stored before the key existed decode as `false`.
+    var statementProviderDefaultMigrated = true
 }
 
 extension KMAppSettings {
@@ -29,5 +32,6 @@ extension KMAppSettings {
             requireSamePaymentSourceForAutoMatch = true
         }
         requireSamePaymentSourceForAutoMatchDefaultMigrated = true
+        statementProviderDefaultMigrated = try container.decodeIfPresent(Bool.self, forKey: .statementProviderDefaultMigrated) ?? false
     }
 }
