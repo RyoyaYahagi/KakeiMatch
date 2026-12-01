@@ -27,11 +27,14 @@ final class KMBackupModel {
         }
     }
 
-    func export(_ repositories: KMRepositories?) async {
-        guard !isWorking else { return }
+    /// Generates the backup and returns its file, which the screen hands straight to the share
+    /// sheet. Returns nil (with `exportStatus` set) when nothing was generated.
+    @discardableResult
+    func export(_ repositories: KMRepositories?) async -> URL? {
+        guard !isWorking else { return nil }
         guard let repositories, let store = repositories.localStore else {
             exportStatus = KMBackupPresentation.storeUnavailable
-            return
+            return nil
         }
         isWorking = true
         exportStatus = nil
@@ -46,8 +49,10 @@ final class KMBackupModel {
             exportedFileURL = output
             lastExportAt = (try? await repositories.settings.settings())?.lastExportAt ?? Date()
             exportStatus = KMBackupPresentation.exported
+            return output
         } catch {
             exportStatus = KMBackupPresentation.exportFailure(error)
+            return nil
         }
     }
 
