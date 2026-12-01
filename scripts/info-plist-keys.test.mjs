@@ -17,11 +17,17 @@ test('no build phase writes the keys into the built Info.plist, where Xcode coul
   assert.doesNotMatch(projectYml, /postBuildScripts|preBuildScripts|PlistBuddy|buildPhase:\s*script/);
 });
 
-test('both plists carry the three keys and differ only in the StoreKit sandbox flag', () => {
+test('both plists carry the same keys and differ only in the StoreKit sandbox flag', () => {
   for (const [name, plist] of Object.entries(plists)) {
-    assert.deepEqual(Object.keys(plist).sort(), ['KMBuildFlavor', 'KMNativeAPIHost', 'KMStoreKitSandboxUI'], name);
+    assert.deepEqual(Object.keys(plist).sort(),
+      ['KMBuildFlavor', 'KMNativeAPIHost', 'KMStoreKitSandboxUI', 'LSSupportsOpeningDocumentsInPlace', 'UIFileSharingEnabled'], name);
     assert.equal(plist.KMNativeAPIHost, '$(KM_NATIVE_HOST)', name);
     assert.equal(plist.KMBuildFlavor, '$(KM_BUILD_FLAVOR)', name);
+  }
+  // Saved backups sit in Documents/Backups; these two keys make them reachable from the Files app.
+  for (const [name, plist] of Object.entries(plists)) {
+    assert.equal(plist.UIFileSharingEnabled, true, name);
+    assert.equal(plist.LSSupportsOpeningDocumentsInPlace, true, name);
   }
   assert.equal(plists.NO.KMStoreKitSandboxUI, false);
   assert.equal(plists.YES.KMStoreKitSandboxUI, true);

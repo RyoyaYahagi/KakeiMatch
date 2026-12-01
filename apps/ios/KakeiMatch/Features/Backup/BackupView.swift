@@ -54,7 +54,7 @@ struct KMBackupView: View {
                 statusText(status, isFailure: status != KMBackupPresentation.restored, id: "backup.restoreStatus")
             }
             if let url = model.exportedFileURL {
-                share(url)
+                saved(url)
             }
 
             aboutSection
@@ -137,13 +137,19 @@ struct KMBackupView: View {
         }
     }
 
-    private func share(_ url: URL) -> some View {
+    private func saved(_ url: URL) -> some View {
         VStack(alignment: .leading, spacing: KMSpacing.space1) {
-            Text(KMBackupPresentation.exportNotSaved)
+            Text(KMBackupPresentation.savedFile(url.lastPathComponent))
+                .font(KMTypography.note)
+                .foregroundStyle(KMColor.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("backup.savedFile")
+            Text(KMBackupPresentation.saveLocation)
                 .font(KMTypography.note)
                 .foregroundStyle(KMColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            ShareLink(item: url, preview: SharePreview(KMBackupPresentation.title)) {
+                .accessibilityIdentifier("backup.savedLocation")
+            ShareLink(item: url, preview: SharePreview(url.lastPathComponent)) {
                 HStack(spacing: KMSpacing.space1) {
                     KMIcon(name: "upload", size: 18)
                     Text(KMBackupPresentation.shareButton)

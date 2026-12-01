@@ -171,7 +171,7 @@ TS側のスキーマが変わったら再生成し、migration fixtureと拒否�
 
 manifestには生成日時と各entryのpath・size・SHA-256を含める。`household.sqlite` は稼働中のSQLite接続上で `VACUUM INTO` を実行して作った一貫したDB snapshotである。レシート画像・CSV原本も `artifacts/` entryとして同梱し、DB内の原本との対応を復元時に照合する。snapshotと原本は同一snapshot DBから取得する。format/schemaの未来版、未知manifest field、危険なpath、重複path、size/checksum/lengthの不一致、上限超過、余分なpayloadを拒否する。上限はmanifest 2 MiB、entry 128 MiB、entry合計256 MiB、最大10,000 entries。暗号化・改ざん検知は行わず、SHA-256は破損検出用である。ファイルを他人へ渡さないよう画面で案内する。
 
-`try await repositories.localStore?.exportNativeBackup()` は一時 `.kmib` のURLを返す。共有シートやFilesへの保存は画面側の責任である。生成日時は設定へ記録するが、利用者がファイルを保存できたことを意味しない。復元は専用manifestとDB schemaを検証した後、新profileへsnapshotをstageし、全collection・原本の読み戻しとfingerprint検証に成功した場合だけprofile pointerを切り替える。失敗時は現profileを保持し、成功後も従来の `returnToPreviousProfile()` で戻せる。
+`try await repositories.localStore?.exportNativeBackup()` は一時 `.kmib` のURLを返す。画面側（`KMBackupModel.export`）がそれを `Documents/Backups/` へ同じ名前形式で移し、保存をもって書き出し完了とする（共有シートは出さない。Info.plistの `UIFileSharingEnabled` と `LSSupportsOpeningDocumentsInPlace` でFilesアプリから辿れる）。保存に失敗したときは一時ファイルを消してエラーを画面に出す。生成日時は設定へ記録するが、保存の成否とは独立で、保存に失敗した場合も更新される。復元は専用manifestとDB schemaを検証した後、新profileへsnapshotをstageし、全collection・原本の読み戻しとfingerprint検証に成功した場合だけprofile pointerを切り替える。失敗時は現profileを保持し、成功後も従来の `returnToPreviousProfile()` で戻せる。
 
 iOSバックアップはPWAへ取り込めない。PWAからiOSへは既存の `.kmb` 取り込みを継続する。PWAへの一方向の移行と、iOS間の保護用バックアップを混同しない。
 

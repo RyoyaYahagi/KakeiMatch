@@ -25,6 +25,13 @@ struct BackupPresentationTests {
         #expect(KMBackupPresentation.exportFileName(now: date) == "KakeiMatch-2026-10-14T03-04-05-123Z.kmib")
     }
 
+    @Test func savedFeedbackNamesTheFileAndTheFilesAppLocation() {
+        #expect(KMBackupPresentation.savedFile("KakeiMatch-2026-10-14T03-04-05-123Z.kmib")
+            == "保存したファイル：KakeiMatch-2026-10-14T03-04-05-123Z.kmib")
+        #expect(KMBackupPresentation.saveLocation == "保存先：Filesアプリ →「このiPhone内」→「KakeiMatch」→「Backups」")
+        #expect(KMBackupPresentation.shareButton == "共有")
+    }
+
     @Test func confirmationsKeepPWASentences() {
         #expect(KMBackupPresentation.restoreConfirm == "バックアップを新しい保存先へ復元し、成功後に切り替えますか？元の家計データは端末に残ります。")
         #expect(KMBackupPresentation.previousConfirm == "変更前のデータに戻しますか？現在のデータも端末に残ります。")
