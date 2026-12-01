@@ -67,4 +67,29 @@ struct SettingsMigrationTests {
         #expect(reloaded.requireSamePaymentSourceForAutoMatchDefaultMigrated == true)
         #expect(reloaded.theme == .dark)
     }
+
+    @Test func receiptMaskingDefaultsToOnForNewAndLegacySettings() throws {
+        #expect(KMAppSettings().receiptMaskingEnabled == true)
+        let legacy = try KMJSON.decoder().decode(KMAppSettings.self, from: Data(#"{"theme":"dark"}"#.utf8))
+        #expect(legacy.receiptMaskingEnabled == true)
+        let otherKeysOnly = try KMJSON.decoder().decode(KMAppSettings.self,
+            from: Data(#"{"theme":"light","requireSamePaymentSourceForAutoMatchDefaultMigrated":true,"requireSamePaymentSourceForAutoMatch":false}"#.utf8))
+        #expect(otherKeysOnly.receiptMaskingEnabled == true)
+    }
+
+    @Test func receiptMaskingOffSurvivesEncodeAndDecodeWithoutTouchingOtherSettings() throws {
+        var settings = KMAppSettings()
+        settings.theme = .dark
+        settings.requireSamePaymentSourceForAutoMatch = false
+        settings.receiptMaskingEnabled = false
+        let reloaded = try KMJSON.decoder().decode(KMAppSettings.self, from: try KMJSON.encoder().encode(settings))
+        #expect(reloaded.receiptMaskingEnabled == false)
+        #expect(reloaded.theme == .dark)
+        #expect(reloaded.requireSamePaymentSourceForAutoMatch == false)
+
+        let explicitOn = try KMJSON.decoder().decode(KMAppSettings.self, from: Data(#"{"theme":"light","receiptMaskingEnabled":true}"#.utf8))
+        #expect(explicitOn.receiptMaskingEnabled == true)
+        let explicitOff = try KMJSON.decoder().decode(KMAppSettings.self, from: Data(#"{"theme":"light","receiptMaskingEnabled":false}"#.utf8))
+        #expect(explicitOff.receiptMaskingEnabled == false)
+    }
 }

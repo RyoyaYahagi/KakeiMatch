@@ -15,6 +15,9 @@ struct KMAppSettings: Codable, Equatable, Sendable {
     /// Marks whether the one-time `statementProvider` default (from the account name) has been applied to existing accounts.
     /// A new household has nothing to migrate, so it starts `true`; settings stored before the key existed decode as `false`.
     var statementProviderDefaultMigrated = true
+    /// On (the default) runs the on-device masking check before a receipt photo is sent for AI reading.
+    /// Off skips the check and sends the photo as is. Device-local like `theme`: not carried by backups.
+    var receiptMaskingEnabled = true
 }
 
 extension KMAppSettings {
@@ -33,5 +36,6 @@ extension KMAppSettings {
         }
         requireSamePaymentSourceForAutoMatchDefaultMigrated = true
         statementProviderDefaultMigrated = try container.decodeIfPresent(Bool.self, forKey: .statementProviderDefaultMigrated) ?? false
+        receiptMaskingEnabled = try container.decodeIfPresent(Bool.self, forKey: .receiptMaskingEnabled) ?? true
     }
 }

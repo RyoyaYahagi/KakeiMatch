@@ -6,6 +6,8 @@ final class KMSettingsModel {
     private(set) var settings = KMAppSettings()
     private(set) var loaded = false
     var error: String?
+    /// Shown under the toggle on the settings list, which has no page of its own for it.
+    var receiptMaskingError: String?
     private var repository: (any SettingsRepository)?
 
     func load(_ repositories: KMRepositories?) async {
@@ -68,4 +70,24 @@ final class KMSettingsModel {
         }
     }
 
+    func setReceiptMaskingEnabled(_ enabled: Bool) async {
+        guard settings.receiptMaskingEnabled != enabled else { return }
+        let previous = settings
+        settings.receiptMaskingEnabled = enabled
+        receiptMaskingError = nil
+        guard let repository else {
+            settings = previous
+            receiptMaskingError = "設定を保存できませんでした。アプリを開き直してください。"
+            return
+        }
+        do {
+            var latest = try await repository.settings()
+            latest.receiptMaskingEnabled = enabled
+            try await repository.saveSettings(latest)
+            settings = latest
+        } catch {
+            settings = previous
+            receiptMaskingError = "レシートのマスキングの設定を保存できませんでした。\(error.localizedDescription)"
+        }
+    }
 }

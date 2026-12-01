@@ -573,8 +573,10 @@ final class KMReceiptModel {
                 try Task.checkCancellation()
                 let sourceData = imageData
                 let sourceType = image.contentType
+                // Read the switch per photo; an unreadable setting keeps the check on.
+                let maskingEnabled = (try? await repositories?.settings.settings())?.receiptMaskingEnabled ?? true
                 let upload = try await Task.detached(priority: .userInitiated) {
-                    try await KMRedactedReceiptImage.prepare(data: sourceData, contentType: sourceType)
+                    try await KMRedactedReceiptImage.prepare(data: sourceData, contentType: sourceType, maskingEnabled: maskingEnabled)
                 }.value
                 try Task.checkCancellation()
                 guard revision == token else { return }
