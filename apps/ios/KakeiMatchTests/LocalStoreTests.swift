@@ -324,6 +324,25 @@ import ZIPFoundation
         #expect(try await restored.settings().theme == .dark) // Appearance stays device-local.
     }
 
+    @Test func receiptMaskingSwitchSurvivesReopenAndStaysDeviceLocalOnRestore() async throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try KMSQLiteStore(directory: directory.appendingPathComponent("store"))
+        #expect(try await store.settings().receiptMaskingEnabled == true)
+        var settings = try await store.settings(); settings.receiptMaskingEnabled = false
+        try await store.saveSettings(settings)
+        let reopened = try KMSQLiteStore(directory: directory.appendingPathComponent("store"))
+        #expect(try await reopened.settings().receiptMaskingEnabled == false)
+
+        // Restoring keeps the device's own value; a backup written with the check off does not switch it off elsewhere.
+        try await store.importBackup(from: fixture("synthetic", "kmb"))
+        #expect(try await store.settings().receiptMaskingEnabled == false)
+        let backup = try await store.exportNativeBackup(); defer { try? FileManager.default.removeItem(at: backup) }
+        let restored = try KMSQLiteStore(directory: directory.appendingPathComponent("restored"))
+        try await restored.saveSettings(.init(theme: .dark, receiptMaskingEnabled: true))
+        try await restored.importBackup(from: backup)
+        #expect(try await restored.settings().receiptMaskingEnabled == true)
+    }
+
     private func rewriteNative(_ data: Data, _ change: (inout [String: Any]) -> Void) throws -> Data {
         let length = data[8..<12].reduce(0) { $0 * 256 + Int($1) }
         var manifest = try #require(try JSONSerialization.jsonObject(with: data.subdata(in: 12..<12 + length)) as? [String: Any])

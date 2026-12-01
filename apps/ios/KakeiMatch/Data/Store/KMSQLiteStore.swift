@@ -112,8 +112,10 @@ import Foundation
             try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
             do {
                 let working = try KMActualImport.project(backup: backup, staging: target)
-                // Appearance is device-local, not imported household data.
-                working.settingsValue.theme = try database(profileId: old.current).load().settingsValue.theme
+                // Appearance and the receipt masking switch are device-local, not imported household data.
+                let device = try database(profileId: old.current).load().settingsValue
+                working.settingsValue.theme = device.theme
+                working.settingsValue.receiptMaskingEnabled = device.receiptMaskingEnabled
                 let db = try KMStoreDatabase(url: target.appendingPathComponent("household.sqlite"))
                 try db.saveArtifacts(backup.artifacts)
                 try db.save(working)
@@ -172,6 +174,7 @@ import Foundation
             let preservedArtifacts = try incoming.backupArtifacts()
             let currentStore = try database().load()
             imported.settingsValue.theme = currentStore.settingsValue.theme
+            imported.settingsValue.receiptMaskingEnabled = currentStore.settingsValue.receiptMaskingEnabled
             try incoming.save(imported)
             // Saving the device-local theme prunes removed receipt images; retain CSV originals too.
             try incoming.saveArtifacts(preservedArtifacts)
@@ -214,9 +217,11 @@ import Foundation
             let path = profileDirectory(previous).appendingPathComponent("household.sqlite")
             guard FileManager.default.fileExists(atPath: path.path) else { throw KMDataError.notFound("変更前の家計簿が見つかりません。") }
             let previousDB = try KMStoreDatabase(url: path), previousStore = try previousDB.load()
-            let theme = try database(profileId: value.current).load().settingsValue.theme
-            if previousStore.settingsValue.theme != theme {
-                previousStore.settingsValue.theme = theme
+            let device = try database(profileId: value.current).load().settingsValue
+            if previousStore.settingsValue.theme != device.theme
+                || previousStore.settingsValue.receiptMaskingEnabled != device.receiptMaskingEnabled {
+                previousStore.settingsValue.theme = device.theme
+                previousStore.settingsValue.receiptMaskingEnabled = device.receiptMaskingEnabled
                 try previousDB.save(previousStore)
             }
             try publish(ProfilePointer(current: previous, previous: value.current))

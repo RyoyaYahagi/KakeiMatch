@@ -73,9 +73,18 @@ struct KMRedactedReceiptImage: Sendable {
 
     private init(upload: KMUploadImage) { self.upload = upload }
 
-    static func prepare(data: Data, contentType: String) async throws -> Self {
+    /// With `maskingEnabled == false` (the receipt masking setting is off) the masking check is skipped
+    /// entirely; the photo still goes through `prepareReceipt` (upright JPEG, no EXIF/GPS, size limit).
+    /// `redact` is injectable so tests can observe whether the check ran.
+    static func prepare(
+        data: Data,
+        contentType: String,
+        maskingEnabled: Bool = true,
+        redact: (Data) async throws -> KMVisionRedactor.Result = { try await KMVisionRedactor.redactPreparedJPEG($0) }
+    ) async throws -> Self {
         let clean = try KMUploadImage.prepareReceipt(data: data, contentType: contentType)
-        let result = try await KMVisionRedactor.redactPreparedJPEG(clean.data)
+        guard maskingEnabled else { return Self(upload: clean) }
+        let result = try await redact(clean.data)
         return try Self(upload: KMUploadImage(data: result.data, contentType: "image/jpeg"))
     }
 }

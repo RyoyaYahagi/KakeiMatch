@@ -18,7 +18,7 @@ struct SettingsPresentationTests {
             ["分類ルール", "カテゴリ", "支払元", "照合の自動一致", "予算設定", "定期登録"],
             Self.dataRowTitles,
             ["照合の分析を記録する", "照合の分析"],
-            ["利用状況"],
+            ["利用状況", "レシートのマスキング"],
             ["外観", "アプリ情報"],
         ])
 #else
@@ -26,7 +26,7 @@ struct SettingsPresentationTests {
         #expect(sections.map { $0.rows.map(\.title) } == [
             ["分類ルール", "カテゴリ", "支払元", "照合の自動一致", "予算設定", "定期登録"],
             Self.dataRowTitles,
-            ["利用状況"],
+            ["利用状況", "レシートのマスキング"],
             ["外観", "アプリ情報"],
         ])
 #endif
@@ -55,6 +55,10 @@ struct SettingsPresentationTests {
         let aiSection = try #require(sections.first { $0.title == "写真の読み取り" })
         #expect(aiSection.rows[0].destination == .ai)
         #expect(aiSection.rows[0].value == nil)
+        #expect(aiSection.rows[1].id == "settings.receiptMasking")
+        #expect(aiSection.rows[1].destination == .receiptMasking)
+        #expect(aiSection.rows[1].value == nil)
+        #expect(aiSection.footer == KMSettingsPresentation.receiptMaskingFooter)
         let appSection = try #require(sections.first { $0.title == "アプリ" })
         #expect(appSection.rows[0].value == "システム")
         #expect(appSection.rows[1].destination == .appInfo)
@@ -119,6 +123,17 @@ struct SettingsPresentationTests {
         #expect(supportRow.title == "サポートID")
         #expect(supportRow.value == "sup_12345")
         #expect(supportRow.destination == .copySupportId)
+    }
+
+    /// The toggle is part of the shared sections, so Release and Personal builds both show it.
+    @Test func receiptMaskingRowIsInThePhotoReadingSectionAndExplainsOffInShortCopy() throws {
+        let sections = KMSettingsPresentation.sections(theme: .system)
+        let aiSection = try #require(sections.first { $0.title == "写真の読み取り" })
+        #expect(aiSection.rows.map(\.title) == ["利用状況", "レシートのマスキング"])
+        let footer = try #require(aiSection.footer)
+        #expect(footer.contains("オフにすると"))
+        #expect(footer.contains("黒塗り"))
+        #expect(sections.filter { $0.footer == footer }.count == 1)
     }
 
     @Test func themeLabelsMatchPWAStateMeaning() {

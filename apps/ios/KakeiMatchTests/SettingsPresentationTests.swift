@@ -31,6 +31,28 @@ struct MasterPresentationTests {
         #expect(model.settings.theme == .dark)
         #expect(model.error == nil)
     }
+
+    @Test func receiptMaskingDefaultsToOnAndTheSwitchPersistsToRepository() async throws {
+        let repositories = try KMFixtureLoader.load(named: "migration")
+        let model = KMSettingsModel()
+        await model.load(repositories)
+        #expect(model.settings.receiptMaskingEnabled == true)
+
+        await model.setReceiptMaskingEnabled(false)
+        #expect(model.settings.receiptMaskingEnabled == false)
+        #expect(try await repositories.settings.settings().receiptMaskingEnabled == false)
+        #expect(model.receiptMaskingError == nil)
+
+        await model.setReceiptMaskingEnabled(true)
+        #expect(try await repositories.settings.settings().receiptMaskingEnabled == true)
+    }
+
+    @Test func receiptMaskingWithoutRepositoryKeepsTheValueAndReportsTheError() async {
+        let model = KMSettingsModel()
+        await model.setReceiptMaskingEnabled(false)
+        #expect(model.settings.receiptMaskingEnabled == true)
+        #expect(model.receiptMaskingError != nil)
+    }
 }
 
 #if KM_PERSONAL

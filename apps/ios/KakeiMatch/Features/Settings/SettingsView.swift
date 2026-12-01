@@ -160,6 +160,16 @@ struct SettingsView: View {
                         .padding(.horizontal, KMSpacing.space1)
                         .padding(.top, KMSpacing.space2)
                 }
+                if section.rows.contains(where: { $0.destination == .receiptMasking }),
+                   let error = model.receiptMaskingError {
+                    Text(error)
+                        .font(KMTypography.note)
+                        .foregroundStyle(KMColor.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, KMSpacing.space1)
+                        .padding(.top, KMSpacing.space1)
+                        .accessibilityIdentifier("settings.receiptMasking.error")
+                }
             }
 
             Text(KMSettingsPresentation.settingsFooter)
@@ -176,6 +186,27 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func settingsRow(_ row: KMSettingsRow) -> some View {
+        if row.destination == .receiptMasking {
+            Toggle(isOn: Binding(
+                get: { model.settings.receiptMaskingEnabled },
+                set: { enabled in Task { await model.setReceiptMaskingEnabled(enabled) } }
+            )) {
+                Text(row.title)
+                    .font(KMTypography.text)
+                    .foregroundStyle(KMColor.text)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .tint(KMColor.primary)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .accessibilityIdentifier(row.id)
+        } else {
+            settingsDestinationRow(row)
+        }
+    }
+
+    @ViewBuilder
+    private func settingsDestinationRow(_ row: KMSettingsRow) -> some View {
 #if KM_PERSONAL
         if row.destination == .reconciliationAnalyticsRecording {
             Toggle(isOn: $recordsReconciliationAnalysis) {
@@ -213,6 +244,7 @@ struct SettingsView: View {
             case .reconciliationAnalytics: page = .reconciliationAnalytics
 #endif
             case .ai: page = .ai
+            case .receiptMasking: break
             case .appInfo: page = .appInfo
             case .copySupportId:
                 if let value = row.value {
