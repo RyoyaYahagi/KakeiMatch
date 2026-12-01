@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// A normalized rectangle with the origin at the bottom left. JSON form: `[[x, y], [width, height]]`.
 public struct EvalBox: Codable, Equatable, Sendable {

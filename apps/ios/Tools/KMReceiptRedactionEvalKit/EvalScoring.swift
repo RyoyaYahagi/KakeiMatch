@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Why a sample was stopped. Only `inputRejected` and `verificationFailed` can be told apart from the redactor's public
 /// output; `unreadable` needs the evaluation's own OCR pass (diagnostics), and finer reasons need the redactor to report them.

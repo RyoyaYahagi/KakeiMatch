@@ -34,11 +34,11 @@ public enum EvalRunner {
             var lines: [(text: String, confidence: Float)] = []
             if diagnostics {
                 lines = try await recognize(data)
-                let readable = lines.map(\.text).joined().filter { $0.isLetter || $0.isNumber }.count
+                let readable = lines.map { $0.text }.joined().filter { $0.isLetter || $0.isNumber }.count
                 if stop == .verificationFailed, readable < minReadableCharacters { stop = .unreadable }
             }
             accumulator.add(sample, EvalOutcome(stop: stop, masks: result?.masks ?? [], finalText: result?.finalText ?? [],
-                                                seconds: seconds, ocrConfidences: lines.map(\.confidence)))
+                                                seconds: seconds, ocrConfidences: lines.map { $0.confidence }))
         }
         return accumulator
     }
@@ -59,7 +59,7 @@ public enum EvalRunner {
         request.recognitionLanguages = [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "en-US")]
         request.usesLanguageCorrection = false
         let observations = try await request.perform(on: image)
-        return observations.compactMap { $0.topCandidates(1).first }.map { ($0.string, $0.confidence) }
+        return observations.compactMap { $0.topCandidates(1).first }.map { (text: $0.string, confidence: $0.confidence) }
     }
 }
 #endif
