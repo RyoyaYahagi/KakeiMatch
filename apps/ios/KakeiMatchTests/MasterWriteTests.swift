@@ -265,7 +265,7 @@ import Testing
         try await repo.reconciliation.rejectCandidate(runId: "again", statementId: "s", receiptId: "actual:t")
         _ = try await repo.reconciliation.runReconciliation(id: "after-reject", at: now)
         let created = try await repo.reconciliation.registerStatement(runId: "after-reject", statementId: "s", categoryId: "food",
-            destinationAccountId: nil, excludedFromSpending: true, newAccountId: "new-card", at: now)
+            destinationAccountId: nil, excludedFromSpending: true, sourceAccountId: nil, newAccountId: "new-card", at: now)
         let registeredId = try #require(created.actualTransactionId)
         let registered = try #require(try await repo.transactions.transaction(id: registeredId))
         #expect(created.status == .applied && registered.cleared && registered.excludedFromSpending == true)
@@ -280,7 +280,7 @@ import Testing
         var repo = try repository(memory, durable: durable, directory: directory)
         _ = try await repo.reconciliation.runReconciliation(id: "run", at: now)
         let decision = try await repo.reconciliation.registerStatement(runId: "run", statementId: "s", categoryId: nil,
-            destinationAccountId: "bank", excludedFromSpending: nil, newAccountId: "card", at: now)
+            destinationAccountId: "bank", excludedFromSpending: nil, sourceAccountId: nil, newAccountId: "card", at: now)
         repo = try reopened(repo, durable: durable, directory: directory)
         let rootId = try #require(decision.actualTransactionId)
         let root = try #require(try await repo.transactions.transaction(id: rootId))

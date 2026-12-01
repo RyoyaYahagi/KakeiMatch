@@ -114,10 +114,10 @@ import Foundation
         let value = try state.ignore(runId: runId, statementId: statementId, at: timestamp)
         try await storeReconciliation(state, at: timestamp); return value
     }
-    func registerStatement(runId: String, statementId: String, categoryId: String?, destinationAccountId: String?, excludedFromSpending: Bool?, newAccountId: String, at timestamp: Date) async throws -> KMReconciliationResolution {
+    func registerStatement(runId: String, statementId: String, categoryId: String?, destinationAccountId: String?, excludedFromSpending: Bool?, sourceAccountId: String?, newAccountId: String, at timestamp: Date) async throws -> KMReconciliationResolution {
         var state = currentReconciliation()
         let resolution = try state.noReceipt(runId: runId, statementId: statementId, categoryId: categoryId, destinationAccountId: destinationAccountId,
-            excludedFromSpending: excludedFromSpending, newAccountId: newAccountId, at: timestamp)
+            excludedFromSpending: excludedFromSpending, sourceAccountId: sourceAccountId, newAccountId: newAccountId, at: timestamp)
         try await storeReconciliation(state, at: timestamp)
         return resolutionValues.first { $0.id == resolution.id }!
     }

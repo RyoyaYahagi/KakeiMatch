@@ -233,9 +233,14 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
         return value
     }
     /// Resolves current provider mapping. Callers provide a deterministic ID only when creation is needed.
-    mutating func registrationAccount(provider: KMStatementProvider, newAccountId: String) throws -> String {
+    /// `sourceAccountId` is the user's pick among several mapped accounts; it must be one of them.
+    mutating func registrationAccount(provider: KMStatementProvider, newAccountId: String, sourceAccountId: String? = nil) throws -> String {
         let open = accounts.filter { !$0.closed && $0.accountType != .cash }
-        let mapped = open.filter { $0.statementProvider == provider }
+        let mapped = KMReconciliationPresentation.registrationCandidates(provider: provider, accounts: accounts)
+        if let sourceAccountId {
+            guard mapped.contains(where: { $0.id == sourceAccountId }) else { throw KMReconciliationError("account_unavailable") }
+            return sourceAccountId
+        }
         guard mapped.count <= 1 else { throw KMReconciliationError("account_mapping_ambiguous") }
         if let account = mapped.first { return account.id }
         let names: [KMStatementProvider: String] = [.rakutenCard: "楽天カード", .smbcCard: "三井住友カード", .paypayCard: "PayPayカード", .paypay: "PayPay", .aeonCard: "イオンカード"]
@@ -249,7 +254,7 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
         return newAccountId
     }
     @discardableResult mutating func noReceipt(runId: String, statementId: String, categoryId: String?, destinationAccountId: String? = nil,
-        excludedFromSpending: Bool? = nil, newAccountId: String, at timestamp: Date) throws -> KMReconciliationResolution {
+        excludedFromSpending: Bool? = nil, sourceAccountId: String? = nil, newAccountId: String, at timestamp: Date) throws -> KMReconciliationResolution {
         let run = try requireLatest(runId)
         guard run.statementResults.contains(where: { $0.statementTransactionId == statementId && $0.status != .matched }),
               let statement = statements.first(where: { $0.id == statementId }), statement.kind == .purchase else { throw KMReconciliationError("decision_unavailable") }
@@ -257,7 +262,7 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
         guard !run.candidates.contains(where: { $0.statementTransactionId == statementId && !rejected.contains(KMReconciliationEngine.pairKey(statementId, $0.receiptId)) }) else { throw KMReconciliationError("candidates_remaining") }
         try requireUndecided(statementId)
         let previousOpen = accounts.filter { !$0.closed }
-        let account = try registrationAccount(provider: statement.provider, newAccountId: newAccountId)
+        let account = try registrationAccount(provider: statement.provider, newAccountId: newAccountId, sourceAccountId: sourceAccountId)
         if let destinationAccountId {
             guard destinationAccountId != account, previousOpen.contains(where: { $0.id == destinationAccountId }) else { throw KMReconciliationError("destination_unavailable") }
         } else {

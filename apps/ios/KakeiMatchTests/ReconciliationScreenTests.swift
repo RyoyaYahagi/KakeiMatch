@@ -69,17 +69,54 @@ import Testing
         let repositories = try KMFixtureLoader.load(named: "reconciliation")
         let model = KMReconciliationModel(); await model.load(repositories)
         let row = try #require(model.presentation.pending.first { $0.status == .unmatchedStatement })
-        await model.perform(.register(statement: row.id, category: "", destination: nil, excluded: false), repositories: repositories)
+        await model.perform(.register(statement: row.id, category: "", destination: nil, excluded: false, account: nil), repositories: repositories)
         #expect(model.errorMessage == "カテゴリを選択してください。")
         #expect(try await repositories.reconciliation.resolutions().count == 4)
         let category = try #require(model.categories.first)
-        await model.perform(.register(statement: row.id, category: category.id, destination: nil, excluded: true), repositories: repositories)
+        await model.perform(.register(statement: row.id, category: category.id, destination: nil, excluded: true, account: nil), repositories: repositories)
         #expect(model.errorMessage == nil && model.presentation.unmatched == 1)
         let resolution = try #require(try await repositories.reconciliation.resolutions().first { $0.statementId == row.id })
         let id = try #require(resolution.actualTransactionId)
         #expect(try await repositories.transactions.transaction(id: id)?.excludedFromSpending == true)
         // PWA does not add no_receipt decisions to the same_expense history.
         #expect(model.presentation.matched.count == 4)
+    }
+    @Test func registerAsksForTheAccountWhenSeveralAreMappedToTheProvider() async throws {
+        let repositories = try KMFixtureLoader.load(named: "reconciliation")
+        let model = KMReconciliationModel(); await model.load(repositories)
+        let row = try #require(model.presentation.pending.first { $0.status == .unmatchedStatement })
+        let start = KMDate(instant: repositories.referenceDate)
+        let first = KMAccount(id: "extra-first", name: "別名カード（本人）", accountType: .creditCard, statementProvider: row.statement.provider)
+        let second = KMAccount(id: "extra-second", name: "別名カード（家族）", accountType: .creditCard, statementProvider: row.statement.provider)
+        try await repositories.accounts.createAccount(first, startingBalanceYen: 0, startingDate: start)
+        try await repositories.accounts.createAccount(second, startingBalanceYen: 0, startingDate: start)
+        await model.load(repositories)
+        let choices = model.registrationChoices(for: row.id)
+        #expect(choices.count >= 2 && Set(choices.map(\.id)).isSuperset(of: [first.id, second.id]))
+        let category = try #require(model.categories.first)
+        let before = try await repositories.reconciliation.resolutions().count
+
+        await model.perform(.register(statement: row.id, category: category.id, destination: nil, excluded: false, account: nil), repositories: repositories)
+        #expect(model.errorMessage == "支払元を選択してください。")
+        #expect(try await repositories.reconciliation.resolutions().count == before)
+
+        await model.perform(.register(statement: row.id, category: category.id, destination: nil, excluded: false, account: second.id), repositories: repositories)
+        #expect(model.errorMessage == nil)
+        let resolution = try #require(try await repositories.reconciliation.resolutions().first { $0.statementId == row.id })
+        #expect(resolution.accountId == second.id)
+        let recordId = try #require(resolution.actualTransactionId)
+        #expect(try await repositories.transactions.transaction(id: recordId)?.accountId == second.id)
+    }
+    @Test func registerOffersNoChoiceWhenOneAccountIsMappedToTheProvider() async throws {
+        let repositories = try KMFixtureLoader.load(named: "empty")
+        let card = KMAccount(id: "paypay-only", name: "PayPayカード", accountType: .creditCard, statementProvider: .paypayCard)
+        try await repositories.accounts.createAccount(card, startingBalanceYen: 0, startingDate: KMDate(instant: repositories.referenceDate))
+        let model = KMReconciliationModel(); await model.load(repositories)
+        let csv = Data(("利用日/キャンセル日,利用店名・商品名,利用者,決済方法,支払区分,利用金額,手数料,支払総額,当月支払金額,翌月以降繰越金額,調整額,当月お支払日\n"
+            + "2026/10/01,合成店,本人,PayPayクレジット,1回,1000,0,1000,1000,0,0,2026/11/27\n").utf8)
+        await model.importCSV(csv, provider: .paypayCard, repositories: repositories)
+        let row = try #require(model.presentation.pending.first { $0.status == .unmatchedStatement })
+        #expect(model.registrationChoices(for: row.id).map(\.id) == [card.id])
     }
     @Test func staleCandidateCannotOverwriteEditedRecordAndRetryIsVisible() async throws {
         let repositories = try KMFixtureLoader.load(named: "reconciliation")
