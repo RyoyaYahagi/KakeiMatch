@@ -173,6 +173,13 @@ CI は `CODE_SIGNING_ALLOWED=NO` のため、Keychain の保存・更新・削�
 
 ## レシートのマスキング評価
 
-macOS で `swift run --package-path apps/ios km-receipt-redaction-eval IMAGE_DIRECTORY GT.json` を実行する。GT は `file`（画像の相対パス）、`fields`（`kind` が `total`、`date`、`merchant`、`item` のいずれかで、`text` が期待する文字列）、`sensitive`（左下原点、0〜1 の座標で表した機密領域の矩形）を持つ配列。矩形の JSON 形式は `[[x, y], [width, height]]`。
+macOS で `swift run --package-path apps/ios km-receipt-redaction-eval IMAGE_DIRECTORY GT.json [--diagnostics] [--per-sample]` を実行する。評価の部品は `Tools/KMReceiptRedactionEvalKit`（GT の読み込みと採点は Foundation だけ、Vision を使う実行部は macOS だけ）で、CLI と CI のテストが同じものを使う。コーパスの分け方・合成セット・実画像の扱いは `eval/redaction/README.md` に書く。
 
-出力は項目ごとの保持数と分母、未被覆の機密領域数、送信停止数、処理時間の p95 を含む。停止した画像は保持率の分母に含まれる。評価画像と GT は端末内で処理し、出力にも含めない。
+GT は `file`（画像の相対パス）、`fields`、`sensitive` を持つ配列。矩形の JSON 形式は `[[x, y], [width, height]]`（左下原点、0〜1 の座標）。
+
+- `fields`: `kind` は `total`・`date`・`merchant`・`item` に加えて `price`・`item_code`・`quantity`・`registration_no`。`text` は期待する文字列で、任意の `box`（範囲）を持てる。`box` がある項目は、マスクが範囲の面積の 10% を超えて覆わない限り保持とみなす（範囲で測る）。`box` が無い項目は従来どおり、再検証後の文字列に `text` が含まれるかで判定する。
+- `sensitive`: 従来の矩形だけの配列もそのまま読める（種類は `unclassified`）。種類を付けるときは `{"box": ..., "class": ...}` とし、`class` は `pan`・`masked_pan`・`brand_last4`・`expiry`・`member`・`txn_id`・`account`・`name`・`email`・`phone`・`postal`・`url`・`barcode`。未知の `kind` / `class` や範囲外の矩形は読み込みで失敗する。
+
+出力は従来の項目（`samples`・`stopped`・`leaks`・`p95Seconds`・`retention`・`meetsThresholds`）に加えて、停止率と理由別の内訳（`stopRate`・`stopReasons`）、種類別の漏れ件数（`leaksByClass`）、マスク面積比の分布（`maskAreaRatio`）、合格判定ごとの結果（`gates`・`failedGates`）を含む。`--diagnostics` を付けると各画像に評価独自の OCR を走らせ、停止理由の `unreadable` の判別と OCR 信頼度の分布（`ocrConfidence`）を足す（処理時間の計測には含めない）。`--per-sample` は画像ごとの結果（ファイル名・停止理由・漏れた種類・保持できなかった項目・マスク面積比）を足す。停止した画像は保持率の分母に含まれる。評価画像と GT は端末内で処理し、出力には認識した文字列も GT の文字列も含めない。
+
+合格判定は、漏れ 0 件、停止率 2% 以下、処理時間 p95 が 3 秒以下、保持率（`total` 99・`date` 98・`merchant` 97・`item` 95 %）。`price` 98・`item_code` 95・`quantity` 95・`registration_no` 98 % は、GT にその項目がある場合だけ判定に加わる。
