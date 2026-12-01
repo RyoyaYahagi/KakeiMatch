@@ -124,6 +124,11 @@ struct KMReconciliationPresentation {
             && rule.normalizedName == KMCategoryLearningService.normalizeName(merchant)
             && categories.contains(where: { $0.id == rule.categoryId }) }?.categoryId
     }
+    /// Open non-cash accounts mapped to the statement's provider. Registering a statement needs an explicit pick
+    /// when there are several; one account is used as is.
+    static func registrationCandidates(provider: KMStatementProvider, accounts: [KMAccount]) -> [KMAccount] {
+        accounts.filter { !$0.closed && $0.accountType != .cash && $0.statementProvider == provider }
+    }
     static func canUndo(_ decision: KMReconciliationResolution) -> Bool {
         decision.source == .user && decision.actualSnapshot?.cleared != nil
     }

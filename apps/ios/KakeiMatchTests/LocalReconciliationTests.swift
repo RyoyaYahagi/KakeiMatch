@@ -168,6 +168,24 @@ struct LocalReconciliationTests {
         #expect(state.transactions[0].transferId == state.transactions[1].id)
         #expect(state.transactions[1].transferId == state.transactions[0].id)
     }
+    @Test func registrationUsesTheChosenAccountWhenSeveralAreMappedToTheProvider() throws {
+        var state = service()
+        state.transactions = []
+        state.accounts.append(.init(id: "sub", name: "別のPayPayカード", accountType: .creditCard, statementProvider: .paypayCard))
+        _ = try state.run(id: "one", at: now)
+        // Without a choice it still stops, and a choice outside the candidates is refused; nothing is written either time.
+        #expect(throws: KMReconciliationError("account_mapping_ambiguous")) {
+            try state.noReceipt(runId: "one", statementId: "s", categoryId: "food", newAccountId: "new", at: now)
+        }
+        #expect(throws: KMReconciliationError("account_unavailable")) {
+            try state.noReceipt(runId: "one", statementId: "s", categoryId: "food", sourceAccountId: "cash", newAccountId: "new", at: now)
+        }
+        #expect(state.resolutions.isEmpty && state.transactions.isEmpty)
+        let value = try state.noReceipt(runId: "one", statementId: "s", categoryId: "food", sourceAccountId: "sub", newAccountId: "new", at: now)
+        #expect(value.status == .applied && value.accountId == "sub")
+        #expect(state.transactions.map(\.accountId) == ["sub"])
+        #expect(state.accounts.count == 3)
+    }
     @Test func staleRunAndUndoOfChangedRecordAreRejected() throws {
         var state = service()
         _ = try state.run(id: "one", at: now)

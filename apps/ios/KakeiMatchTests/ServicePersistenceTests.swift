@@ -125,7 +125,7 @@ import Testing
         #expect(run.candidates.isEmpty)
         repo = try reopen(repo, durable: durable, directory: directory)
         let decision = try await repo.reconciliation.registerStatement(runId: "two", statementId: "s", categoryId: "food",
-            destinationAccountId: nil, excludedFromSpending: true, newAccountId: "unused", at: now)
+            destinationAccountId: nil, excludedFromSpending: true, sourceAccountId: nil, newAccountId: "unused", at: now)
         repo = try reopen(repo, durable: durable, directory: directory)
         #expect(decision.status == .applied)
         #expect(try await repo.transactions.transaction(id: #require(decision.actualTransactionId))?.excludedFromSpending == true)

@@ -9,8 +9,11 @@ struct ReconciliationReviewBody: View {
     @State private var transfer = false
     @State private var category = ""
     @State private var destination = ""
+    @State private var sourceAccount = ""
     @State private var excluded = false
     @State private var categorySheet = false
+
+    private var sourceChoices: [KMAccount] { model.registrationChoices(for: row.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -65,6 +68,15 @@ struct ReconciliationReviewBody: View {
                             Picker("取引の種類", selection: $transfer) { Text("支出").tag(false); Text("振替").tag(true) }
                                 .labelsHidden().accessibilityIdentifier("kind-\(row.id)")
                         }.frame(minHeight: 52)
+                        if sourceChoices.count > 1 {
+                            HStack {
+                                Text("支払元"); Spacer()
+                                Picker("支払元", selection: $sourceAccount) {
+                                    Text("支払元を選択してください").tag("")
+                                    ForEach(sourceChoices) { account in Text(account.name).tag(account.id) }
+                                }.labelsHidden().accessibilityIdentifier("source-\(row.id)")
+                            }.frame(minHeight: 52)
+                        }
                         if transfer {
                             HStack {
                                 Text("振替先"); Spacer()
@@ -86,8 +98,10 @@ struct ReconciliationReviewBody: View {
                         }
                         Button(transfer ? "振替として登録" : "支出として登録") {
                             guard !transfer || !destination.isEmpty else { model.errorMessage = "振替先を選択してください。"; return }
+                            guard sourceChoices.count < 2 || !sourceAccount.isEmpty else { model.errorMessage = "支払元を選択してください。"; return }
                             perform(.register(statement: row.id, category: transfer ? nil : category,
-                                              destination: transfer ? destination : nil, excluded: excluded))
+                                              destination: transfer ? destination : nil, excluded: excluded,
+                                              account: sourceChoices.count > 1 ? sourceAccount : nil))
                         }.buttonStyle(KMButtonStyle(role: .primary)).accessibilityIdentifier("reconciliation.register.\(row.id)")
                     }
                 }

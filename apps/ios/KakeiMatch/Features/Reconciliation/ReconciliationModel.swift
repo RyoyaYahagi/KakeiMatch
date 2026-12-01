@@ -110,11 +110,17 @@ import Observation
             date: statement.usedDate, accountId: accountId, categoryId: categoryId)
     }
 
+    /// Accounts to pick from when registering the statement; empty or one account needs no choice.
+    func registrationChoices(for statementId: String) -> [KMAccount] {
+        guard let provider = statements.first(where: { $0.id == statementId })?.provider else { return [] }
+        return KMReconciliationPresentation.registrationCandidates(provider: provider, accounts: accounts)
+    }
+
     enum Action {
         case confirm(statement: String, receipt: String)
         case reject(statement: String, receipt: String)
         case ignore(String)
-        case register(statement: String, category: String?, destination: String?, excluded: Bool)
+        case register(statement: String, category: String?, destination: String?, excluded: Bool, account: String?)
         case suspect(String), clearSuspected(String), retry(KMReconciliationResolution), undo(String)
     }
 
@@ -186,10 +192,12 @@ import Observation
             case let .reject(statement, receipt):
                 try await repo.rejectCandidate(runId: run.runId, statementId: statement, receiptId: receipt)
             case .ignore(let id): _ = try await repo.ignoreStatement(runId: run.runId, statementId: id, at: at)
-            case let .register(statement, category, destination, excluded):
+            case let .register(statement, category, destination, excluded, account):
                 guard destination != nil || category?.isEmpty == false else { throw KMDataError.invalidData("カテゴリを選択してください。") }
+                guard account != nil || registrationChoices(for: statement).count < 2 else { throw KMDataError.invalidData("支払元を選択してください。") }
                 _ = try await repo.registerStatement(runId: run.runId, statementId: statement, categoryId: category,
-                    destinationAccountId: destination, excludedFromSpending: excluded, newAccountId: UUID().uuidString, at: at)
+                    destinationAccountId: destination, excludedFromSpending: excluded, sourceAccountId: account,
+                    newAccountId: UUID().uuidString, at: at)
             case .suspect(let id): try await repo.setSuspected(statementId: id, markedAt: at)
             case .clearSuspected(let id): try await repo.setSuspected(statementId: id, markedAt: nil)
             case .retry(let resolution):
@@ -245,6 +253,7 @@ import Observation
         case "split_amount_adjustment_unsupported": return "分割された記録の金額差は反映できません。別の候補を選ぶか、明細を確認してください。"
         case "category_unavailable": return "カテゴリを選択し直してください。"
         case "destination_unavailable": return "振替先を選択し直してください。"
+        case "account_unavailable": return "支払元を選択し直してください。"
         case "duplicate_external_id_conflict": return "同じ取引番号に異なる明細が見つかりました。"
         default: return "照合の判断を反映できませんでした。もう一度照合して、内容を確認してください。"
         }

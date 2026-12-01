@@ -38,20 +38,15 @@ enum KMStatementProviderDefaults {
     }
 
     /// One-time bulk application over existing accounts. Never overwrites a provider and only touches
-    /// credit card accounts. To avoid turning a working single mapping into an ambiguous one, an open
-    /// account is skipped when applying would leave more than one open account on the same provider.
+    /// credit card accounts. Several open accounts may end up on the same provider; registering a statement
+    /// then asks which of them to use.
     static func applyingBulkDefaults(to accounts: [KMAccount]) -> (accounts: [KMAccount], changedIds: [String]) {
         var result = accounts
-        var openCount: [KMStatementProvider: Int] = [:]
-        for account in accounts where !account.closed { if let provider = account.statementProvider { openCount[provider, default: 0] += 1 } }
-        var openCandidates: [KMStatementProvider: [Int]] = [:]
         for index in accounts.indices {
             let account = accounts[index]
-            guard let provider = initialProvider(accountName: account.name, accountType: account.accountType, current: account.statementProvider) else { continue }
-            if account.closed { result[index].statementProvider = provider } else { openCandidates[provider, default: []].append(index) }
-        }
-        for (provider, indices) in openCandidates where openCount[provider, default: 0] + indices.count <= 1 {
-            for index in indices { result[index].statementProvider = provider }
+            if let provider = initialProvider(accountName: account.name, accountType: account.accountType, current: account.statementProvider) {
+                result[index].statementProvider = provider
+            }
         }
         return (result, accounts.indices.filter { result[$0] != accounts[$0] }.map { accounts[$0].id })
     }

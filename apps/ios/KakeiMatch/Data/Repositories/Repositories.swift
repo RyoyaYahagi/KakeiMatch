@@ -109,7 +109,7 @@ extension ReceiptRepository {
     func confirmSameExpense(runId: String, statementId: String, receiptId: String, at timestamp: Date) async throws -> KMReconciliationResolution
     func rejectCandidate(runId: String, statementId: String, receiptId: String) async throws
     func ignoreStatement(runId: String, statementId: String, at timestamp: Date) async throws -> KMReconciliationResolution
-    func registerStatement(runId: String, statementId: String, categoryId: String?, destinationAccountId: String?, excludedFromSpending: Bool?, newAccountId: String, at timestamp: Date) async throws -> KMReconciliationResolution
+    func registerStatement(runId: String, statementId: String, categoryId: String?, destinationAccountId: String?, excludedFromSpending: Bool?, sourceAccountId: String?, newAccountId: String, at timestamp: Date) async throws -> KMReconciliationResolution
     func retryResolution(id: String, at timestamp: Date) async throws
     func undoSameExpense(id: String, at timestamp: Date) async throws
     func resolutions() async throws -> [KMReconciliationResolution]

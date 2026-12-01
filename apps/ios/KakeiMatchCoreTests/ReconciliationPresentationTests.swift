@@ -62,6 +62,21 @@ struct ReconciliationPresentationTests {
         let refund = KMReconciliationPresentation.make(run: r, resolutions: [], suspected: [], statements: [statement(kind: .refund)], receipts: [], transactions: ["t": t])
         #expect(refund.pending[0].reason == "返金のため自動で処理できません")
     }
+    @Test func registrationCandidatesAreTheOpenNonCashAccountsOfTheProvider() {
+        let accounts = [
+            KMAccount(id: "main", name: "PayPayカード", accountType: .creditCard, statementProvider: .paypayCard),
+            KMAccount(id: "sub", name: "別のPayPayカード", accountType: .creditCard, statementProvider: .paypayCard),
+            KMAccount(id: "old", name: "旧PayPayカード", closed: true, accountType: .creditCard, statementProvider: .paypayCard),
+            KMAccount(id: "cash", name: "財布", accountType: .cash, statementProvider: .paypayCard),
+            KMAccount(id: "rakuten", name: "楽天カード", accountType: .creditCard, statementProvider: .rakutenCard),
+            KMAccount(id: "unset", name: "メインカード", accountType: .creditCard),
+        ]
+        // Several candidates: the screen asks which one to use.
+        #expect(KMReconciliationPresentation.registrationCandidates(provider: .paypayCard, accounts: accounts).map(\.id) == ["main", "sub"])
+        // One candidate: used as is, nothing to ask. None: the existing resolution (name match or new account) applies.
+        #expect(KMReconciliationPresentation.registrationCandidates(provider: .rakutenCard, accounts: accounts).map(\.id) == ["rakuten"])
+        #expect(KMReconciliationPresentation.registrationCandidates(provider: .aeonCard, accounts: accounts).isEmpty)
+    }
     @Test func historyOnlyOffersUndoWithSavedClearedState() {
         var d = decision("s")
         #expect(!KMReconciliationPresentation.canUndo(d))

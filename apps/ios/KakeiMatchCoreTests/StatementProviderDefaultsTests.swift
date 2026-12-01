@@ -73,7 +73,7 @@ struct StatementProviderDefaultsTests {
         #expect(result.changedIds.isEmpty)
     }
 
-    @Test func bulkApplicationSkipsOpenAccountsThatWouldMakeTheMappingAmbiguous() {
+    @Test func bulkApplicationAlsoFillsASecondOpenAccountOfTheSameProvider() {
         let accounts = [
             KMAccount(id: "mapped", name: "メインの楽天", accountType: .creditCard, statementProvider: .rakutenCard),
             KMAccount(id: "named", name: "楽天カード", accountType: .creditCard),
@@ -82,9 +82,9 @@ struct StatementProviderDefaultsTests {
             KMAccount(id: "old", name: "三井住友カード", closed: true, accountType: .creditCard),
         ]
         let result = KMStatementProviderDefaults.applyingBulkDefaults(to: accounts)
-        // Two open accounts would share smbc_card, and rakuten_card is already held by an open account.
-        #expect(result.accounts.map(\.statementProvider) == [.rakutenCard, nil, nil, nil, .smbcCard])
-        #expect(result.changedIds == ["old"])
+        // Several open accounts may share a provider: registering a statement asks which one to use.
+        #expect(result.accounts.map(\.statementProvider) == [.rakutenCard, .rakutenCard, .smbcCard, .smbcCard, .smbcCard])
+        #expect(result.changedIds == ["named", "dup-a", "dup-b", "old"])
     }
 
     @Test func bulkApplicationIsIdempotent() {
