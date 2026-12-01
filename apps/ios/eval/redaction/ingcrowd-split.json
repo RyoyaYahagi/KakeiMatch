@@ -1,0 +1,711 @@
+{
+ "dataset": "IngCrowd Japanese Receipt Image Dataset (Detailed Annotations), 100 images",
+ "license": "CC BY-NC 4.0 (IngCrowd Inc.): non-commercial research use with credit; images and annotations stay out of this repository",
+ "method": "per category, order by SHA-256 of the file name; first round(0.6 * n) are A (tuning), the rest are B (hold-out)",
+ "counts": {
+  "A": 61,
+  "B": 39
+ },
+ "entries": [
+  {
+   "file": "receipt_convenience_0036.jpg",
+   "category": "convenience",
+   "nameSHA256": "0672677b4ebdeab5f7168844cfb76ffb5e72e093e3c7937fc007c1110bae2b24",
+   "imageSHA256": "e53f3c665c65480ff0fb79ac251405a3d2b78366931c83f56744924150ac7f37",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0096.jpg",
+   "category": "convenience",
+   "nameSHA256": "0b34734e9b145fcd0e94535e8873b8a26f32b062cc019bf6f6e889a726834f5f",
+   "imageSHA256": "ef61dbcb53c731649ae24cfba0865fb5ff795736aa73bf446a8c90f565f83f8e",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0157.jpg",
+   "category": "convenience",
+   "nameSHA256": "0f21c6afbdcde26274d5496a18b5ed1eb03eb32f5e9f0be1a7a0106f03dfbc14",
+   "imageSHA256": "95cc15a6396b30e15721d858761bbca07331a24583460b5b5f63ab127437d466",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0151.jpg",
+   "category": "convenience",
+   "nameSHA256": "13b1736e89e7e954cbbcff81e481d59c025fb239d3ac0c5679635fe8e8e21ff4",
+   "imageSHA256": "a9402eba99e37572c642613160848f0ba604d730b64391d033056625d9031b7b",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0150.jpg",
+   "category": "convenience",
+   "nameSHA256": "1848c41950cc009e0fdde8a569b8fd5cf67b180a949712fb867aad9fbc5d5fa6",
+   "imageSHA256": "f9575403433e81797baa7269f6577e7f42fb7586208e7a848f1b189133f85391",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0033.jpg",
+   "category": "convenience",
+   "nameSHA256": "2eada23ccc06b8441eb244fe9ac8ec2d1fff7eaae8407489d4f352673f23b6cf",
+   "imageSHA256": "687b6be43af95bfea350fca27e878152a3cc30a98e45e8db1fde1459ca38201d",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0123.jpg",
+   "category": "convenience",
+   "nameSHA256": "75b13b52539592ef94ee1248f011e24df929deec81bc5375971adbe9894e6c7e",
+   "imageSHA256": "70ebe1169c0fa0042575bccf2562a1da5a704bc2ed9ae398b4606420f1b5bd95",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0042.jpg",
+   "category": "convenience",
+   "nameSHA256": "7c3e18dbdcd21abb4f8e634ae197cfdefc14d7acc40bf210c40ebfa012d3b833",
+   "imageSHA256": "785ddc96cef5cb47a82ca545e85c53af2a9fea3f37dbe110bbb7b152c319579e",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0118.jpg",
+   "category": "convenience",
+   "nameSHA256": "7df5ffc11360f6253a12e2341daedc8ed6db66c88b009d96936d0d107837db11",
+   "imageSHA256": "392e1e52f5076ef5565dafc3b61e293e23f8c8d016ed2b40c1585f739c8808b1",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0041.jpg",
+   "category": "convenience",
+   "nameSHA256": "86befa96a44e339b6255f55a432bd69dd4c170b296073a0a76b7dbfa68c41861",
+   "imageSHA256": "f46893802586095977895afd73f0cb1db4ca3b3ec3cb952cad843719b5bc9871",
+   "split": "A"
+  },
+  {
+   "file": "receipt_convenience_0035.jpg",
+   "category": "convenience",
+   "nameSHA256": "bcfa43fd5cc6826e691ef4d1a700fa55fbf0a9be797972c5c611fd9f058d6cb0",
+   "imageSHA256": "7e86a7582de3b5362867253bb0db01f642403b0c822ee662ef2bf137922d03fa",
+   "split": "B"
+  },
+  {
+   "file": "receipt_convenience_0072.jpg",
+   "category": "convenience",
+   "nameSHA256": "bf22e440ef3d26ae9975465a1bf0f76a4a30bb57eee7001cfbfbac81ab824a66",
+   "imageSHA256": "7f403c1b552a4b2256713391ceca31b7e11f0873c7b82e657ae2bcb0f3ab08dc",
+   "split": "B"
+  },
+  {
+   "file": "receipt_convenience_0117.jpg",
+   "category": "convenience",
+   "nameSHA256": "bf69bcb804a9288a1cd6b473b60196123e772eff3a22fa454ef9fcf22dec9431",
+   "imageSHA256": "0298f3f50c056012cc25771825708b159be785c51a52430a5562d888b9017aa4",
+   "split": "B"
+  },
+  {
+   "file": "receipt_convenience_0040.jpg",
+   "category": "convenience",
+   "nameSHA256": "d2507c1d3f3873f567d8511ae83f324953b6eab3d8c81b59f7d908a74217bffc",
+   "imageSHA256": "b0d9950808de2611c7f66c6aff1dbec3be89d284bd193811a91ccee51dc0b146",
+   "split": "B"
+  },
+  {
+   "file": "receipt_convenience_0126.jpg",
+   "category": "convenience",
+   "nameSHA256": "db49125a7fa5c0fd57e461a4734ebb2a8497875e3f30bd1336ce5a53ec6d2e7f",
+   "imageSHA256": "9fd79fe4ac32971e19916b233eb35263bb26385be8a7461444886041cfa81a5c",
+   "split": "B"
+  },
+  {
+   "file": "receipt_convenience_0004.jpg",
+   "category": "convenience",
+   "nameSHA256": "e851084d02bb46a7b1ec17f40fd552eb75dc122c5698c25824d3e6add0c4418f",
+   "imageSHA256": "54d34b800901c3cf856a514b7b4bf72591a5e2394acfaf8051a40aab6f8b5cd3",
+   "split": "B"
+  },
+  {
+   "file": "receipt_convenience_0063.jpg",
+   "category": "convenience",
+   "nameSHA256": "fa6fc69fb1778e6b5e29d152061272deb6e5ea77204d5090df6529c5c9da65be",
+   "imageSHA256": "821cb015e5ed03a2bffdee22ab0a88d0799af25e7b4b5121919cdd1b8d760f7f",
+   "split": "B"
+  },
+  {
+   "file": "receipt_drugstore_0028.jpg",
+   "category": "drugstore",
+   "nameSHA256": "0448dfa5285ed0216c08f1865d67a9d9f25b81eb8a2f219ea0673abf2901dd2b",
+   "imageSHA256": "52c4785ac7824ae5f2f2c57ba9c1bee6df05808a8113e052e10238a52480bf17",
+   "split": "A"
+  },
+  {
+   "file": "receipt_drugstore_0045.jpg",
+   "category": "drugstore",
+   "nameSHA256": "18f48068d0ef3caade98b298a5865be3ce8f819fbcdc2a5e01facd244c98a906",
+   "imageSHA256": "998b21f55cb831d67b2f66fe738fc8b57afae0d1662c723a5a9f2c8a281be70d",
+   "split": "A"
+  },
+  {
+   "file": "receipt_drugstore_0038.jpg",
+   "category": "drugstore",
+   "nameSHA256": "20ea271404053cfc343611afd69ad4b0bec639ffeea6b3f242e356554b5603df",
+   "imageSHA256": "c14a99baab1b4a8d94c5822e335306c1662fd4178871dafae4280bf872c802b3",
+   "split": "A"
+  },
+  {
+   "file": "receipt_drugstore_0058.jpg",
+   "category": "drugstore",
+   "nameSHA256": "5162d931711fc45075ae60f86d180795db46103be74103cdeceba586d1d2021e",
+   "imageSHA256": "f55146ff6f9f458ef802b5fcbb5bd71da2179396e6512151e2927441ba83f3d9",
+   "split": "A"
+  },
+  {
+   "file": "receipt_drugstore_0021.jpg",
+   "category": "drugstore",
+   "nameSHA256": "53e2a15ddf158ac56374505bf8db3c4b3851f511c59d846244dcda93b3092d93",
+   "imageSHA256": "f39858231792e5807a93a5c28dd51a1a4c2f292631696326c836c35bccffc920",
+   "split": "A"
+  },
+  {
+   "file": "receipt_drugstore_0069.jpg",
+   "category": "drugstore",
+   "nameSHA256": "814182c0d854bc2e40c197bb429831fd4134c19821065ced11f0a5c9b8f95a72",
+   "imageSHA256": "f2ad7387153ff7ff25c07f952f28b1039edc84dc1771a15695018f9952e0f0d2",
+   "split": "A"
+  },
+  {
+   "file": "receipt_drugstore_0024.jpg",
+   "category": "drugstore",
+   "nameSHA256": "a8a8f294ddedfee8aaf1189ed1563c5b7ba014929904d6329c354fbb1869362f",
+   "imageSHA256": "9075febdd0e29e7af89bcfd6923dc1dc00fa8f3270604b53e85aa550b416621f",
+   "split": "A"
+  },
+  {
+   "file": "receipt_drugstore_0103.jpg",
+   "category": "drugstore",
+   "nameSHA256": "c94193e1633164cd6b04983b9184de9719fcf63fa93913d8cc47890a2140712f",
+   "imageSHA256": "8eff805cd9edc363381a9dffbcf5a9da619547d9451464f487a80130e559e23a",
+   "split": "A"
+  },
+  {
+   "file": "receipt_drugstore_0023.jpg",
+   "category": "drugstore",
+   "nameSHA256": "ca31f202dd41dd64885820efd817f87474a5f6292b96af39c9a2a85c0c068244",
+   "imageSHA256": "07d7f77113c6aabf577606df520b428939d27927ce866b032b134d3514b4819c",
+   "split": "B"
+  },
+  {
+   "file": "receipt_drugstore_0129.jpg",
+   "category": "drugstore",
+   "nameSHA256": "cf2421fdb107ca22c821ebcd9dc9d410a097ad0b16d57c8668fc8687bd9f5d06",
+   "imageSHA256": "9222c3533073092e40a48f8994c39b2fad156ebde462ce208cf0514337a5c62e",
+   "split": "B"
+  },
+  {
+   "file": "receipt_drugstore_0107.jpg",
+   "category": "drugstore",
+   "nameSHA256": "d3bc24218ab1cfaa73aa4b2d12f907ec3bf48163596feccc022d0cfd975855df",
+   "imageSHA256": "a3aa8a2e674ac9bed773cf4e938b07d57f4655975c0e3df390134763c62c7c37",
+   "split": "B"
+  },
+  {
+   "file": "receipt_drugstore_0078.jpg",
+   "category": "drugstore",
+   "nameSHA256": "f7982073b15ee31e6b3f4087b27e3a768d8bb7c53242d947378d7c8397d92f16",
+   "imageSHA256": "352cb2f2fd08cf5242a5f501a300334297b5b9d8758a5c62f3358c3b45fdcb90",
+   "split": "B"
+  },
+  {
+   "file": "receipt_drugstore_0128.jpg",
+   "category": "drugstore",
+   "nameSHA256": "fed25d77aa3ceb9c1a4d4c4fb0af9ddeed679e920cb7ae2a75ce2d27c11f4d23",
+   "imageSHA256": "54d9f0ac1390b843dd162d496dfb393c52d0f821e705b212555ebc2c0d06e755",
+   "split": "B"
+  },
+  {
+   "file": "receipt_restaurant_0105.jpg",
+   "category": "restaurant",
+   "nameSHA256": "11588ab23a2b0b5ce86c13986a03fa306ac08a2b85f6d818779448fa14d6c26b",
+   "imageSHA256": "0614d4f82b7f74cb8f2111c54ad69a831998691d74a0cec7d9d4b8e412d4e2d8",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0113.jpg",
+   "category": "restaurant",
+   "nameSHA256": "166f19f42cd86aa393c0b76e9379d6f3d3a5e97273082aac8b2b9bb7053289d8",
+   "imageSHA256": "bc721a5db195a83be2fb1d1080ed6f93701f3a854e28d6580c0bc6688f98059d",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0054.jpg",
+   "category": "restaurant",
+   "nameSHA256": "2e6182521c262d57e32c253ca778be0e2c0fde16191e83cf5bb7ccbb2041625a",
+   "imageSHA256": "984a6f6ac717b54d7b09b5b2bd1b8d5ee56e6adfccacd42f91e322791aa4b1e1",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0152.jpg",
+   "category": "restaurant",
+   "nameSHA256": "2f464de8566b836d85f4938938fa5f123efdc2365968549a78f034743fef9f57",
+   "imageSHA256": "1a73a74264deed4782f57ce58926e90ae3664effb539147a9baef7ab6d4e354a",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0141.jpg",
+   "category": "restaurant",
+   "nameSHA256": "31bd29c2acf66663879712297f1e26977ec594b3aeb6dde3010a2c4c3fec12b0",
+   "imageSHA256": "d4fc4c24b2803b0c7ba919c739767be751177336fd588357375b2ad2ac003544",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0125.jpg",
+   "category": "restaurant",
+   "nameSHA256": "3683bba4681820a42cb5f2b7c0f393d84b0ed5c4b9df0c47e09c91d9f1cb6a3d",
+   "imageSHA256": "16a35c828811d8ef4a841265cebe4e39fef8c5d6b105cab2f443c22b05809ae4",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0157.jpg",
+   "category": "restaurant",
+   "nameSHA256": "406ea326d47ad300fd85de342ae249c0d75bf698b73ffc06ca9c9b649afc97b3",
+   "imageSHA256": "34c7f43b33260c6a2c5520a6057a3dd4890b90f48073811b85963e9afb7c1b0e",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0052.jpg",
+   "category": "restaurant",
+   "nameSHA256": "47c9b1035ce5dfbb79e5afbc9f79b5e9067f5122be26be1e8769191c1d3b671f",
+   "imageSHA256": "994ede25930cc07a3156ef295493b8af7f4c6215e0c576be1bae061ff9b7543d",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0045.jpg",
+   "category": "restaurant",
+   "nameSHA256": "63f48c22dff84d0f7179699fffb96d024403b84dbdbdf40359d124ac2e9d9b06",
+   "imageSHA256": "3ba90b2f9ceae36748582faf8388d272168dac0d5661f4fd73e0d55d50b681c5",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0095.jpg",
+   "category": "restaurant",
+   "nameSHA256": "9068bfbad2ee45b50824ee9fe11c8901c5c4643259f946a385b9595e0170052d",
+   "imageSHA256": "8249a4896e625e727537a794a4925aff314ff30cffc9a045dd8deb6f310e1005",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0110.jpg",
+   "category": "restaurant",
+   "nameSHA256": "9dffe0ae5be4044f73557241ed8c8c0eb6f7a362f03aee714fe993d2b5413b5f",
+   "imageSHA256": "16ee21454c40f601b29e80584233ada5ce9ebcccd15af754654b5c83d831ccc5",
+   "split": "A"
+  },
+  {
+   "file": "receipt_restaurant_0126.jpg",
+   "category": "restaurant",
+   "nameSHA256": "9ee4731298ac416ccc4d1365403c64776198a8027697519740fe70cf1cb64b2d",
+   "imageSHA256": "74a57752c49aa40bf7b8ff07fe9582f7e94783a5752fb623dcdaf444202ff016",
+   "split": "B"
+  },
+  {
+   "file": "receipt_restaurant_0149.jpg",
+   "category": "restaurant",
+   "nameSHA256": "ae81cfa7af9adac0e79f087f5bf181f19a615b2aa5d672c37c160890d7a619aa",
+   "imageSHA256": "a19a46157cff2d8f18ed89a4aecf5b0ec73a1aa3cfa83d325505b509fbd67f9e",
+   "split": "B"
+  },
+  {
+   "file": "receipt_restaurant_0037.jpg",
+   "category": "restaurant",
+   "nameSHA256": "b634caa8dcb9eec9a2cb9c50bcb2b9cdb9dc2bfeaa9a874be50c1305f0421eec",
+   "imageSHA256": "97191e09f6761da17140c88d5a1a89716528aa7c1e7dd3d4afee0dcb2e6ded5c",
+   "split": "B"
+  },
+  {
+   "file": "receipt_restaurant_0012.jpg",
+   "category": "restaurant",
+   "nameSHA256": "c9e55761bdc039de08a053ddc1c73273c223bf68a40552e65e8b63c920da224d",
+   "imageSHA256": "f5e2c064f6f9c4d3ea7181967563c9e6aee59b4a62628e0d234d9938e63c3105",
+   "split": "B"
+  },
+  {
+   "file": "receipt_restaurant_0042.jpg",
+   "category": "restaurant",
+   "nameSHA256": "e09b8e2324faff72829458381e9ac6c39eed631b566d1bd8bad24e5367af999c",
+   "imageSHA256": "c99911adaf0011458a0f0ce59f1235ab6db669d0c6643b8c6960eb0b93c9974c",
+   "split": "B"
+  },
+  {
+   "file": "receipt_restaurant_0043.jpg",
+   "category": "restaurant",
+   "nameSHA256": "e8a6011e829f5d8ac1026240f1119f47ab739dc54c4d046a2500319a331a64c2",
+   "imageSHA256": "1ed380179f514578db2eecb34f57645f478c0d537507383f99e49a28d740ce7f",
+   "split": "B"
+  },
+  {
+   "file": "receipt_restaurant_0080.jpg",
+   "category": "restaurant",
+   "nameSHA256": "feccfb97bda1f7b6a0d9770301154b56f14142ddd0e79cadcb287d64ac57f1f7",
+   "imageSHA256": "7ca6cd7aa5c7bfdc043be15c67c90377cede616b6bd5736f4aec1433a18d6a2a",
+   "split": "B"
+  },
+  {
+   "file": "receipt_retail_0137.jpg",
+   "category": "retail",
+   "nameSHA256": "0bef542986551e03f274561409d07b0e237e822af2c5ea69fdc95e1a61a98739",
+   "imageSHA256": "b7dd2421a2bc3b65d196df8fb78fad13aa141c04591ac2310e40c63a7cf6a360",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0015.jpg",
+   "category": "retail",
+   "nameSHA256": "1964a177cd89c01bfd2d613d0fefcacdb9c6ac31fc2d29b472586078b334a399",
+   "imageSHA256": "c8edef4107a780cd53781922fe98c5c28f4cf89f6ec8b328468c0de7b33759ac",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0039.jpg",
+   "category": "retail",
+   "nameSHA256": "3624fe6185697a1c68ed2eab0fcd44fbc7a67afcdb2795f73295afac94f93681",
+   "imageSHA256": "022063740993c1ee1da458ab6cd1914101f084f2b4e9f2d6ae618b3d918e1fb7",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0146.jpg",
+   "category": "retail",
+   "nameSHA256": "401103da76d8a203dfb9a6c1188d880a0414dc62ed4d19d0ccb7d26f6dc8de79",
+   "imageSHA256": "73d41ccb681f912cc9ae1a3f696d9eb56a143dcffa06f7a18dba74302dfe8090",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0156.jpg",
+   "category": "retail",
+   "nameSHA256": "5937ea32d75990def0d5f7517323af61906f866d7ca8e155946f9fe5e9135fe0",
+   "imageSHA256": "582bef7706ed9e0d1b2ec7d6f826b4fba70d16435dc5fc4a213661f7cb9f61a0",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0116.jpg",
+   "category": "retail",
+   "nameSHA256": "63efb71fd27e6d982d55eddda658c25f46ae65043bdcc3398e00196cf8f2ae1a",
+   "imageSHA256": "c6778eec94807e39d47090799706d8d09e4205ac280042c0d84d5d4562bb3fbc",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0141.jpg",
+   "category": "retail",
+   "nameSHA256": "796ca88655109f949997a4bd65801f98547019ab2278816001967dd0e99d3224",
+   "imageSHA256": "b38b02a11c1eb390a2977a45d840a37e83b676d030ce017f55206d89cdf3d8ce",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0092.jpg",
+   "category": "retail",
+   "nameSHA256": "86454e8439ecc8bfb35183a0af262deabb1e71d08ea0fe498f007f36c74762a5",
+   "imageSHA256": "1eeefccd24df5f8d45441082164dfe836ea202af25d6b612fbaabaaa7e466b51",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0040.jpg",
+   "category": "retail",
+   "nameSHA256": "88f036dfaea26b18a21585712caf91dff0a8f76a6b4188fda8d5ae6fe1c85814",
+   "imageSHA256": "1838552c22628ff01e9f26c6be680461d1b97f46677121d38f437cd299b6207c",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0033.jpg",
+   "category": "retail",
+   "nameSHA256": "a86f296e8a50df6b9ca8f52313334307b68058857aafbc5b2c378d09d0a12fb1",
+   "imageSHA256": "ccdf7a11377eaf1adc7616404739338a0c1f830c01eba46acb44963b19f893a5",
+   "split": "A"
+  },
+  {
+   "file": "receipt_retail_0095.jpg",
+   "category": "retail",
+   "nameSHA256": "a939e7d64ae2b6ae30faff63e651e184c3019e772355bae2c08fb44818a79cf8",
+   "imageSHA256": "1a643e9abaca0d8498d9a977b7ca391e3a7b8f69b64c7c44234ed2dd3cc9f54e",
+   "split": "B"
+  },
+  {
+   "file": "receipt_retail_0079.jpg",
+   "category": "retail",
+   "nameSHA256": "aaaa84195512e8fa444069caa778833fd34479b10af34a05aba157ea39a09bc8",
+   "imageSHA256": "61789a7709683e845037df581dadaeba4ea9406bd5ef30b75d47a97df7314304",
+   "split": "B"
+  },
+  {
+   "file": "receipt_retail_0076.jpg",
+   "category": "retail",
+   "nameSHA256": "d18a630403b55dfe0c763637fb0266e6d1ef4bb41aab21bb14dc5c03e32ebddb",
+   "imageSHA256": "e5484f27e8420ddc18f8fd61c65f0e4d8ef167f3b08a35fc87b8b4fe59c40821",
+   "split": "B"
+  },
+  {
+   "file": "receipt_retail_0048.jpg",
+   "category": "retail",
+   "nameSHA256": "d1fce755d516435e9139cfed9039e7a0f2fd78ff3e5d19bc1e0646677d52d801",
+   "imageSHA256": "3aa69492f1f2fc84e40fcdb534f31acffc55ba387bacbe601bb4d087ebd34831",
+   "split": "B"
+  },
+  {
+   "file": "receipt_retail_0093.jpg",
+   "category": "retail",
+   "nameSHA256": "e07d5e212001daef5d6e96c946faf4ef6606ba69d8a442f105615cb88e955f63",
+   "imageSHA256": "4c07e6112dbf5b55373540b8fe57fc2ef97a0671b9846fe14d85186ada6e7dfc",
+   "split": "B"
+  },
+  {
+   "file": "receipt_retail_0034.jpg",
+   "category": "retail",
+   "nameSHA256": "f7243c89eb829bbaef923caea8d8d42bd0a63eb3252d70d7a15837c2443d17fe",
+   "imageSHA256": "23821a60f063936d4eb1a4d674a0e3d53154079a37569e82b5047cc3b56dc027",
+   "split": "B"
+  },
+  {
+   "file": "receipt_services_other_0025.jpg",
+   "category": "services_other",
+   "nameSHA256": "122ba43c112494b8ebf8b2e093bc9dbb32c63158a5442bba6603ea8c5725d8c0",
+   "imageSHA256": "61b5a25924f440982997b4baaab3d078903d96bd09fbd6039a62ba013cb8d5c5",
+   "split": "A"
+  },
+  {
+   "file": "receipt_services_other_0026.jpg",
+   "category": "services_other",
+   "nameSHA256": "285d5ee714086b590355e7771803a97f5e477775b6c385defcf3d1950a9822e9",
+   "imageSHA256": "7a6d8ef638c68d1a59876a788bd43cd378bfe5a49d3d1e3679123bf8434738d4",
+   "split": "A"
+  },
+  {
+   "file": "receipt_services_other_0038.jpg",
+   "category": "services_other",
+   "nameSHA256": "c2551491faeede23eab94ee9d24d1bb13e1661b759e1043f0168b8d974999111",
+   "imageSHA256": "af854dc57f70449367b2a1dadf3ced1da1fd887110e1ce0ef920c504d579a77e",
+   "split": "A"
+  },
+  {
+   "file": "receipt_services_other_0042.jpg",
+   "category": "services_other",
+   "nameSHA256": "d26f13b5a147845aadf3ec7128c93000a3a8d6a957cefc3e4172733c5701bac2",
+   "imageSHA256": "6499e996e921a8d15993b6ecee515f10ee2b092277001bd2840ddebef39dec22",
+   "split": "B"
+  },
+  {
+   "file": "receipt_services_other_0023.jpg",
+   "category": "services_other",
+   "nameSHA256": "e1c783e517556d20fa026a33a7c7555ca35cc7beaf8fc30f3e3a0c4d91d4ccff",
+   "imageSHA256": "5e6fb3f60e92493ab06528f0b57d818602bfebe34e38c4719548a4d75d77ffbb",
+   "split": "B"
+  },
+  {
+   "file": "receipt_supermarket_0064.jpg",
+   "category": "supermarket",
+   "nameSHA256": "073a0885076366415473447b522fc4cbb1e27d60d3def9ac3a60853cfb29276c",
+   "imageSHA256": "38db191e61811dd9a98711b259bfc320e6eacc918188a32de255d4c5c84ea4fc",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0130.jpg",
+   "category": "supermarket",
+   "nameSHA256": "07c74ec06432b578e10bc5c0315fcb1388d15294954c77738e9f90b97e7edf3c",
+   "imageSHA256": "608bd44b0afd79e3da97780f116b2b861a94f02ef9fae16c97fecaadedbc1af8",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0165.jpg",
+   "category": "supermarket",
+   "nameSHA256": "0832a025384bef11620ee7c8ec82d1271f042732feb4c6ea2ad8859f036ec3ab",
+   "imageSHA256": "cca1fdda49b579c10ad5260bbb3978a23e57bb366646a6cc08a719af32cfa2ba",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0081.jpg",
+   "category": "supermarket",
+   "nameSHA256": "244744442308730a551e895ae6210595f96389f17e1c1200901aec876952b6bd",
+   "imageSHA256": "0cc9e64cc66f39c8df410d03c92b97e2c6e5c6e3fc049cea94770f7dd7a5d008",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0161.jpg",
+   "category": "supermarket",
+   "nameSHA256": "258c09b03534c936c69509dc5560f86c20e38acded61e00c458c58ab96ed6df5",
+   "imageSHA256": "8f119e76ecadd8a05cd46cd233053edc6b5315d17a10d432dc465084f3b4e47c",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0045.jpg",
+   "category": "supermarket",
+   "nameSHA256": "2756463d0d06da6a6fade248dbf2ee75c36d87f48707590c0144a19e326afeac",
+   "imageSHA256": "0056728115e8185633a834d1ff83ec61008645f5872da0e0b2c32352d370438f",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0106.jpg",
+   "category": "supermarket",
+   "nameSHA256": "293df5bfb3a81b493b050cd87750a64929d1b8b2a762cc49e301973d7ca76ca5",
+   "imageSHA256": "e038b856dc109466c5fb9d14f9f67073b4f750bef30bccc897bc5209ffaebe65",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0180.jpg",
+   "category": "supermarket",
+   "nameSHA256": "47c529e79c4cf70bbd8e35317ff9f3cadfc218a56d95cedba831a6d85915b180",
+   "imageSHA256": "3e24bedeae8643f4be3a54a86de37137cae2dc5f25a282043890816d187e33e3",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0108.jpg",
+   "category": "supermarket",
+   "nameSHA256": "6ec4ac418de76c17da8677757133e481667bcc1a299cc18e478147cab83385bc",
+   "imageSHA256": "39592387b3853a323212eacd18b502306a547ac0ea84a7dd491a054207c788e0",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0156.jpg",
+   "category": "supermarket",
+   "nameSHA256": "711cfe12917a42fabd69c07c5ae18d3e5989127905e8a09522c857e3df04f8d2",
+   "imageSHA256": "8438b3860bf85b0382395dc78481380f20f9a78c33f14cd46e005f6fad063555",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0182.jpg",
+   "category": "supermarket",
+   "nameSHA256": "754a13722856a595b32fe2c891c32878aa0ef35b791d17aeb7f36f2cd51226d5",
+   "imageSHA256": "a8b8a386ba1517e69cd67fefdc680aa557f6d2cd333a60826637f81c5e46e9c9",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0120.jpg",
+   "category": "supermarket",
+   "nameSHA256": "7cd0ab8a4b27af315f83f9a9190060e6a274108b4d4c00331ba57f7749199d96",
+   "imageSHA256": "83ea9f56ecf06470ced3d56acdd3dceb5e54abb158ea5255dc1068d251aa27ff",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0090.jpg",
+   "category": "supermarket",
+   "nameSHA256": "8ae11f7a9dce13c2d766c35ead1c7d787893a4c1c0888c755c02d91b30d14015",
+   "imageSHA256": "2cfcc06fcfe78cdb2c4f0d31a34240e21b368c95944bdd13f0fe642723df11f6",
+   "split": "A"
+  },
+  {
+   "file": "receipt_supermarket_0151.jpg",
+   "category": "supermarket",
+   "nameSHA256": "935130666fbccc37a650ea2aaeb0cee889bfb86d6d62257aad69cbb99e695a79",
+   "imageSHA256": "2b8655bbc6b9b72904c085be30b3d4ef8a46ce08df14597b50d90eaf7e64b279",
+   "split": "B"
+  },
+  {
+   "file": "receipt_supermarket_0013.jpg",
+   "category": "supermarket",
+   "nameSHA256": "94cfd6520620e3f7c04b8a642a47b5fefc93f0b3e39d802f52c4e0c4ee5654d0",
+   "imageSHA256": "038abc816aa6666653413dcb6a74c053cc32a9e4d06bde0567f0cf5bf5746cf0",
+   "split": "B"
+  },
+  {
+   "file": "receipt_supermarket_0144.jpg",
+   "category": "supermarket",
+   "nameSHA256": "a13e6bf193bef409419094db70025f1cbb1fac10136f403f42883a6fb2a33f05",
+   "imageSHA256": "fe71b139508ab8e7a54077c81c92efb634faee832920d1a51dbee15759c72738",
+   "split": "B"
+  },
+  {
+   "file": "receipt_supermarket_0038.jpg",
+   "category": "supermarket",
+   "nameSHA256": "a7527b6cbb2fab944b17e085ffe2f2ca282b0129cd395c6890113446cfdbc266",
+   "imageSHA256": "31a48da01265167927c9b779cb52266f855e84fbe3a43c0300210d368f27e6d4",
+   "split": "B"
+  },
+  {
+   "file": "receipt_supermarket_0014.jpg",
+   "category": "supermarket",
+   "nameSHA256": "ad24f4041f04fddfb8534a9b673abad7e006d1f7ee32b2546b8bf8715532633b",
+   "imageSHA256": "b719b42878eaeaac53a88e809a02a0da2854b0774eee70b10164252a5bdab732",
+   "split": "B"
+  },
+  {
+   "file": "receipt_supermarket_0020.jpg",
+   "category": "supermarket",
+   "nameSHA256": "bccd487db2d753615fe7f87a4d4622c55cef2e93df9ed730589b0f3e7c74a6c3",
+   "imageSHA256": "d3ecb983fc52d10959cb039e4c9beda54817254ddef49b8f11efc8a9f90d7f90",
+   "split": "B"
+  },
+  {
+   "file": "receipt_supermarket_0087.jpg",
+   "category": "supermarket",
+   "nameSHA256": "be8cc659319761c9a484cc921e5162a0398cd93454c33b82387f8d477f3d42a7",
+   "imageSHA256": "43443dc79d030020359f5230fe2b7049006bfdb95875765be6a609463d42a1c6",
+   "split": "B"
+  },
+  {
+   "file": "receipt_supermarket_0035.jpg",
+   "category": "supermarket",
+   "nameSHA256": "df58cac5a98bac9d3990580975e3d7f240c517eae503f9c33eab0a5af5c399af",
+   "imageSHA256": "c67fa6a6fbc71c7e4e226133805b161563a0ffa52b61796c90f9e608237b2dbf",
+   "split": "B"
+  },
+  {
+   "file": "receipt_transport_0061.jpg",
+   "category": "transport",
+   "nameSHA256": "17bca76a5cca6c70c0fabc4ffa7e299f9bbf8a731764fe7372510010fdc70a19",
+   "imageSHA256": "d72859cf5fd99a9e8be3b606ea03d410e3b07792077b4a5900b65332dc96edb7",
+   "split": "A"
+  },
+  {
+   "file": "receipt_transport_0080.jpg",
+   "category": "transport",
+   "nameSHA256": "23f5ded4901a7848a35a8c200662ea5652ebca768580868fc026cd9308effbd0",
+   "imageSHA256": "cacd8c1646a8d5dd0021cc77ff58f5fb1f7d74a129c516d7f26f294d9d4ac57f",
+   "split": "A"
+  },
+  {
+   "file": "receipt_transport_0029.jpg",
+   "category": "transport",
+   "nameSHA256": "545cdca68b0f7f073388b95e478da9c6bb7bbd6be7c6eefc9ba56503423e2dfa",
+   "imageSHA256": "e6c2ab6aa2f212bdc503d11521fa67e58b1b411e00f4adfd9b4d13cebf91801d",
+   "split": "A"
+  },
+  {
+   "file": "receipt_transport_0073.jpg",
+   "category": "transport",
+   "nameSHA256": "6ed5ce4a3747e14e67ef783ed6d610a38f4e3709f667071c38dae4020036381e",
+   "imageSHA256": "47443fdd2050d5809cd1c63a3dea5a6f94a2b9a5ca217fb876e6b2efdd3c7e5a",
+   "split": "A"
+  },
+  {
+   "file": "receipt_transport_0058.jpg",
+   "category": "transport",
+   "nameSHA256": "7fe3c39c4b2235ec78dcf3fe1208c37822ab2c83fcd5e726e476b7cbde90b144",
+   "imageSHA256": "6b87fe89fe09840c2386e6889d1c4861af0c8906c210ad5e7cbc5a3916749ef1",
+   "split": "A"
+  },
+  {
+   "file": "receipt_transport_0044.jpg",
+   "category": "transport",
+   "nameSHA256": "a399d47b129947de84fcabe7b6045e3fc56f328b0bef8e5b319970ed6f72946e",
+   "imageSHA256": "0e0861ebe9bcc06430f9249768d092808a864dc0d2a00364bbcdf996d2d1057b",
+   "split": "A"
+  },
+  {
+   "file": "receipt_transport_0059.jpg",
+   "category": "transport",
+   "nameSHA256": "b0dfa6062a1a3017ba21ece3f986b780c0944843f4f24342f44ad05b1a301f7a",
+   "imageSHA256": "36c6da8a6f6713d93e0b6c235f922ab785ce8a0d41521b98be7c93b93393c8de",
+   "split": "B"
+  },
+  {
+   "file": "receipt_transport_0054.jpg",
+   "category": "transport",
+   "nameSHA256": "c1090f2914b620e8b9a5f749d084169298a38d14dea977a893d2995079b03260",
+   "imageSHA256": "37c496b06087968f36928b8b07c7efa3c0792f2a785d012190381c7ead6dac98",
+   "split": "B"
+  },
+  {
+   "file": "receipt_transport_0095.jpg",
+   "category": "transport",
+   "nameSHA256": "d6a737672b6537597366d31ba2c1b4864c33f4337e1c274fc55978e424d5f96b",
+   "imageSHA256": "824bef583aa93417ca391268a93f21fc91cef7af4e72a2f9a81b4f5711ab54ac",
+   "split": "B"
+  },
+  {
+   "file": "receipt_transport_0075.jpg",
+   "category": "transport",
+   "nameSHA256": "f6c99586b41fc519434c86a3e15fc67820d245bd209db8f399734782db7f88d8",
+   "imageSHA256": "00e4fffb2f3d1093674c2a0417f05a6736f271d516ee4206fd481b4556d79912",
+   "split": "B"
+  }
+ ]
+}
