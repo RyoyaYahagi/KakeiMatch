@@ -1,0 +1,1765 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KakeiMatch 照合エンジンの「順位付けの工夫」— 2冊の日記の線結び</title>
+<style>
+  :root {
+    --paper: #faf8f4;
+    --surface: #ffffff;
+    --surface-soft: #f3efe7;
+    --ink: #1e2433;
+    --ink-soft: #4c5569;
+    --ink-muted: #6f788c;
+    --line: #e4ded3;
+    --line-strong: #cfc6b6;
+    --card-diary: #2f55d4;
+    --card-diary-bg: #eef2ff;
+    --ledger-diary: #0f766e;
+    --ledger-diary-bg: #ecfdf5;
+    --auto-ok: #15803d;
+    --auto-ok-bg: #dcfce7;
+    --review-warn: #b45309;
+    --review-warn-bg: #fef3c7;
+    --promo: #c2410c;
+    --promo-bg: #ffedd5;
+    --danger: #be123c;
+    --danger-bg: #ffe4e6;
+    --radius: 16px;
+    --radius-sm: 10px;
+    --shadow: 0 6px 24px rgba(30, 36, 51, 0.06);
+  }
+
+  * { box-sizing: border-box; }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", sans-serif;
+    background: var(--paper);
+    color: var(--ink);
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Header & Nav */
+  .hero {
+    background: linear-gradient(160deg, #fffdf9 0%, #f4efe6 100%);
+    border-bottom: 1px solid var(--line);
+    padding: 44px 20px 34px;
+  }
+
+  .hero-inner {
+    max-width: 960px;
+    margin: 0 auto;
+  }
+
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--card-diary);
+    background: var(--card-diary-bg);
+    padding: 5px 12px;
+    border-radius: 999px;
+    margin-bottom: 14px;
+  }
+
+  h1 {
+    margin: 0 0 12px;
+    font-size: clamp(26px, 4vw, 38px);
+    line-height: 1.28;
+    letter-spacing: -0.02em;
+  }
+
+  .hero-lead {
+    margin: 0 0 22px;
+    font-size: 16px;
+    color: var(--ink-soft);
+    max-width: 720px;
+  }
+
+  .metaphor-banner {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    gap: 14px;
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+    box-shadow: var(--shadow);
+  }
+
+  .diary-badge {
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    border: 1.5px solid transparent;
+  }
+
+  .diary-badge.card {
+    background: var(--card-diary-bg);
+    border-color: #c7d2fe;
+  }
+
+  .diary-badge.ledger {
+    background: var(--ledger-diary-bg);
+    border-color: #99f6e4;
+  }
+
+  .diary-badge strong {
+    display: block;
+    font-size: 15px;
+    margin-bottom: 2px;
+  }
+
+  .diary-badge.card strong { color: var(--card-diary); }
+  .diary-badge.ledger strong { color: var(--ledger-diary); }
+
+  .diary-badge span {
+    font-size: 13px;
+    color: var(--ink-soft);
+  }
+
+  .metaphor-connector {
+    text-align: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    padding: 0 4px;
+  }
+
+  .metaphor-connector .line-icon {
+    display: block;
+    font-size: 20px;
+    color: var(--promo);
+    line-height: 1.1;
+  }
+
+  /* Sticky TOC */
+  .toc-wrap {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(250, 248, 244, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .toc {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .toc::-webkit-scrollbar { display: none; }
+
+  .toc a {
+    flex: 0 0 auto;
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-soft);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    padding: 6px 12px;
+    border-radius: 999px;
+    transition: all 0.2s ease;
+  }
+
+  .toc a:hover, .toc a.active {
+    background: var(--ink);
+    color: #fff;
+    border-color: var(--ink);
+  }
+
+  /* Main Container */
+  main {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 32px 20px 72px;
+    display: flex;
+    flex-direction: column;
+    gap: 36px;
+  }
+
+  .section-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 28px 28px 30px;
+    box-shadow: var(--shadow);
+    scroll-margin-top: 68px;
+  }
+
+  .section-header {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 20px;
+    border-bottom: 1px dashed var(--line-strong);
+    padding-bottom: 14px;
+  }
+
+  .section-num {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--ink);
+    color: #fff;
+    font-weight: 800;
+    font-size: 15px;
+  }
+
+  .section-header h2 {
+    margin: 0;
+    font-size: clamp(19px, 2.6vw, 24px);
+    line-height: 1.35;
+  }
+
+  /* 3-tier structure blocks */
+  .tier {
+    margin-bottom: 22px;
+  }
+  .tier:last-child {
+    margin-bottom: 0;
+  }
+
+  .tier-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    padding: 3px 10px;
+    border-radius: 6px;
+    margin-bottom: 10px;
+  }
+
+  .tier-summary .tier-label {
+    background: #fef3c7;
+    color: #92400e;
+  }
+
+  .tier-visual .tier-label {
+    background: #e0e7ff;
+    color: #3730a3;
+  }
+
+  .tier-exact .tier-label {
+    background: #f1f5f9;
+    color: #334155;
+  }
+
+  .summary-box {
+    background: #fffdf7;
+    border-left: 4px solid #f59e0b;
+    padding: 14px 18px;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    font-size: 16px;
+    font-weight: 500;
+  }
+
+  .summary-box strong {
+    color: #92400e;
+  }
+
+  /* Interactive Stage */
+  .stage {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 18px;
+  }
+
+  .stage-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .btn-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  button.ctrl-btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 700;
+    padding: 7px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+
+  button.ctrl-btn:hover:not(:disabled) {
+    background: var(--surface-soft);
+    border-color: var(--ink);
+  }
+
+  button.ctrl-btn.primary {
+    background: var(--ink);
+    color: #fff;
+    border-color: var(--ink);
+  }
+
+  button.ctrl-btn.primary:hover:not(:disabled) {
+    background: #334155;
+  }
+
+  button.ctrl-btn.toggle-on {
+    background: var(--card-diary);
+    color: #fff;
+    border-color: var(--card-diary);
+  }
+
+  button.ctrl-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .step-indicator {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    padding: 4px 10px;
+    border-radius: 999px;
+  }
+
+  .stage-caption {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: 12px 15px;
+    font-size: 14px;
+    color: var(--ink);
+    margin-bottom: 14px;
+    min-height: 54px;
+    transition: background 0.25s ease;
+  }
+
+  .stage-canvas {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: 18px;
+    overflow: hidden;
+  }
+
+  /* Exact technical box */
+  .exact-box {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: var(--radius-sm);
+    padding: 16px 18px;
+    font-size: 14px;
+    color: #334155;
+  }
+
+  .exact-box p {
+    margin: 0 0 10px;
+  }
+  .exact-box p:last-child { margin-bottom: 0; }
+
+  .exact-box ul {
+    margin: 8px 0 10px;
+    padding-left: 20px;
+  }
+  .exact-box li {
+    margin-bottom: 5px;
+  }
+
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.9em;
+    background: #e2e8f0;
+    color: #0f172a;
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  .code-ref {
+    display: inline-block;
+    font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--ink-muted);
+    margin-top: 6px;
+  }
+
+  /* Shared Diary Row Cards */
+  .diary-columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+    align-items: start;
+  }
+
+  .diary-col-title {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .diary-col-title.card { color: var(--card-diary); }
+  .diary-col-title.ledger { color: var(--ledger-diary); }
+
+  .entry-card {
+    border: 1.5px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: #fff;
+    margin-bottom: 8px;
+    transition: all 0.35s ease;
+    position: relative;
+  }
+
+  .entry-card.card-entry {
+    border-left: 4px solid var(--card-diary);
+  }
+  .entry-card.ledger-entry {
+    border-left: 4px solid var(--ledger-diary);
+  }
+
+  .entry-card.faded {
+    opacity: 0.28;
+    transform: translateX(8px);
+    background: #f8fafc;
+    border-style: dashed;
+  }
+
+  .entry-card.kept {
+    border-color: var(--auto-ok);
+    background: #f0fdf4;
+    box-shadow: 0 2px 10px rgba(21, 128, 61, 0.12);
+  }
+
+  .entry-card.highlight-promo {
+    border-color: var(--promo);
+    background: var(--promo-bg);
+  }
+
+  .entry-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 14px;
+  }
+
+  .entry-meta {
+    font-size: 12px;
+    color: var(--ink-muted);
+    margin-top: 3px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .tag {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .tag-ok { background: var(--auto-ok-bg); color: var(--auto-ok); }
+  .tag-warn { background: var(--review-warn-bg); color: var(--review-warn); }
+  .tag-danger { background: var(--danger-bg); color: var(--danger); }
+  .tag-promo { background: var(--promo-bg); color: var(--promo); }
+  .tag-card { background: var(--card-diary-bg); color: var(--card-diary); }
+  .tag-muted { background: #e2e8f0; color: #475569; }
+
+  /* Section 1: Stacked Weight Bars */
+  .bar-group {
+    margin-top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .bar-row-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 6px;
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  .stacked-track {
+    height: 36px;
+    background: #f1f5f9;
+    border-radius: 10px;
+    display: flex;
+    overflow: hidden;
+    border: 1px solid #cbd5e1;
+  }
+
+  .seg {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 800;
+    white-space: nowrap;
+    overflow: hidden;
+    transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
+  }
+
+  .seg-amount { background: #2563eb; }
+  .seg-date { background: #0d9488; }
+  .seg-merchant { background: #7c3aed; }
+  .seg-source { background: #ea580c; }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--ink-soft);
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    display: inline-block;
+  }
+
+  /* Section 3 & 4 SVG Diagrams */
+  .svg-wrap {
+    width: 100%;
+    overflow-x: auto;
+  }
+  svg.diagram {
+    width: 100%;
+    max-width: 780px;
+    height: auto;
+    display: block;
+    margin: 0 auto;
+  }
+  .svg-line {
+    transition: all 0.45s ease;
+  }
+
+  /* Section 5: Ranking Reorder Cards */
+  .rank-list {
+    position: relative;
+    height: 246px;
+    margin-top: 10px;
+  }
+  .rank-item {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 72px;
+    border: 1.5px solid var(--line);
+    border-radius: 12px;
+    background: #fff;
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.3s ease, background 0.3s ease;
+  }
+  .rank-pos {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: var(--surface-soft);
+    color: var(--ink);
+    font-weight: 800;
+    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+  .rank-item.is-first .rank-pos {
+    background: var(--promo);
+    color: #fff;
+  }
+  .rank-item.is-promoted {
+    border-color: var(--promo);
+    background: #fff7ed;
+    box-shadow: 0 4px 14px rgba(234, 88, 12, 0.14);
+  }
+
+  /* Section 6: Warp Counter */
+  .calendar-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .day-box {
+    border: 1.5px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: #fff;
+    transition: all 0.35s ease;
+  }
+  .day-box.target { border-color: var(--card-diary); background: var(--card-diary-bg); }
+  .day-box.rival { border-color: var(--danger); background: var(--danger-bg); }
+  .day-box.removed-rival { border-color: var(--danger); border-style: dashed; background: #fff1f2; opacity: 0.85; }
+
+  .warp-status {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    transition: all 0.3s ease;
+  }
+  .warp-status.ok { background: var(--auto-ok-bg); color: var(--auto-ok); }
+  .warp-status.ng { background: var(--danger-bg); color: var(--danger); }
+
+  /* Section 7: Threshold Wall */
+  .threshold-meter {
+    position: relative;
+    margin: 26px 0 14px;
+  }
+  .meter-track {
+    height: 42px;
+    background: #f1f5f9;
+    border-radius: 12px;
+    border: 1px solid #cbd5e1;
+    display: flex;
+    overflow: hidden;
+    position: relative;
+  }
+  .threshold-line {
+    position: absolute;
+    left: 88%;
+    top: -12px;
+    bottom: -12px;
+    width: 3px;
+    background: var(--danger);
+    z-index: 4;
+  }
+  .threshold-label {
+    position: absolute;
+    left: 88%;
+    top: -32px;
+    transform: translateX(-50%);
+    background: var(--danger);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .meter-ticks {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--ink-muted);
+    margin-top: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  /* Summary Grid at Bottom */
+  .recap-card {
+    background: #1e2433;
+    color: #f8fafc;
+    border-radius: 20px;
+    padding: 26px 28px;
+  }
+  .recap-card h2 {
+    margin: 0 0 14px;
+    font-size: 20px;
+    color: #fff;
+  }
+  .recap-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 12px;
+  }
+  .recap-item {
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    padding: 12px 14px;
+    font-size: 13px;
+  }
+  .recap-item strong {
+    display: block;
+    color: #fde68a;
+    margin-bottom: 4px;
+    font-size: 14px;
+  }
+
+  footer {
+    text-align: center;
+    padding: 24px 20px 44px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  @media (max-width: 720px) {
+    .metaphor-banner { grid-template-columns: 1fr; text-align: center; }
+    .diary-columns { grid-template-columns: 1fr; }
+    .section-card { padding: 20px 18px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero-inner">
+    <div class="eyebrow">KakeiMatch 照合エンジン解説 ・ ruleVersion 1.2.5</div>
+    <h1>「2冊の日記の線結び」の<br>順位付けに隠された7つの工夫</h1>
+    <p class="hero-lead">
+      カード明細と家計簿をつき合わせる照合エンジンには、「どれを自動確定してよいか」「迷う候補をどの順で見せるか」をめぐる細かな工夫が詰まっています。ここでは照合エンジン全体ではなく、<strong>順位付けと自動判定の境目にある7つの設計</strong>だけに絞って紐解きます。
+    </p>
+    <div class="metaphor-banner" aria-label="統一比喩の説明">
+      <div class="diary-badge card">
+        <strong>左：カード明細の日記</strong>
+        <span>カード会社が記録した日記（<code>statements</code>）。店名が英字や略称になりやすい。</span>
+      </div>
+      <div class="metaphor-connector">
+        <span class="line-icon">↔</span>
+        線で結ぶ
+      </div>
+      <div class="diary-badge ledger">
+        <strong>右：家計簿の日記</strong>
+        <span>自分でつけた家計簿・レシートの日記（<code>receipts</code>）。店名は「いつものスーパー」など自由。</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<nav class="toc-wrap" aria-label="目次">
+  <div class="toc" id="toc">
+    <a href="#sec1">1. 2種類のスコア</a>
+    <a href="#sec2">2. 店名で絞らない</a>
+    <a href="#sec3">3. 相互1位＋差0.15</a>
+    <a href="#sec4">4. 全体の線結び</a>
+    <a href="#sec5">5. 推しは先頭表示だけ</a>
+    <a href="#sec6">6. 店名免除の1組条件</a>
+    <a href="#sec7">7. 店名0の壁(0.88)</a>
+  </div>
+</nav>
+
+<main>
+
+  <!-- ==================== SECTION 1 ==================== -->
+  <section class="section-card" id="sec1">
+    <div class="section-header">
+      <span class="section-num">1</span>
+      <h2>スコアは2種類ある（自動判定用と、順位・表示用）</h2>
+    </div>
+
+    <div class="tier tier-summary">
+      <div class="tier-label">ひとことで</div>
+      <div class="summary-box">
+        2冊の日記を線で結ぶとき、<strong>「勝手に線を確定していいか」を測るものさし</strong>と、<strong>「人間が見る候補を並べる」ものさし</strong>の2本を使い分けています。とくに並べる用のものさしは、食い違いやすい<strong>お店の名前の配点をぐっと小さく（5%）</strong>して、代わりに<strong>「同じカードで払った記録か（25%）」</strong>を大きく評価します。
+      </div>
+    </div>
+
+    <div class="tier tier-visual">
+      <div class="tier-label">図・アニメ</div>
+      <div class="stage">
+        <div class="stage-controls">
+          <div class="btn-group">
+            <button class="ctrl-btn" id="s1-prev">← 戻る</button>
+            <button class="ctrl-btn primary" id="s1-next">次へ →</button>
+            <button class="ctrl-btn" id="s1-reset">最初へ</button>
+            <button class="ctrl-btn toggle-on" id="s1-source-toggle">支払い元一致：ON</button>
+          </div>
+          <span class="step-indicator" id="s1-step-label">Step 1 / 3</span>
+        </div>
+        <div class="stage-caption" id="s1-caption"></div>
+        <div class="stage-canvas">
+          <div class="diary-columns" style="margin-bottom: 14px;">
+            <div class="entry-card card-entry" style="margin-bottom:0;">
+              <div class="entry-top"><span>VPASS ｶﾌｪﾄｳｷｮｳ</span><span>500円</span></div>
+              <div class="entry-meta"><span>3月10日</span><span class="tag tag-card">三井住友カード明細</span></div>
+            </div>
+            <div class="entry-card ledger-entry" style="margin-bottom:0;">
+              <div class="entry-top"><span>カフェ</span><span>500円</span></div>
+              <div class="entry-meta"><span>3月10日</span><span class="tag tag-ok" id="s1-ledger-source">三井住友カード口座</span></div>
+            </div>
+          </div>
+
+          <div class="bar-group">
+            <div>
+              <div class="bar-row-head">
+                <span>自動判定用 <code>autoScore</code>（勝手に確定していいか）</span>
+                <span id="s1-auto-val">—</span>
+              </div>
+              <div class="stacked-track">
+                <div class="seg seg-amount" id="s1-a-amt" style="width:0%"></div>
+                <div class="seg seg-date" id="s1-a-date" style="width:0%"></div>
+                <div class="seg seg-merchant" id="s1-a-mer" style="width:0%"></div>
+              </div>
+            </div>
+
+            <div>
+              <div class="bar-row-head">
+                <span>順位・表示用 <code>score</code>（候補を並べる順番）</span>
+                <span id="s1-rev-val">—</span>
+              </div>
+              <div class="stacked-track">
+                <div class="seg seg-amount" id="s1-r-amt" style="width:0%"></div>
+                <div class="seg seg-date" id="s1-r-date" style="width:0%"></div>
+                <div class="seg seg-merchant" id="s1-r-mer" style="width:0%"></div>
+                <div class="seg seg-source" id="s1-r-src" style="width:0%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background:#2563eb"></span>金額 (両者とも 0.55)</span>
+            <span class="legend-item"><span class="swatch" style="background:#0d9488"></span>日付 (自動 0.25 / 順位 0.15)</span>
+            <span class="legend-item"><span class="swatch" style="background:#7c3aed"></span>商店名 (自動 0.20 / 順位 0.05)</span>
+            <span class="legend-item"><span class="swatch" style="background:#ea580c"></span>支払い元一致 (順位のみ +0.25)</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tier tier-exact">
+      <div class="tier-label">正確には</div>
+      <div class="exact-box">
+        <p><code>KMReconciliationEngine.run</code> は各候補ペアに対して2つのスコアを独立に計算します。</p>
+        <ul>
+          <li><strong>自動判定用 <code>autoScore</code></strong> ＝ <code>amountScore × 0.55 + dateScore × 0.25 + autoMerchantScore × 0.20</code>（最大 1.00）。ここに支払い元一致の直接加点はありません。</li>
+          <li><strong>順位・表示用 <code>score</code></strong> ＝ <code>amountScore × 0.55 + dateScore × 0.15 + merchantScore × 0.05 + (sameSource ? 0.25 : 0)</code>（最大 1.00）。</li>
+          <li>さらに商店名類似度も、順位用の <code>similarity</code> だけ <code>forReview: true</code> でひらがなをカタカナに揃えてからバイグラム類似度（Dice係数）を計算しますが、自動判定用の <code>merchantAutoSimilarity</code> ではひらがな変換を行いません。</li>
+        </ul>
+        <span class="code-ref">根拠: apps/ios/KakeiMatch/Data/Reconciliation/ReconciliationEngine.swift (L66–89, L141–154)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SECTION 2 ==================== -->
+  <section class="section-card" id="sec2">
+    <div class="section-header">
+      <span class="section-num">2</span>
+      <h2>候補の母集団は「商店名」で絞らない</h2>
+    </div>
+
+    <div class="tier tier-summary">
+      <div class="tier-label">ひとことで</div>
+      <div class="summary-box">
+        カード明細の店名は暗号のように別名になることがよくあります。だから最初に候補を集めるときは、<strong>「日付の近さ」と「金額の近さ」だけでふるいにかけ、お店の名前が1文字も合っていなくても候補に残します</strong>。
+      </div>
+    </div>
+
+    <div class="tier tier-visual">
+      <div class="tier-label">図・アニメ</div>
+      <div class="stage">
+        <div class="stage-controls">
+          <div class="btn-group">
+            <button class="ctrl-btn" id="s2-prev">← 戻る</button>
+            <button class="ctrl-btn primary" id="s2-next">次へ →</button>
+            <button class="ctrl-btn" id="s2-reset">最初へ</button>
+          </div>
+          <span class="step-indicator" id="s2-step-label">Step 1 / 4</span>
+        </div>
+        <div class="stage-caption" id="s2-caption"></div>
+        <div class="stage-canvas">
+          <div class="diary-columns">
+            <div>
+              <div class="diary-col-title card">カード明細の日記（基準の1行）</div>
+              <div class="entry-card card-entry">
+                <div class="entry-top"><span>SUPERMARKET TKY</span><span>1,280円</span></div>
+                <div class="entry-meta">
+                  <span>3月10日</span>
+                  <span>日付枠: 3/3〜3/17 (±7日)</span>
+                  <span>金額許容差: 100円 (max(100円, 38.4円))</span>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="diary-col-title ledger">家計簿の日記（5つの記録）</div>
+              <div id="s2-list">
+                <div class="entry-card ledger-entry" data-id="1">
+                  <div class="entry-top"><span>いつものスーパー</span><span>1,280円</span></div>
+                  <div class="entry-meta"><span>3月11日 (1日差)</span><span>金額差 0円</span><span class="tag tag-muted">店名一致 0%</span></div>
+                </div>
+                <div class="entry-card ledger-entry" data-id="2">
+                  <div class="entry-top"><span>スーパー</span><span>1,250円</span></div>
+                  <div class="entry-meta"><span>3月15日 (5日差)</span><span>金額差 30円</span><span class="tag tag-muted">店名一致 0%</span></div>
+                </div>
+                <div class="entry-card ledger-entry" data-id="3">
+                  <div class="entry-top"><span>SUPERMARKET TKY</span><span>1,280円</span></div>
+                  <div class="entry-meta"><span>3月25日 (15日差)</span><span>金額差 0円</span><span class="tag tag-ok">店名一致 100%</span></div>
+                </div>
+                <div class="entry-card ledger-entry" data-id="4">
+                  <div class="entry-top"><span>SUPERMARKET TKY</span><span>2,500円</span></div>
+                  <div class="entry-meta"><span>3月10日 (0日差)</span><span>金額差 1,220円</span><span class="tag tag-ok">店名一致 100%</span></div>
+                </div>
+                <div class="entry-card ledger-entry" data-id="5">
+                  <div class="entry-top"><span>お昼ごはん</span><span>1,280円</span></div>
+                  <div class="entry-meta"><span>3月12日 (2日差)</span><span>金額差 0円</span><span class="tag tag-muted">店名一致 0%</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tier tier-exact">
+      <div class="tier-label">正確には</div>
+      <div class="exact-box">
+        <p>購入明細（<code>statement.kind == .purchase</code>）に対する候補生成ループのフィルタ条件は次の2つだけです（除外済みID・却下済みペアを除く）。</p>
+        <ul>
+          <li><strong>日付範囲</strong>：明細日の前後7日以内（<code>candidateWindow = 7</code>、<code>offset in -7...7</code>）。</li>
+          <li><strong>金額許容差</strong>：<code>delta = abs(statement.amountYen - receipt.amountYen)</code> が <code>tolerance = max(100, statement.amountYen × 0.03)</code> 以下であること（<code>amountTolerance = 100</code>, <code>amountRatio = 0.03</code>）。</li>
+        </ul>
+        <p><code>candidateMerchantThreshold = 0.7</code> という定数はありますが、候補を弾く条件には使われず、<code>reasons</code> に <code>"merchant_similar"</code> を付ける判定だけに用いられます。</p>
+        <span class="code-ref">根拠: ReconciliationEngine.swift (L15–19, L130–140, L156) / LocalReconciliation.swift (L72–76)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SECTION 3 ==================== -->
+  <section class="section-card" id="sec3">
+    <div class="section-header">
+      <span class="section-num">3</span>
+      <h2>自動一致の本当の門番は「相互1位＋2位との差（マージン）」</h2>
+    </div>
+
+    <div class="tier tier-summary">
+      <div class="tier-label">ひとことで</div>
+      <div class="summary-box">
+        点数が100点満点でも、すぐ後ろに98点のそっくりなライバルがいたら、自動で線を引いてはいけません。自動一致の本当の門番は、<strong>「お互いに相手が1位（両想い）」であり、しかも「どちら側から見ても2位を0.15点以上ぶっちぎっている」</strong>ことです。
+      </div>
+    </div>
+
+    <div class="tier tier-visual">
+      <div class="tier-label">図・アニメ</div>
+      <div class="stage">
+        <div class="stage-controls">
+          <div class="btn-group">
+            <button class="ctrl-btn" id="s3-prev">← 戻る</button>
+            <button class="ctrl-btn primary" id="s3-next">次へ →</button>
+            <button class="ctrl-btn" id="s3-reset">最初へ</button>
+          </div>
+          <span class="step-indicator" id="s3-step-label">Step 1 / 4</span>
+        </div>
+        <div class="stage-caption" id="s3-caption"></div>
+        <div class="stage-canvas">
+          <div class="svg-wrap">
+            <svg class="diagram" viewBox="0 0 760 240" id="s3-svg" role="img" aria-label="相互1位とマージンの判定図">
+              <!-- Left Column -->
+              <text x="110" y="24" text-anchor="middle" font-size="13" font-weight="800" fill="#2f55d4">カード明細の日記</text>
+              <rect x="20" y="42" width="180" height="68" rx="10" fill="#eef2ff" stroke="#2f55d4" stroke-width="2"/>
+              <text x="110" y="68" text-anchor="middle" font-size="14" font-weight="700" fill="#1e2433">明細A: コンビニ</text>
+              <text x="110" y="90" text-anchor="middle" font-size="12" fill="#4c5569">3/10 ・ 350円</text>
+
+              <g id="s3-stmt-b" style="transition: opacity 0.4s ease;">
+                <rect x="20" y="138" width="180" height="68" rx="10" fill="#eef2ff" stroke="#94a3b8" stroke-width="1.5"/>
+                <text x="110" y="164" text-anchor="middle" font-size="14" font-weight="700" fill="#1e2433">明細B: コンビニ</text>
+                <text x="110" y="186" text-anchor="middle" font-size="12" fill="#4c5569">3/10 ・ 350円</text>
+              </g>
+
+              <!-- Right Column -->
+              <text x="650" y="24" text-anchor="middle" font-size="13" font-weight="800" fill="#0f766e">家計簿の日記</text>
+              <rect x="560" y="42" width="180" height="68" rx="10" fill="#ecfdf5" stroke="#0f766e" stroke-width="2"/>
+              <text x="650" y="68" text-anchor="middle" font-size="14" font-weight="700" fill="#1e2433">家計簿1: コンビニ</text>
+              <text x="650" y="90" text-anchor="middle" font-size="12" fill="#4c5569">3/10 ・ 350円</text>
+
+              <g id="s3-rec-2" style="transition: opacity 0.4s ease;">
+                <rect x="560" y="138" width="180" height="68" rx="10" fill="#ecfdf5" stroke="#94a3b8" stroke-width="1.5"/>
+                <text x="650" y="164" text-anchor="middle" font-size="14" font-weight="700" fill="#1e2433" id="s3-rec-2-title">家計簿2: コンビニ</text>
+                <text x="650" y="186" text-anchor="middle" font-size="12" fill="#4c5569" id="s3-rec-2-sub">3/11 ・ 350円</text>
+              </g>
+
+              <!-- Lines -->
+              <line id="s3-line-a1" x1="200" y1="76" x2="560" y2="76" stroke="#15803d" stroke-width="4" class="svg-line"/>
+              <line id="s3-line-a2" x1="200" y1="84" x2="560" y2="172" stroke="#f59e0b" stroke-width="2.5" stroke-dasharray="6,5" class="svg-line"/>
+              <line id="s3-line-b1" x1="200" y1="172" x2="560" y2="84" stroke="#be123c" stroke-width="3" stroke-dasharray="6,5" class="svg-line"/>
+
+              <!-- Score labels on lines -->
+              <g id="s3-lbl-a1">
+                <rect x="332" y="54" width="96" height="24" rx="12" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>
+                <text x="380" y="70" text-anchor="middle" font-size="12" font-weight="800" fill="#15803d" id="s3-lbl-a1-text">auto 1.00</text>
+              </g>
+              <g id="s3-lbl-a2">
+                <rect x="405" y="135" width="96" height="24" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.5"/>
+                <text x="453" y="151" text-anchor="middle" font-size="12" font-weight="800" fill="#b45309" id="s3-lbl-a2-text">2位: 0.97</text>
+              </g>
+              <g id="s3-lbl-b1">
+                <rect x="260" y="135" width="98" height="24" rx="12" fill="#ffffff" stroke="#be123c" stroke-width="1.5"/>
+                <text x="309" y="151" text-anchor="middle" font-size="12" font-weight="800" fill="#be123c" id="s3-lbl-b1-text">B→1: 1.00</text>
+              </g>
+
+              <!-- Gate Badge -->
+              <g id="s3-gate" transform="translate(275, 194)">
+                <rect width="210" height="36" rx="18" fill="#dcfce7" stroke="#15803d" stroke-width="2" id="s3-gate-bg"/>
+                <text x="105" y="23" text-anchor="middle" font-size="13" font-weight="800" fill="#15803d" id="s3-gate-text">判定中…</text>
+              </g>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tier tier-exact">
+      <div class="tier-label">正確には</div>
+      <div class="exact-box">
+        <p>自動一致（<code>matchedStatements</code> / <code>matchedReceipts</code> への登録）は、絶対条件 <code>strong</code> に加えて、以下の3条件をすべて満たしたときだけ成立します。</p>
+        <ul>
+          <li><strong>相互1位</strong>：<code>byStatement[statement.id].first</code> の相手 <code>top.receiptId</code> について、<code>byReceipt[top.receiptId].first?.statementId == statement.id</code> であること（どちらも <code>autoScore</code> 降順でソート）。</li>
+          <li><strong>両側のマージン</strong>：明細側の <code>margin(top, choices.dropFirst().first) &gt;= 0.15</code> <strong>かつ</strong> 家計簿側の <code>margin(receiptTop, receiptChoices.dropFirst().first) &gt;= 0.15</code>（<code>marginThreshold = 0.15</code>、2位がいなければ 2位スコアは 0 扱い）。</li>
+          <li><strong>絶対条件 <code>strong</code></strong>：<code>delta == 0</code>、<code>days &lt;= 2</code>、<code>autoSimilarity &gt;= 0.72 || aliasMatch</code>、<code>autoScore &gt;= 0.88</code>（設定有効時はさらに <code>sameSource</code>）。</li>
+        </ul>
+        <span class="code-ref">根拠: ReconciliationEngine.swift (L21–22, L165–183, L236)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SECTION 4 ==================== -->
+  <section class="section-card" id="sec4">
+    <div class="section-header">
+      <span class="section-num">4</span>
+      <h2>要確認ペアの奪い合いは「全体の線結び」で解く（確定済みは固定）</h2>
+    </div>
+
+    <div class="tier tier-summary">
+      <div class="tier-label">ひとことで</div>
+      <div class="summary-box">
+        自動一致できなかった「要確認」の行どうしが同じ家計簿を取り合うとき、1行ずつ勝手に決めるとチグハグになります。そこで<strong>すでに確定した線はカギをかけて動かさず</strong>、残った行だけで<strong>「全体の点数の合計がいちばん高くなる1対1の線結び」</strong>をまとめて解きます。
+      </div>
+    </div>
+
+    <div class="tier tier-visual">
+      <div class="tier-label">図・アニメ</div>
+      <div class="stage">
+        <div class="stage-controls">
+          <div class="btn-group">
+            <button class="ctrl-btn" id="s4-prev">← 戻る</button>
+            <button class="ctrl-btn primary" id="s4-next">次へ →</button>
+            <button class="ctrl-btn" id="s4-reset">最初へ</button>
+          </div>
+          <span class="step-indicator" id="s4-step-label">Step 1 / 4</span>
+        </div>
+        <div class="stage-caption" id="s4-caption"></div>
+        <div class="stage-canvas">
+          <div class="svg-wrap">
+            <svg class="diagram" viewBox="0 0 760 285" role="img" aria-label="二部マッチングによる全体の割り当て図">
+              <!-- Fixed Pair at top -->
+              <rect x="20" y="16" width="185" height="58" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+              <text x="112" y="40" text-anchor="middle" font-size="13" font-weight="700" fill="#475569">🔒 確定済み明細X</text>
+              <text x="112" y="59" text-anchor="middle" font-size="11" fill="#64748b">自動一致 / 解決済み</text>
+
+              <rect x="555" y="16" width="185" height="58" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+              <text x="647" y="40" text-anchor="middle" font-size="13" font-weight="700" fill="#475569">🔒 確定済み家計簿X</text>
+              <text x="647" y="59" text-anchor="middle" font-size="11" fill="#64748b">グラフから除外・固定</text>
+
+              <line x1="205" y1="45" x2="555" y2="45" stroke="#64748b" stroke-width="3" stroke-dasharray="4,4"/>
+              <rect x="315" y="32" width="130" height="24" rx="12" fill="#e2e8f0"/>
+              <text x="380" y="48" text-anchor="middle" font-size="11" font-weight="800" fill="#334155">固定（動かさない）</text>
+
+              <!-- Separator -->
+              <line x1="20" y1="92" x2="740" y2="92" stroke="#e4ded3" stroke-width="1.5" stroke-dasharray="5,5"/>
+              <text x="380" y="109" text-anchor="middle" font-size="11" font-weight="700" fill="#6f788c">▼ 残った「要確認」だけで二部マッチングを解く ▼</text>
+
+              <!-- Undecided Left -->
+              <rect x="20" y="122" width="185" height="60" rx="10" fill="#eef2ff" stroke="#2f55d4" stroke-width="2"/>
+              <text x="112" y="147" text-anchor="middle" font-size="14" font-weight="700" fill="#1e2433">要確認 明細A</text>
+              <text x="112" y="166" text-anchor="middle" font-size="11" fill="#4c5569">3/10 ・ 1,000円</text>
+
+              <rect x="20" y="206" width="185" height="60" rx="10" fill="#eef2ff" stroke="#2f55d4" stroke-width="2"/>
+              <text x="112" y="231" text-anchor="middle" font-size="14" font-weight="700" fill="#1e2433">要確認 明細B</text>
+              <text x="112" y="250" text-anchor="middle" font-size="11" fill="#4c5569">3/10 ・ 1,000円</text>
+
+              <!-- Undecided Right -->
+              <rect x="555" y="122" width="185" height="60" rx="10" fill="#ecfdf5" stroke="#0f766e" stroke-width="2"/>
+              <text x="647" y="147" text-anchor="middle" font-size="14" font-weight="700" fill="#1e2433">家計簿1</text>
+              <text x="647" y="166" text-anchor="middle" font-size="11" fill="#4c5569">AもBも欲しがる人気者</text>
+
+              <rect x="555" y="206" width="185" height="60" rx="10" fill="#ecfdf5" stroke="#0f766e" stroke-width="2"/>
+              <text x="647" y="231" text-anchor="middle" font-size="14" font-weight="700" fill="#1e2433">家計簿2</text>
+              <text x="647" y="250" text-anchor="middle" font-size="11" fill="#4c5569">Aとは高得点・Bとは低め</text>
+
+              <!-- Edges -->
+              <line id="s4-e-a1" x1="205" y1="152" x2="555" y2="152" stroke="#cbd5e1" stroke-width="2.5" class="svg-line"/>
+              <line id="s4-e-a2" x1="205" y1="160" x2="555" y2="230" stroke="#cbd5e1" stroke-width="2.5" class="svg-line"/>
+              <line id="s4-e-b1" x1="205" y1="230" x2="555" y2="160" stroke="#cbd5e1" stroke-width="2.5" class="svg-line"/>
+              <line id="s4-e-b2" x1="205" y1="236" x2="555" y2="236" stroke="#cbd5e1" stroke-width="2.5" class="svg-line"/>
+
+              <!-- Edge weights -->
+              <g id="s4-w-a1"><rect x="348" y="138" width="64" height="22" rx="11" fill="#fff" stroke="#94a3b8"/><text x="380" y="153" text-anchor="middle" font-size="11" font-weight="800" fill="#334155">0.90</text></g>
+              <g id="s4-w-a2"><rect x="260" y="178" width="64" height="22" rx="11" fill="#fff" stroke="#94a3b8"/><text x="292" y="193" text-anchor="middle" font-size="11" font-weight="800" fill="#334155">0.85</text></g>
+              <g id="s4-w-b1"><rect x="436" y="178" width="64" height="22" rx="11" fill="#fff" stroke="#94a3b8"/><text x="468" y="193" text-anchor="middle" font-size="11" font-weight="800" fill="#334155">0.86</text></g>
+              <g id="s4-w-b2"><rect x="348" y="226" width="64" height="22" rx="11" fill="#fff" stroke="#94a3b8"/><text x="380" y="241" text-anchor="middle" font-size="11" font-weight="800" fill="#334155">0.40</text></g>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tier tier-exact">
+      <div class="tier-label">正確には</div>
+      <div class="exact-box">
+        <p><code>computeReviewAssignment</code> は、自動一致済みペア（<code>matchedStatements</code> / <code>matchedReceipts</code>）と手動扱い明細（<code>manualStatementIds</code>）を除外した「未決定の購入明細」と「未決定の家計簿」だけで二部グラフを作ります。</p>
+        <ul>
+          <li>辺の重みには順位用スコア <code>score</code> を整数化した <code>reviewWeight(score) = round(score × 1,000,000)</code> を使います。</li>
+          <li>連結成分ごとに分割し、<code>KMReconciliationAssignment.lexicographicAssignment</code>（内部でハンガリアン法 <code>hungarian</code> を実行＋UTF-8辞書順タイブレーク）で合計重みが最大となる1対1割り当てを求めます。</li>
+          <li>ユーザーが過去に確定したペアも、<code>LocalReconciliation.calculate()</code> の段階で <code>excludedStatementIds</code> / <code>excludedReceiptIds</code> に含まれるため、確定済みペアが後から崩れることはありません。また、1件確定・却下するたびに <code>ReconciliationModel.perform</code> が再照合を走らせます。</li>
+        </ul>
+        <span class="code-ref">根拠: ReconciliationEngine.swift (L238–337) / Assignment.swift (L9–136) / LocalReconciliation.swift (L117–135) / ReconciliationModel.swift (L200–203)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SECTION 5 ==================== -->
+  <section class="section-card" id="sec5">
+    <div class="section-header">
+      <span class="section-num">5</span>
+      <h2>割り当ての「推し」は表示順の先頭にだけ繰り上がり、自動判定には使われない</h2>
+    </div>
+
+    <div class="tier tier-summary">
+      <div class="tier-label">ひとことで</div>
+      <div class="summary-box">
+        第4節で見つけた「全体ベストの推し」でも、エンジンはそれを使って<strong>自動確定は絶対にしません</strong>。あくまで人間が見る候補3件の中で<strong>「いちばん上にそっと持ち上げるだけ」</strong>。しかも、本来の1位と<strong>0.15点以内の僅差のときだけ</strong>繰り上げます。
+      </div>
+    </div>
+
+    <div class="tier tier-visual">
+      <div class="tier-label">図・アニメ</div>
+      <div class="stage">
+        <div class="stage-controls">
+          <div class="btn-group">
+            <button class="ctrl-btn" id="s5-prev">← 戻る</button>
+            <button class="ctrl-btn primary" id="s5-next">次へ →</button>
+            <button class="ctrl-btn" id="s5-reset">最初へ</button>
+          </div>
+          <span class="step-indicator" id="s5-step-label">Step 1 / 3</span>
+        </div>
+        <div class="stage-caption" id="s5-caption"></div>
+        <div class="stage-canvas">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+            <strong style="font-size:14px;">要確認 明細A の候補リスト（上位3件固定）</strong>
+            <span class="tag tag-warn">ステータス: 要確認（自動一致には絶対にならない）</span>
+          </div>
+          <div class="rank-list" id="s5-list">
+            <div class="rank-item" id="s5-c1" style="transform: translateY(0px);">
+              <div style="display:flex; align-items:center; gap:12px;">
+                <span class="rank-pos" id="s5-p1">1</span>
+                <div>
+                  <div style="font-weight:700; font-size:14px;">家計簿1（スコア本来の1位）</div>
+                  <div style="font-size:12px; color:#6f788c;">明細Bとも取り合っている</div>
+                </div>
+              </div>
+              <strong style="font-size:15px;">score 0.90</strong>
+            </div>
+
+            <div class="rank-item" id="s5-c2" style="transform: translateY(84px);">
+              <div style="display:flex; align-items:center; gap:12px;">
+                <span class="rank-pos" id="s5-p2">2</span>
+                <div>
+                  <div style="font-weight:700; font-size:14px;">家計簿2 <span class="tag tag-promo">★ 全体割り当ての推し</span></div>
+                  <div style="font-size:12px; color:#6f788c;" id="s5-c2-sub">1位との差: 0.05（0.15以内の僅差）</div>
+                </div>
+              </div>
+              <strong style="font-size:15px;" id="s5-c2-score">score 0.85</strong>
+            </div>
+
+            <div class="rank-item" id="s5-c3" style="transform: translateY(168px);">
+              <div style="display:flex; align-items:center; gap:12px;">
+                <span class="rank-pos" id="s5-p3">3</span>
+                <div>
+                  <div style="font-weight:700; font-size:14px;">家計簿3</div>
+                  <div style="font-size:12px; color:#6f788c;">その他の候補</div>
+                </div>
+              </div>
+              <strong style="font-size:15px;">score 0.60</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tier tier-exact">
+      <div class="tier-label">正確には</div>
+      <div class="exact-box">
+        <p><code>computeReviewAssignment</code> は自動一致の確定ループが完全に終わった後（L191）に実行されるため、<code>matchedStatements</code> やステータス（<code>.matched</code> / <code>.needsReview</code>）を一切変更しません。</p>
+        <ul>
+          <li>まず <code>score</code> 降順でソートして上位3件（<code>.prefix(3)</code>）に候補の顔ぶれを固定します。</li>
+          <li>未確定（<code>matched == nil</code>）かつ、割り当て先 <code>assigned</code> がその3件の2位または3位（<code>assignedIndex &gt; 0</code>）に入っており、<strong>先頭との順位用スコア差が <code>0.15</code> 以下（<code>reviewScoreGap(choices[0], choices[assignedIndex]) &lt;= marginThreshold</code>）</strong>のときだけ、<code>choices.insert(choices.remove(at: assignedIndex), at: 0)</code> で先頭へ繰り上げます。</li>
+          <li>差が <code>0.15</code> より大きいときは、素直なスコア順を優先して繰り上げません。</li>
+        </ul>
+        <span class="code-ref">根拠: ReconciliationEngine.swift (L189–217, L246–252) / Assignment.swift (L7–8)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SECTION 6 ==================== -->
+  <section class="section-card" id="sec6">
+    <div class="section-header">
+      <span class="section-num">6</span>
+      <h2>支払い元一致で商店名を無視する特例にも「競合が1組だけ」の条件がある</h2>
+    </div>
+
+    <div class="tier tier-summary">
+      <div class="tier-label">ひとことで</div>
+      <div class="summary-box">
+        「同じカードで払っていて金額も1円違わず同じ」なら、お店の名前が読めなくても<strong>店名チェックを免除して満点扱いする特例（ワープ）</strong>があります。ただし、前後1週間の中で<strong>「その金額の記録が双方ちょうど1件ずつ（ライバル0）」</strong>のときだけ。しかも、人間がライバルを手動で消したあとの「見かけの1件」では発動しません。
+      </div>
+    </div>
+
+    <div class="tier tier-visual">
+      <div class="tier-label">図・アニメ</div>
+      <div class="stage">
+        <div class="stage-controls">
+          <div class="btn-group">
+            <button class="ctrl-btn" id="s6-prev">← 戻る</button>
+            <button class="ctrl-btn primary" id="s6-next">次へ →</button>
+            <button class="ctrl-btn" id="s6-reset">最初へ</button>
+          </div>
+          <span class="step-indicator" id="s6-step-label">Step 1 / 4</span>
+        </div>
+        <div class="stage-caption" id="s6-caption"></div>
+        <div class="stage-canvas">
+          <div class="diary-columns">
+            <div>
+              <div class="diary-col-title card">カード明細（3/10の±7日にある 1,500円）</div>
+              <div class="day-box target">
+                <div class="entry-top"><span>SQ *CAFE</span><span>1,500円</span></div>
+                <div class="entry-meta"><span>3月10日</span><span class="tag tag-card">楽天カード</span></div>
+              </div>
+              <div style="font-size:12px; color:#6f788c; margin-top:8px;">±7日以内の 1,500円 明細カウント: <strong id="s6-stmt-cnt">1件</strong></div>
+            </div>
+            <div>
+              <div class="diary-col-title ledger">家計簿（3/10の±7日にある 1,500円）</div>
+              <div class="day-box target" style="margin-bottom:8px;">
+                <div class="entry-top"><span>コーヒー</span><span>1,500円</span></div>
+                <div class="entry-meta"><span>3月10日</span><span class="tag tag-ok">楽天カード口座</span><span class="tag tag-muted">店名一致 0%</span></div>
+              </div>
+              <div class="day-box rival" id="s6-rival-box" style="display:none;">
+                <div class="entry-top"><span id="s6-rival-title">本屋（同額ライバル）</span><span>1,500円</span></div>
+                <div class="entry-meta"><span>3月14日 (+4日)</span><span class="tag tag-danger" id="s6-rival-tag">別件の1,500円</span></div>
+              </div>
+              <div style="font-size:12px; color:#6f788c; margin-top:8px;">±7日以内の 1,500円 家計簿カウント（除外前）: <strong id="s6-rec-cnt">1件</strong></div>
+            </div>
+          </div>
+
+          <div class="warp-status ok" id="s6-status">
+            <span id="s6-status-text">準備中…</span>
+            <span id="s6-sim-val">autoSimilarity = —</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tier tier-exact">
+      <div class="tier-label">正確には</div>
+      <div class="exact-box">
+        <p><code>autoSimilarity</code> は通常 <code>merchantAutoSimilarity</code> ですが、<code>sameSource &amp;&amp; uniqueExactAmountPair</code> のときだけ <code>1</code> に上書きされます。</p>
+        <ul>
+          <li><code>uniqueExactAmountPair</code> の定義：<code>delta == 0</code> かつ、明細日の ±7日以内の同額家計簿数 <code>exactCount(receiptAmountCounts, day: sday, amount: statement.amountYen) == 1</code> かつ、家計簿日の ±7日以内の同額購入明細数 <code>exactCount(statementAmountCounts, day: rday, amount: receipt.amountYen) == 1</code>。</li>
+          <li>重要な点として、<code>receiptAmountCounts</code> と <code>statementAmountCounts</code> は <strong><code>excludedStatementIds</code> / <code>excludedReceiptIds</code> / <code>rejectedPairs</code> を差し引く前の全入力</strong>から集計されます（L104–119）。除外や却下で競合が減っても特例は発動しません。</li>
+        </ul>
+        <span class="code-ref">根拠: ReconciliationEngine.swift (L104–122, L144–148)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SECTION 7 ==================== -->
+  <section class="section-card" id="sec7">
+    <div class="section-header">
+      <span class="section-num">7</span>
+      <h2>商店名スコアが0だと、金額と日付が完璧でも自動一致の閾値に届かない</h2>
+    </div>
+
+    <div class="tier tier-summary">
+      <div class="tier-label">ひとことで</div>
+      <div class="summary-box">
+        自動一致の合格ラインは<strong>0.88点</strong>。いっぽう、金額（0.55点）と日付（0.25点）がどちらも満点でも、足して<strong>0.80点</strong>にしかなりません。つまり、お店の名前の裏付けがゼロのままでは、<strong>構造的にぜったい自動確定できない</strong>安全設計になっています。
+      </div>
+    </div>
+
+    <div class="tier tier-visual">
+      <div class="tier-label">図・アニメ</div>
+      <div class="stage">
+        <div class="stage-controls">
+          <div class="btn-group">
+            <button class="ctrl-btn" id="s7-prev">← 戻る</button>
+            <button class="ctrl-btn primary" id="s7-next">次へ →</button>
+            <button class="ctrl-btn" id="s7-reset">最初へ</button>
+          </div>
+          <span class="step-indicator" id="s7-step-label">Step 1 / 4</span>
+        </div>
+        <div class="stage-caption" id="s7-caption"></div>
+        <div class="stage-canvas">
+          <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px;">
+            <strong style="font-size:14px;">自動判定用 <code>autoScore</code> の積み上げ</strong>
+            <strong style="font-size:18px;" id="s7-total-text">0.00 / 1.00</strong>
+          </div>
+
+          <div class="threshold-meter">
+            <div class="threshold-label">自動一致ライン 0.88</div>
+            <div class="threshold-line"></div>
+            <div class="meter-track">
+              <div class="seg seg-amount" id="s7-amt" style="width:0%"></div>
+              <div class="seg seg-date" id="s7-date" style="width:0%"></div>
+              <div class="seg seg-merchant" id="s7-mer" style="width:0%"></div>
+            </div>
+            <div class="meter-ticks">
+              <span>0.00</span><span>0.25</span><span>0.50</span><span>0.75</span><span>0.88</span><span>1.00</span>
+            </div>
+          </div>
+
+          <div class="warp-status ng" id="s7-result">
+            <span id="s7-result-text">計算をステップごとに確認しましょう</span>
+            <span id="s7-result-badge">待機中</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tier tier-exact">
+      <div class="tier-label">正確には</div>
+      <div class="exact-box">
+        <p>自動判定スコアの配点と閾値は以下のように設計されています。</p>
+        <ul>
+          <li><code>autoScore = amountScore × 0.55 + dateScore × 0.25 + autoMerchantScore × 0.20</code></li>
+          <li>金額が完全一致（<code>amountScore = 1.0</code>）かつ日付も当日一致（<code>dateScore = 1.0</code>）でも、<code>autoMerchantScore = 0</code> なら <code>autoScore = 0.55 + 0.25 + 0 = 0.80</code>。</li>
+          <li>自動一致には <code>autoScore &gt;= 0.88</code>（<code>autoScoreThreshold</code>）かつ <code>autoSimilarity &gt;= 0.72 || aliasMatch</code>（<code>autoMerchantThreshold</code>）の両方が必要なため、商店名の裏付け（類似度、学習済みエイリアス、または第6節の特例）がない限り、自動一致には決して到達しません。</li>
+        </ul>
+        <span class="code-ref">根拠: ReconciliationEngine.swift (L20–21, L149–154, L178)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== RECAP ==================== -->
+  <section class="recap-card" aria-label="7つの工夫のまとめ">
+    <h2>7つの工夫の全体マップ</h2>
+    <div class="recap-grid">
+      <div class="recap-item"><strong>1. 2本のものさし</strong>自動用は店名20%・順位用は店名5%＋支払い元25%で役割分担。</div>
+      <div class="recap-item"><strong>2. 広い入り口</strong>候補の母集団は±7日と金額差だけ。店名が違っても取りこぼさない。</div>
+      <div class="recap-item"><strong>3. 厳しい自動ゲート</strong>絶対点だけでなく「相互1位＋双方マージン0.15以上」で誤確定を防ぐ。</div>
+      <div class="recap-item"><strong>4. 全体の最適化</strong>確定済みは固定し、残りの要確認だけで二部マッチングを解く。</div>
+      <div class="recap-item"><strong>5. 控えめな繰り上げ</strong>割り当ての推しは自動一致に使わず、0.15以内の僅差だけ1位表示。</div>
+      <div class="recap-item"><strong>6. 安全な店名免除</strong>支払い元一致＋同額特例は、除外前の全入力で1組だけのとき限定。</div>
+      <div class="recap-item"><strong>7. 0.80 vs 0.88 の壁</strong>金額＋日付の満点でも0.80。店名の裏付けなしには自動で閉じない。</div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  KakeiMatch iOS 照合エンジン（<code>ReconciliationEngine.swift</code> / <code>LocalReconciliation.swift</code> / <code>ReconciliationModel.swift</code> / <code>Assignment.swift</code>）の実装に基づく解説ページ
+</footer>
+
+<script>
+(function() {
+  // Helper for stepper binding
+  function bindStepper(prefix, totalSteps, renderFn) {
+    let step = 0;
+    const prevBtn = document.getElementById(prefix + '-prev');
+    const nextBtn = document.getElementById(prefix + '-next');
+    const resetBtn = document.getElementById(prefix + '-reset');
+    const label = document.getElementById(prefix + '-step-label');
+
+    function update() {
+      label.textContent = `Step ${step + 1} / ${totalSteps}`;
+      prevBtn.disabled = step === 0;
+      nextBtn.disabled = step === totalSteps - 1;
+      renderFn(step);
+    }
+
+    prevBtn.addEventListener('click', () => { if (step > 0) { step--; update(); } });
+    nextBtn.addEventListener('click', () => { if (step < totalSteps - 1) { step++; update(); } });
+    resetBtn.addEventListener('click', () => { step = 0; update(); });
+    update();
+    return () => update();
+  }
+
+  // ==================== Section 1 ====================
+  let s1SameSource = true;
+  const s1Toggle = document.getElementById('s1-source-toggle');
+  const s1LedgerSrc = document.getElementById('s1-ledger-source');
+
+  const s1Render = (step) => {
+    const cap = document.getElementById('s1-caption');
+    const aAmt = document.getElementById('s1-a-amt');
+    const aDate = document.getElementById('s1-a-date');
+    const aMer = document.getElementById('s1-a-mer');
+    const rAmt = document.getElementById('s1-r-amt');
+    const rDate = document.getElementById('s1-r-date');
+    const rMer = document.getElementById('s1-r-mer');
+    const rSrc = document.getElementById('s1-r-src');
+    const aVal = document.getElementById('s1-auto-val');
+    const rVal = document.getElementById('s1-rev-val');
+
+    // Example: amount=1.0, date=1.0, merchant similarity=0.33 (カフェ vs ｶﾌｪﾄｳｷｮｳ)
+    const merAuto = 0.333;
+    const merRev = 0.333;
+    const autoAmtW = 55;
+    const autoDateW = 25;
+    const autoMerW = +(merAuto * 20).toFixed(1); // 6.7
+    const revAmtW = 55;
+    const revDateW = 15;
+    const revMerW = +(merRev * 5).toFixed(1); // 1.7
+    const revSrcW = s1SameSource ? 25 : 0;
+
+    if (step === 0) {
+      cap.innerHTML = '<strong>Step 1：材料は同じペア。</strong>金額ぴったり(1.0)、日付ぴったり(1.0)、店名は一部一致(0.33)。まず2本のものさしを空の状態から見比べます。';
+      [aAmt, aDate, aMer, rAmt, rDate, rMer, rSrc].forEach(el => { el.style.width = '0%'; el.textContent = ''; });
+      aVal.textContent = '0.00';
+      rVal.textContent = '0.00';
+    } else if (step === 1) {
+      cap.innerHTML = '<strong>Step 2：自動判定用（autoScore）で測る。</strong>金額55%＋日付25%＋店名20%で採点します。店名の配点が大きいため、略称のズレがそのまま響いて <strong>0.87点</strong>（0.88未満）に止まります。';
+      aAmt.style.width = autoAmtW + '%'; aAmt.textContent = '金額 +0.55';
+      aDate.style.width = autoDateW + '%'; aDate.textContent = '日付 +0.25';
+      aMer.style.width = autoMerW + '%'; aMer.textContent = '+0.07';
+      [rAmt, rDate, rMer, rSrc].forEach(el => { el.style.width = '0%'; el.textContent = ''; });
+      aVal.textContent = ((autoAmtW + autoDateW + autoMerW) / 100).toFixed(2);
+      rVal.textContent = '—';
+    } else {
+      const revTotal = ((revAmtW + revDateW + revMerW + revSrcW) / 100).toFixed(2);
+      cap.innerHTML = s1SameSource
+        ? `<strong>Step 3：順位・表示用（score）で測る。</strong>店名の重みを5%に抑え、支払い元一致に<strong>+0.25</strong>を大きく配点！合計 <strong>${revTotal}点</strong> になり、店名が略称でも候補の上位にスッと浮かび上がります。`
+        : `<strong>Step 3：支払い元が不一致のとき。</strong>支払い元の+0.25が消えるため、順位用スコアは <strong>${revTotal}点</strong> に大きく下がります（上のボタンでON/OFFを切り替えて比較できます）。`;
+      aAmt.style.width = autoAmtW + '%'; aAmt.textContent = '金額 +0.55';
+      aDate.style.width = autoDateW + '%'; aDate.textContent = '日付 +0.25';
+      aMer.style.width = autoMerW + '%'; aMer.textContent = '+0.07';
+      rAmt.style.width = revAmtW + '%'; rAmt.textContent = '金額 +0.55';
+      rDate.style.width = revDateW + '%'; rDate.textContent = '+0.15';
+      rMer.style.width = revMerW + '%'; rMer.textContent = '';
+      rSrc.style.width = revSrcW + '%'; rSrc.textContent = revSrcW ? '支払元 +0.25' : '';
+      aVal.textContent = ((autoAmtW + autoDateW + autoMerW) / 100).toFixed(2);
+      rVal.textContent = revTotal;
+    }
+  };
+
+  const refreshS1 = bindStepper('s1', 3, s1Render);
+  s1Toggle.addEventListener('click', () => {
+    s1SameSource = !s1SameSource;
+    s1Toggle.textContent = s1SameSource ? '支払い元一致：ON' : '支払い元一致：OFF';
+    s1Toggle.classList.toggle('toggle-on', s1SameSource);
+    s1LedgerSrc.textContent = s1SameSource ? '三井住友カード口座' : '別カード口座（不一致）';
+    s1LedgerSrc.className = s1SameSource ? 'tag tag-ok' : 'tag tag-danger';
+    refreshS1();
+  });
+
+  // ==================== Section 2 ====================
+  bindStepper('s2', 4, (step) => {
+    const cap = document.getElementById('s2-caption');
+    const items = document.querySelectorAll('#s2-list .entry-card');
+    items.forEach(el => { el.classList.remove('faded', 'kept'); });
+
+    if (step === 0) {
+      cap.innerHTML = '<strong>Step 1：家計簿の5行を並べる。</strong>左のカード明細「SUPERMARKET TKY（3/10・1,280円）」に対し、候補になりそうな家計簿を探します。';
+    } else if (step === 1) {
+      cap.innerHTML = '<strong>Step 2：日付のふるい（±7日以内）。</strong>3月25日（15日差）の記録は、店名が100%同じでも日付が離れすぎているので候補から外れます。';
+      items[2].classList.add('faded');
+    } else if (step === 2) {
+      cap.innerHTML = '<strong>Step 3：金額のふるい（差が max(100円, 3%) 以内）。</strong>2,500円（差1,220円）の記録も、店名が100%同じでも金額が違いすぎるので外れます。';
+      items[2].classList.add('faded');
+      items[3].classList.add('faded');
+    } else {
+      cap.innerHTML = '<strong>Step 4：店名ではふるいにかけない！</strong>残った3件はどれも店名一致0%ですが、日付と金額の範囲内なので<strong>全員が候補入り</strong>します。';
+      items[0].classList.add('kept');
+      items[1].classList.add('kept');
+      items[2].classList.add('faded');
+      items[3].classList.add('faded');
+      items[4].classList.add('kept');
+    }
+  });
+
+  // ==================== Section 3 ====================
+  bindStepper('s3', 4, (step) => {
+    const cap = document.getElementById('s3-caption');
+    const stmtB = document.getElementById('s3-stmt-b');
+    const rec2 = document.getElementById('s3-rec-2');
+    const lineA1 = document.getElementById('s3-line-a1');
+    const lineA2 = document.getElementById('s3-line-a2');
+    const lineB1 = document.getElementById('s3-line-b1');
+    const lblA1 = document.getElementById('s3-lbl-a1-text');
+    const lblA2 = document.getElementById('s3-lbl-a2');
+    const lblA2Text = document.getElementById('s3-lbl-a2-text');
+    const lblB1 = document.getElementById('s3-lbl-b1');
+    const gateBg = document.getElementById('s3-gate-bg');
+    const gateText = document.getElementById('s3-gate-text');
+    const rec2Sub = document.getElementById('s3-rec-2-sub');
+
+    if (step === 0) {
+      cap.innerHTML = '<strong>Step 1：スコア満点（1.00）のペア。</strong>明細Aと家計簿1は金額・日付・店名すべて完璧。これだけ見れば自動一致できそうですが…？';
+      stmtB.style.opacity = '0.2';
+      rec2.style.opacity = '0.2';
+      lineA1.setAttribute('stroke', '#15803d');
+      lineA2.style.opacity = '0'; lblA2.style.opacity = '0';
+      lineB1.style.opacity = '0'; lblB1.style.opacity = '0';
+      lblA1.textContent = 'auto 1.00';
+      gateBg.setAttribute('fill', '#f1f5f9'); gateBg.setAttribute('stroke', '#94a3b8');
+      gateText.setAttribute('fill', '#334155'); gateText.textContent = 'ライバルを確認中…';
+    } else if (step === 1) {
+      cap.innerHTML = '<strong>Step 2：2位が僅差（マージン不足）。</strong>翌日の同額コンビニ（2位 0.97）がいると、1位との差は <strong>0.03 &lt; 0.15</strong>。満点でも門番がゲートを閉じ、「要確認」にします！';
+      stmtB.style.opacity = '0.2';
+      rec2.style.opacity = '1';
+      rec2Sub.textContent = '3/11 ・ 350円（僅差の2位）';
+      lineA1.setAttribute('stroke', '#d97706');
+      lineA2.style.opacity = '1'; lblA2.style.opacity = '1';
+      lblA2Text.textContent = '2位: 0.97';
+      lineB1.style.opacity = '0'; lblB1.style.opacity = '0';
+      lblA1.textContent = '1位: 1.00';
+      gateBg.setAttribute('fill', '#ffe4e6'); gateBg.setAttribute('stroke', '#be123c');
+      gateText.setAttribute('fill', '#be123c'); gateText.textContent = '✖ 差 0.03 < 0.15（要確認）';
+    } else if (step === 2) {
+      cap.innerHTML = '<strong>Step 3：相手側にもライバル（両想いではない／相手側マージン不足）。</strong>明細Bからも同じ家計簿1に1.00の線が伸びていると、家計簿1側から見て差が0.00になり、やはり自動一致しません。';
+      stmtB.style.opacity = '1';
+      rec2.style.opacity = '0.2';
+      lineA1.setAttribute('stroke', '#be123c');
+      lineA2.style.opacity = '0'; lblA2.style.opacity = '0';
+      lineB1.style.opacity = '1'; lblB1.style.opacity = '1';
+      lblA1.textContent = 'A→1: 1.00';
+      gateBg.setAttribute('fill', '#ffe4e6'); gateBg.setAttribute('stroke', '#be123c');
+      gateText.setAttribute('fill', '#be123c'); gateText.textContent = '✖ 家計簿側が競合（要確認）';
+    } else {
+      cap.innerHTML = '<strong>Step 4：相互1位＋双方ぶっちぎり！</strong>2位が5日離れた0.70なら差は <strong>0.30 &gt;= 0.15</strong>。お互いに1位で迷いがないため、緑のゲートが開いて自動一致します！';
+      stmtB.style.opacity = '0.2';
+      rec2.style.opacity = '1';
+      rec2Sub.textContent = '3/15 ・ 350円（離れた2位）';
+      lineA1.setAttribute('stroke', '#15803d');
+      lineA2.style.opacity = '0.55'; lblA2.style.opacity = '1';
+      lblA2Text.textContent = '2位: 0.70';
+      lineB1.style.opacity = '0'; lblB1.style.opacity = '0';
+      lblA1.textContent = '相互1位: 1.00';
+      gateBg.setAttribute('fill', '#dcfce7'); gateBg.setAttribute('stroke', '#15803d');
+      gateText.setAttribute('fill', '#15803d'); gateText.textContent = '✔ 差 0.30 >= 0.15（自動一致）';
+    }
+  });
+
+  // ==================== Section 4 ====================
+  bindStepper('s4', 4, (step) => {
+    const cap = document.getElementById('s4-caption');
+    const a1 = document.getElementById('s4-e-a1');
+    const a2 = document.getElementById('s4-e-a2');
+    const b1 = document.getElementById('s4-e-b1');
+    const b2 = document.getElementById('s4-e-b2');
+
+    function styleEdge(el, color, width, dash) {
+      el.setAttribute('stroke', color);
+      el.setAttribute('stroke-width', width);
+      if (dash) el.setAttribute('stroke-dasharray', dash);
+      else el.removeAttribute('stroke-dasharray');
+    }
+
+    if (step === 0) {
+      cap.innerHTML = '<strong>Step 1：確定済みペアにカギをかける。</strong>上の確定済みペアXは固定して外し、下の「まだ決まっていない要確認ペア」だけで線結びを考えます。';
+      [a1, a2, b1, b2].forEach(e => styleEdge(e, '#cbd5e1', '2', ''));
+    } else if (step === 1) {
+      cap.innerHTML = '<strong>Step 2：バラバラに1位を選ぶと衝突！</strong>明細Aの1位は家計簿1（0.90）、明細Bの1位も家計簿1（0.86）。同じ家計簿を奪い合ってしまいます。';
+      styleEdge(a1, '#be123c', '4', '');
+      styleEdge(b1, '#be123c', '4', '');
+      styleEdge(a2, '#e2e8f0', '1.5', '4,4');
+      styleEdge(b2, '#e2e8f0', '1.5', '4,4');
+    } else if (step === 2) {
+      cap.innerHTML = '<strong>Step 3：2通りの1対1割り当てを合計点で比べる。</strong>案①（A-1 &amp; B-2）＝ 0.90 + 0.40 = <strong>1.30</strong>。案②（A-2 &amp; B-1）＝ 0.85 + 0.86 = <strong>1.71</strong>！';
+      styleEdge(a1, '#94a3b8', '2.5', '5,4');
+      styleEdge(b2, '#94a3b8', '2.5', '5,4');
+      styleEdge(a2, '#ea580c', '4', '');
+      styleEdge(b1, '#ea580c', '4', '');
+    } else {
+      cap.innerHTML = '<strong>Step 4：合計最大の案②に決定！</strong>明細Aには家計簿2、明細Bには家計簿1が「全体の推し」として割り当てられます（上の確定済みXは一度も動きません）。';
+      styleEdge(a1, '#e2e8f0', '1.5', '4,4');
+      styleEdge(b2, '#e2e8f0', '1.5', '4,4');
+      styleEdge(a2, '#15803d', '4.5', '');
+      styleEdge(b1, '#15803d', '4.5', '');
+    }
+  });
+
+  // ==================== Section 5 ====================
+  bindStepper('s5', 3, (step) => {
+    const cap = document.getElementById('s5-caption');
+    const c1 = document.getElementById('s5-c1');
+    const c2 = document.getElementById('s5-c2');
+    const c3 = document.getElementById('s5-c3');
+    const p1 = document.getElementById('s5-p1');
+    const p2 = document.getElementById('s5-p2');
+    const c2Score = document.getElementById('s5-c2-score');
+    const c2Sub = document.getElementById('s5-c2-sub');
+
+    c1.classList.remove('is-first', 'is-promoted');
+    c2.classList.remove('is-first', 'is-promoted');
+
+    if (step === 0) {
+      cap.innerHTML = '<strong>Step 1：まず順位用スコア順に上位3件を固定。</strong>明細Aの候補は 1位:家計簿1(0.90)、2位:家計簿2(0.85・全体推し)、3位:家計簿3(0.60) です。';
+      c1.style.transform = 'translateY(0px)'; p1.textContent = '1'; c1.classList.add('is-first');
+      c2.style.transform = 'translateY(84px)'; p2.textContent = '2';
+      c3.style.transform = 'translateY(168px)';
+      c2Score.textContent = 'score 0.85';
+      c2Sub.textContent = '1位との差: 0.05（0.15以内の僅差）';
+    } else if (step === 1) {
+      cap.innerHTML = '<strong>Step 2：僅差（差 0.05 &lt;= 0.15）なので推しが1位に繰り上がる！</strong>表示順の先頭にスッと移動しますが、ステータスは「要確認」のまま。自動一致には使われません。';
+      c2.style.transform = 'translateY(0px)'; p2.textContent = '1'; c2.classList.add('is-first', 'is-promoted');
+      c1.style.transform = 'translateY(84px)'; p1.textContent = '2';
+      c3.style.transform = 'translateY(168px)';
+      c2Score.textContent = 'score 0.85';
+      c2Sub.textContent = '差 0.05 <= 0.15 → 表示の先頭へ繰り上げ！';
+    } else {
+      cap.innerHTML = '<strong>Step 3：もし推しが大差（0.70・差 0.20 &gt; 0.15）だったら？</strong>無理に繰り上げず、素直なスコア順（家計簿1が1位）を守ります。';
+      c1.style.transform = 'translateY(0px)'; p1.textContent = '1'; c1.classList.add('is-first');
+      c2.style.transform = 'translateY(84px)'; p2.textContent = '2';
+      c3.style.transform = 'translateY(168px)';
+      c2Score.textContent = 'score 0.70';
+      c2Sub.textContent = '差 0.20 > 0.15 → 繰り上げストップ（スコア順優先）';
+    }
+  });
+
+  // ==================== Section 6 ====================
+  bindStepper('s6', 4, (step) => {
+    const cap = document.getElementById('s6-caption');
+    const rivalBox = document.getElementById('s6-rival-box');
+    const rivalTitle = document.getElementById('s6-rival-title');
+    const rivalTag = document.getElementById('s6-rival-tag');
+    const recCnt = document.getElementById('s6-rec-cnt');
+    const status = document.getElementById('s6-status');
+    const statusText = document.getElementById('s6-status-text');
+    const simVal = document.getElementById('s6-sim-val');
+
+    if (step === 0) {
+      cap.innerHTML = '<strong>Step 1：店名一致0%でも、支払い元と金額が完全一致。</strong>楽天カード明細の「SQ *CAFE（1,500円）」と家計簿の「コーヒー（1,500円）」。店名免除ワープは発動する？';
+      rivalBox.style.display = 'none';
+      recCnt.textContent = '確認中…';
+      status.className = 'warp-status ok';
+      statusText.textContent = '±7日以内の「1,500円」の件数を数えます…';
+      simVal.textContent = 'autoSimilarity = ?';
+    } else if (step === 1) {
+      cap.innerHTML = '<strong>Step 2：前後7日の中で1,500円が「双方ちょうど1件だけ」！</strong>ライバルが0なので特例ワープが発動し、<code>autoSimilarity = 1.0</code>（店名満点扱い）になります。';
+      rivalBox.style.display = 'none';
+      recCnt.textContent = '1件（オンリーワン！）';
+      status.className = 'warp-status ok';
+      statusText.textContent = '✔ 特例発動！店名チェックを免除して満点扱い';
+      simVal.textContent = 'autoSimilarity = 1.00';
+    } else if (step === 2) {
+      cap.innerHTML = '<strong>Step 3：4日後に別の1,500円の家計簿があると…？</strong>同額の家計簿カウントが「2件」になり、1組だけの条件を満たさないため特例ワープは不発になります。';
+      rivalBox.style.display = 'block';
+      rivalBox.className = 'day-box rival';
+      rivalTitle.textContent = '本屋（同額ライバル）';
+      rivalTag.textContent = '別件の1,500円';
+      recCnt.textContent = '2件（競合あり）';
+      status.className = 'warp-status ng';
+      statusText.textContent = '✖ 特例不発：同額が2件あるため店名を無視しない';
+      simVal.textContent = 'autoSimilarity = 0.00';
+    } else {
+      cap.innerHTML = '<strong>Step 4：ライバルを手動で除外・却下しても不発のまま！</strong>件数カウントは「除外・却下する前の全入力」で行うため、後から1件に減らしても特例ワープは発動しません。';
+      rivalBox.style.display = 'block';
+      rivalBox.className = 'day-box removed-rival';
+      rivalTitle.textContent = '本屋（手動で除外・却下済み）';
+      rivalTag.textContent = '除外前カウントには残る';
+      recCnt.textContent = '2件（除外前の全入力で集計）';
+      status.className = 'warp-status ng';
+      statusText.textContent = '✖ 特例不発：除外前の全入力で2件あるため安全側へ';
+      simVal.textContent = 'autoSimilarity = 0.00';
+    }
+  });
+
+  // ==================== Section 7 ====================
+  bindStepper('s7', 4, (step) => {
+    const cap = document.getElementById('s7-caption');
+    const amt = document.getElementById('s7-amt');
+    const date = document.getElementById('s7-date');
+    const mer = document.getElementById('s7-mer');
+    const totalText = document.getElementById('s7-total-text');
+    const res = document.getElementById('s7-result');
+    const resText = document.getElementById('s7-result-text');
+    const resBadge = document.getElementById('s7-result-badge');
+
+    if (step === 0) {
+      cap.innerHTML = '<strong>Step 1：金額が1円も違わず完全一致。</strong><code>amountScore = 1.0</code> なので、まずは <strong>+0.55点</strong> までバーが伸びます。';
+      amt.style.width = '55%'; amt.textContent = '金額 +0.55';
+      date.style.width = '0%'; date.textContent = '';
+      mer.style.width = '0%'; mer.textContent = '';
+      totalText.textContent = '0.55 / 1.00';
+      res.className = 'warp-status ng';
+      resText.textContent = 'まだ 0.88 の壁には届きません';
+      resBadge.textContent = '0.55 < 0.88';
+    } else if (step === 1) {
+      cap.innerHTML = '<strong>Step 2：日付も当日ぴったり一致！</strong><code>dateScore = 1.0</code> で <strong>+0.25点</strong> が足され、合計 <strong>0.80点</strong> になります。';
+      amt.style.width = '55%'; amt.textContent = '金額 +0.55';
+      date.style.width = '25%'; date.textContent = '日付 +0.25';
+      mer.style.width = '0%'; mer.textContent = '';
+      totalText.textContent = '0.80 / 1.00';
+      res.className = 'warp-status ng';
+      resText.textContent = '金額も日付も満点なのに、まだ 0.08 足りない！';
+      resBadge.textContent = '0.80 < 0.88';
+    } else if (step === 2) {
+      cap.innerHTML = '<strong>Step 3：商店名スコアが 0 だと、ここでストップ！</strong><code>0 × 0.20 = 0</code> なので合計は <strong>0.80点</strong> のまま。自動一致ライン（0.88）の壁を越えられません。';
+      amt.style.width = '55%'; amt.textContent = '金額 +0.55';
+      date.style.width = '25%'; date.textContent = '日付 +0.25';
+      mer.style.width = '0%'; mer.textContent = '';
+      totalText.textContent = '0.80 / 1.00（停止）';
+      res.className = 'warp-status ng';
+      resText.textContent = '✖ 自動一致不可：店名の裏付け0では構造的に0.88に届かない';
+      resBadge.textContent = '要確認へ';
+    } else {
+      cap.innerHTML = '<strong>Step 4：店名の裏付け（類似度0.72以上、エイリアス、または特例）が揃うと突破！</strong>例えば類似度0.72なら <code>0.72 × 0.20 = +0.144</code> が加わり、<strong>0.944点</strong> で壁を越えます。';
+      amt.style.width = '55%'; amt.textContent = '金額 +0.55';
+      date.style.width = '25%'; date.textContent = '日付 +0.25';
+      mer.style.width = '14.4%'; mer.textContent = '+0.144';
+      totalText.textContent = '0.944 / 1.00';
+      res.className = 'warp-status ok';
+      resText.textContent = '✔ 自動一致ライン（0.88）を突破！（相互1位＋差0.15も満たせば確定）';
+      resBadge.textContent = '0.944 >= 0.88';
+    }
+  });
+
+  // Active TOC highlight on scroll
+  const sections = document.querySelectorAll('section.section-card');
+  const tocLinks = document.querySelectorAll('#toc a');
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) {
+        const id = entry.target.getAttribute('id');
+        tocLinks.forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + id));
+      }
+    });
+  }, { rootMargin: '-25% 0px -65% 0px' });
+  sections.forEach(s => observer.observe(s));
+})();
+</script>
+</body>
+</html>
