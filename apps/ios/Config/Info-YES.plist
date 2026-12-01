@@ -6,10 +6,6 @@
 	<string>$(KM_NATIVE_HOST)</string>
 	<key>KMBuildFlavor</key>
 	<string>$(KM_BUILD_FLAVOR)</string>
-	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<true/>
-	<key>UIFileSharingEnabled</key>
-	<true/>
 	<key>KMStoreKitSandboxUI</key>
 	<true/>
 </dict>

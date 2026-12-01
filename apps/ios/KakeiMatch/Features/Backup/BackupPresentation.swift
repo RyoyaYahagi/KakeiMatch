@@ -9,20 +9,16 @@ enum KMBackupPresentation {
     static let restoreButton = "復元する"
     static let previousButton = "変更前のデータに戻す"
     static let aboutSummary = "バックアップについて"
-    static let shareButton = "共有"
-    static let backupsFolderName = "Backups"
     static let noExport = "まだバックアップを書き出していません。"
     static let processing = "処理しています。この画面を閉じずにお待ちください。"
-    static let exported = "バックアップを保存しました。"
-    static let saveFailure = "バックアップを生成しましたが、この端末へ保存できませんでした。空き容量を確認して、もう一度書き出してください。"
-    static let saveLocation = "保存先：Filesアプリ →「このiPhone内」→「KakeiMatch」→「\(backupsFolderName)」"
+    static let exported = "バックアップを生成しました。Filesなどへの保存を確認してください。"
     static let restored = "バックアップを復元しました。"
     static let previousRestored = "変更前のデータに戻しました。"
     static let storeUnavailable = "端末の保存領域を開けませんでした。アプリを開き直してください。"
 
     /// Empty-state copy and the exact PWA format: toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }).
     static let exportedContent = "書き出す内容：家計簿の取引・支払元・カテゴリ、レシートの確認値と解析情報、明細の取込情報と取引行、照合結果と判断・再試行状態、店舗の対応・端末設定、残っている画像とCSV原本。削除済みの原本は含まれません。アカウント・ログイン情報・AI利用量・支払情報は含みません。"
-    static let formatNotice = "iOS用バックアップは暗号化されていない .kmib ファイルです。端末の紛失に備えて別の場所にも保管し、他人に渡さないでください。最終書き出し日時は、保存に失敗した場合も更新されます。"
+    static let formatNotice = "iOS用バックアップは暗号化されていない .kmib ファイルです。Filesなどへ保存し、他人に渡さないでください。生成日時は保存完了を保証しません。"
     static let iosOnlyNotice = "iOS用バックアップは、iOSのKakeiMatchでのみ復元できます。PWA（ブラウザー版）へは取り込めません。PWAのバックアップ（.kmb）は、この画面から取り込めます。"
     static let restoreNotice = "読み込みは新しい家計データとして復元します。現在のデータと合併しません。復元に成功した後に切り替え、元のデータも端末に残します。ほかのタブでの家計操作を終えてから実行してください。"
     static let restoreFormats = "復元できるファイルは、iOS用バックアップ（.kmib）とPWAのバックアップ（.kmb）です。壊れたファイルや未対応の形式は取り込まず、現在の家計データも変更しません。"
@@ -51,10 +47,6 @@ enum KMBackupPresentation {
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss-SSS'Z'"
         return "KakeiMatch-\(formatter.string(from: now)).kmib"
-    }
-
-    static func savedFile(_ name: String) -> String {
-        "保存したファイル：\(name)"
     }
 
     static func exportFailure(_ error: Error) -> String {

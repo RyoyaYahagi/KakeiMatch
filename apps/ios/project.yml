@@ -75,8 +75,7 @@ targets:
         # declaring it exempt, so TestFlight builds do not wait for the export question.
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         # `INFOPLIST_KEY_` only maps keys Xcode knows, so the custom keys (KMNativeAPIHost, KMBuildFlavor,
-        # KMStoreKitSandboxUI) and the Files-app keys (UIFileSharingEnabled, LSSupportsOpeningDocumentsInPlace, which
-        # expose Documents/Backups) live in a partial plist that Xcode merges into the generated Info.plist, with
+        # KMStoreKitSandboxUI) live in a partial plist that Xcode merges into the generated Info.plist, with
         # $(...) expanded from the build settings of each configuration. They are part of the plist
         # processing itself, so no build phase can run before it and be overwritten. (They used to be
         # injected by post-build scripts, which Xcode could schedule before plist processing; the keys

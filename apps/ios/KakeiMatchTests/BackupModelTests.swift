@@ -17,69 +17,28 @@ import Testing
             importedId: "backup-\(payee)"))
     }
 
-    @Test func exportSavesKMIBIntoBackupsFolderAndRecordsTimestamp() async throws {
+    @Test func exportCreatesKMIBAndRecordsTimestamp() async throws {
         let directory = try temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try KMSQLiteStore(directory: directory)
         try await seed(store, payee: "合成書き出し店", amountYen: 321)
         let repositories = KMRepositories(persistent: store)
-        let backups = directory.appendingPathComponent("Documents/Backups", isDirectory: true)
-        let model = KMBackupModel(backupsDirectory: backups)
+        let model = KMBackupModel()
 
         await model.load(repositories)
         #expect(model.lastExportAt == nil)
         #expect(!model.canRestorePrevious)
 
-        await model.export(repositories)
+        let returned = await model.export(repositories)
         #expect(model.exportStatus == KMBackupPresentation.exported)
         let output = try #require(model.exportedFileURL)
-        #expect(output.deletingLastPathComponent().standardizedFileURL == backups.standardizedFileURL)
+        #expect(returned == output)
         #expect(output.pathExtension == "kmib")
         #expect(output.lastPathComponent.hasPrefix("KakeiMatch-"))
         #expect(FileManager.default.fileExists(atPath: output.path))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: backups.path) == [output.lastPathComponent])
         #expect(try KMNativeBackup.read(url: output).exportedAt <= Date())
         #expect(model.lastExportAt != nil)
         #expect(try await repositories.settings.settings().lastExportAt != nil)
-    }
-
-    @Test func repeatedExportKeepsEarlierBackups() async throws {
-        let directory = try temporary()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try KMSQLiteStore(directory: directory)
-        try await seed(store, payee: "合成再書き出し店", amountYen: 111)
-        let repositories = KMRepositories(persistent: store)
-        let backups = directory.appendingPathComponent("Backups", isDirectory: true)
-        let model = KMBackupModel(backupsDirectory: backups)
-
-        await model.export(repositories)
-        let first = try #require(model.exportedFileURL)
-        // File names carry millisecond stamps; make sure the second export gets its own name.
-        try await Task.sleep(for: .milliseconds(5))
-        await model.export(repositories)
-        let second = try #require(model.exportedFileURL)
-
-        #expect(first != second)
-        #expect(FileManager.default.fileExists(atPath: first.path))
-        #expect(FileManager.default.fileExists(atPath: second.path))
-    }
-
-    @Test func saveFailureIsReportedAndLeavesNoFile() async throws {
-        let directory = try temporary()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try KMSQLiteStore(directory: directory.appendingPathComponent("store"))
-        try await seed(store, payee: "合成保存失敗店", amountYen: 222)
-        let repositories = KMRepositories(persistent: store)
-        // A regular file where the folder should be makes the folder impossible to create.
-        let blocker = directory.appendingPathComponent("Backups")
-        try Data("blocker".utf8).write(to: blocker)
-        let model = KMBackupModel(backupsDirectory: blocker)
-
-        await model.export(repositories)
-
-        #expect(model.exportStatus == KMBackupPresentation.saveFailure)
-        #expect(model.exportedFileURL == nil)
-        #expect(try Data(contentsOf: blocker) == Data("blocker".utf8))
     }
 
     @Test func restoreWithoutConfirmationDoesNotReplaceCurrentHousehold() async throws {
@@ -195,7 +154,8 @@ import Testing
         let repositories = try KMFixtureLoader.load(named: "migration")
         let model = KMBackupModel()
         await model.load(repositories)
-        await model.export(repositories)
+        let returned = await model.export(repositories)
+        #expect(returned == nil)
         #expect(model.exportedFileURL == nil)
         #expect(model.exportStatus == KMBackupPresentation.storeUnavailable)
         let restored = await model.restore(from: URL(fileURLWithPath: "/nonexistent.kmb"), repositories: repositories, confirmed: true)

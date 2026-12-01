@@ -8,8 +8,7 @@
 #          `#if KM_PERSONAL`, so it has to be absent from the binary, not just hidden.
 # personal The build for the owner's own device. It must say so, and must contain the Muse export.
 #
-# Both flavors must carry the three custom Info.plist keys: KMBuildFlavor, KMNativeAPIHost, KMStoreKitSandboxUI,
-# and the two Files-app keys that make Documents/Backups reachable: UIFileSharingEnabled, LSSupportsOpeningDocumentsInPlace.
+# Both flavors must carry the three custom Info.plist keys: KMBuildFlavor, KMNativeAPIHost, KMStoreKitSandboxUI.
 # Needs macOS tools (PlistBuddy, plutil, strings, nm). Exits 1 if any check fails, after reporting all.
 set -euo pipefail
 
@@ -87,15 +86,6 @@ elif [[ "$flavor" == release && "$sandbox_ui" != false ]]; then
 else
   pass "Info.plist KMStoreKitSandboxUI is the Boolean $sandbox_ui"
 fi
-
-# Saved backups live in Documents/Backups; without these two Booleans they are not visible in the Files app.
-for files_key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
-  if plutil -p "$plist" 2>/dev/null | LC_ALL=C grep -qE "\"$files_key\" => true$"; then
-    pass "Info.plist $files_key is the Boolean true"
-  else
-    fail "Info.plist $files_key is missing or not the Boolean true"
-  fi
-done
 
 muse_hits="$(LC_ALL=C grep -a -o -E 'KMMuse(Export|Snapshot)[A-Za-z0-9_]*' "$dump" | sort -u | head -5 || true)"
 # Check both the extracted symbol/string dump and the raw binaries so UTF-8 Japanese literals

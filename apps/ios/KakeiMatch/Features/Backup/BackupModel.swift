@@ -14,18 +14,6 @@ final class KMBackupModel {
     private(set) var exportStatus: String?
     private(set) var importStatus: String?
     private(set) var previousStatus: String?
-    private let backupsDirectory: URL
-
-    /// Backups are saved under Documents so they appear in the Files app (UIFileSharingEnabled);
-    /// the live household database stays in Application Support and is never exposed there.
-    nonisolated static var defaultBackupsDirectory: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(KMBackupPresentation.backupsFolderName, isDirectory: true)
-    }
-
-    init(backupsDirectory: URL = KMBackupModel.defaultBackupsDirectory) {
-        self.backupsDirectory = backupsDirectory
-    }
 
     func load(_ repositories: KMRepositories?) async {
         isLoading = true
@@ -39,40 +27,33 @@ final class KMBackupModel {
         }
     }
 
-    func export(_ repositories: KMRepositories?) async {
-        guard !isWorking else { return }
+    /// Generates the backup and returns its file, which the screen hands straight to the share
+    /// sheet. Returns nil (with `exportStatus` set) when nothing was generated.
+    @discardableResult
+    func export(_ repositories: KMRepositories?) async -> URL? {
+        guard !isWorking else { return nil }
         guard let repositories, let store = repositories.localStore else {
             exportStatus = KMBackupPresentation.storeUnavailable
-            return
+            return nil
         }
         isWorking = true
         exportStatus = nil
-        exportedFileURL = nil
         defer { isWorking = false }
-        let generated: URL
         do {
-            generated = try await store.exportNativeBackup()
+            let generated = try await store.exportNativeBackup()
+            let renamed = generated.deletingLastPathComponent()
+                .appendingPathComponent(KMBackupPresentation.exportFileName(now: Date()))
+            var output = generated
+            if (try? FileManager.default.moveItem(at: generated, to: renamed)) != nil { output = renamed }
+            if let previous = exportedFileURL, previous != output { try? FileManager.default.removeItem(at: previous) }
+            exportedFileURL = output
+            lastExportAt = (try? await repositories.settings.settings())?.lastExportAt ?? Date()
+            exportStatus = KMBackupPresentation.exported
+            return output
         } catch {
             exportStatus = KMBackupPresentation.exportFailure(error)
-            return
+            return nil
         }
-        do {
-            exportedFileURL = try save(generated)
-            exportStatus = KMBackupPresentation.exported
-        } catch {
-            try? FileManager.default.removeItem(at: generated)
-            exportStatus = KMBackupPresentation.saveFailure
-        }
-        lastExportAt = (try? await repositories.settings.settings())?.lastExportAt ?? Date()
-    }
-
-    /// Moves the generated file into the backups folder under its timestamped name. Existing
-    /// backups are never replaced or deleted: a name clash fails the save instead.
-    private func save(_ generated: URL) throws -> URL {
-        try FileManager.default.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
-        let destination = backupsDirectory.appendingPathComponent(KMBackupPresentation.exportFileName(now: Date()))
-        try FileManager.default.moveItem(at: generated, to: destination)
-        return destination
     }
 
     /// Restores a picked `.kmib`/`.kmb` file. The store validates the whole file and only

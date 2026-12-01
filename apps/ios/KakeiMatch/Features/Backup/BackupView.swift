@@ -7,6 +7,26 @@ private struct KMBackupPendingImport: Identifiable {
     let displayName: String
 }
 
+private struct KMBackupShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+/// The iOS share sheet for the generated backup. `ShareLink` cannot be presented from code after
+/// an async export, so the export button opens this sheet itself once the file exists.
+private struct KMBackupShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onFinish: () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in onFinish() }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
 /// PWA `settings-page-ledger` backup/restore page. The PWA exports `.kmb`; iOS exports an
 /// iOS-only `.kmib` and can import both `.kmib` and PWA `.kmb`. Device-to-device sync is
 /// intentionally absent. See apps/pwa/src/local-backup-ui.ts and docs/UX.md.
@@ -22,6 +42,7 @@ struct KMBackupView: View {
     @State private var showsRestoreConfirm = false
     @State private var showsPreviousConfirm = false
     @State private var importError: String?
+    @State private var shareItem: KMBackupShareItem?
 
     var body: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
@@ -53,9 +74,6 @@ struct KMBackupView: View {
             if let status = model.importStatus {
                 statusText(status, isFailure: status != KMBackupPresentation.restored, id: "backup.restoreStatus")
             }
-            if let url = model.exportedFileURL {
-                saved(url)
-            }
 
             aboutSection
                 .alert("確認", isPresented: $showsPreviousConfirm) {
@@ -80,6 +98,10 @@ struct KMBackupView: View {
         .task { await model.load(repositories) }
         .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
             handlePickedFile(result)
+        }
+        .sheet(item: $shareItem) { item in
+            KMBackupShareSheet(url: item.url) { shareItem = nil }
+                .presentationDetents([.medium, .large])
         }
         .alert("復元の確認", isPresented: $showsRestoreConfirm, presenting: pendingImport) { item in
             Button("キャンセル", role: .cancel) { discardPendingImport() }
@@ -111,7 +133,9 @@ struct KMBackupView: View {
     private var actions: some View {
         HStack(alignment: .center, spacing: KMSpacing.space2) {
             Button {
-                Task { await model.export(repositories) }
+                Task {
+                    if let url = await model.export(repositories) { shareItem = KMBackupShareItem(url: url) }
+                }
             } label: {
                 Text(KMBackupPresentation.exportButton)
                     .frame(maxWidth: .infinity, minHeight: 52)
@@ -135,31 +159,6 @@ struct KMBackupView: View {
             .accessibilityLabel("バックアップを復元する")
             .accessibilityIdentifier("backup.import")
         }
-    }
-
-    private func saved(_ url: URL) -> some View {
-        VStack(alignment: .leading, spacing: KMSpacing.space1) {
-            Text(KMBackupPresentation.savedFile(url.lastPathComponent))
-                .font(KMTypography.note)
-                .foregroundStyle(KMColor.text)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("backup.savedFile")
-            Text(KMBackupPresentation.saveLocation)
-                .font(KMTypography.note)
-                .foregroundStyle(KMColor.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("backup.savedLocation")
-            ShareLink(item: url, preview: SharePreview(url.lastPathComponent)) {
-                HStack(spacing: KMSpacing.space1) {
-                    KMIcon(name: "upload", size: 18)
-                    Text(KMBackupPresentation.shareButton)
-                }
-                .frame(minHeight: KMLayout.minimumHit)
-            }
-            .buttonStyle(KMButtonStyle(role: .secondary))
-            .accessibilityIdentifier("backup.share")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var aboutSection: some View {
