@@ -117,10 +117,11 @@ let package = Package(
             // `swift test` builds debug, which is a personal build (project.yml: Debug sets KM_PERSONAL).
             swiftSettings: [.define("KM_PERSONAL", .when(configuration: .debug))]
         ),
-        .executableTarget(name: "KMReceiptRedactionEval", dependencies: ["KakeiMatchCore"], path: "Tools/KMReceiptRedactionEval"),
+        .target(name: "KMReceiptRedactionEvalKit", dependencies: ["KakeiMatchCore"], path: "Tools/KMReceiptRedactionEvalKit"),
+        .executableTarget(name: "KMReceiptRedactionEval", dependencies: ["KMReceiptRedactionEvalKit"], path: "Tools/KMReceiptRedactionEval"),
         .testTarget(
             name: "KakeiMatchCoreTests",
-            dependencies: ["KakeiMatchCore"],
+            dependencies: ["KakeiMatchCore", "KMReceiptRedactionEvalKit"],
             path: "KakeiMatchCoreTests",
             swiftSettings: [.define("KM_PERSONAL", .when(configuration: .debug))]
         ),
