@@ -100,6 +100,9 @@ struct KMMasterManagementView: View {
     @State private var accountName = ""
     @State private var accountType: KMAccountType = .other
     @State private var statementProvider: KMStatementProvider?
+    /// The provider currently selected came from the account-name default and the user has not touched the picker.
+    @State private var providerIsNameDefault = false
+    @State private var providerPickerTouched = false
     @State private var ruleCategoryIds: [String: String] = [:]
 
     init(initialPage: Page, onBack: @escaping () -> Void) {
@@ -114,7 +117,8 @@ struct KMMasterManagementView: View {
         .task { await model.load(repositories) }
         .safeAreaInset(edge: .bottom, spacing: 0) { pinnedActions }
         .onChange(of: page) { _, _ in model.message = nil }
-        .onChange(of: accountType) { _, value in if value == .cash { statementProvider = nil } }
+        .onChange(of: accountType) { _, value in if value == .cash { statementProvider = nil }; applyProviderDefault() }
+        .onChange(of: accountName) { _, _ in applyProviderDefault() }
         .alert("カテゴリを削除しますか？", isPresented: $confirmingCategoryDelete) {
             Button("削除する", role: .destructive) { if let selectedCategory { Task { await model.deleteCategory(selectedCategory); self.selectedCategory = nil } } }
             Button("キャンセル", role: .cancel) {}
@@ -345,7 +349,7 @@ struct KMMasterManagementView: View {
                 .pickerStyle(.menu).accessibilityIdentifier("masters.account.type")
             if accountType != .cash {
                 Text("明細サービス").font(KMTypography.note).foregroundStyle(KMColor.muted)
-                Picker("明細サービス", selection: $statementProvider) {
+                Picker("明細サービス", selection: Binding(get: { statementProvider }, set: { statementProvider = $0; providerPickerTouched = true; providerIsNameDefault = false })) {
                     Text("設定しない").tag(KMStatementProvider?.none)
                     if statementProvider == .paypay { Text("PayPay取引履歴（旧形式・再取込不可）").tag(Optional(KMStatementProvider.paypay)).disabled(true) }
                     ForEach([KMStatementProvider.smbcCard, .rakutenCard, .aeonCard, .paypayCard], id: \.self) { Text($0.label).tag(Optional($0)) }
@@ -459,10 +463,27 @@ struct KMMasterManagementView: View {
                 }
             }
         } else if page == .accounts, let account {
-            pinnedBar("編集する", id: "masters.account.edit") { accountName = account.name; accountType = account.accountType; statementProvider = account.statementProvider; editingAccount = account }
+            pinnedBar("編集する", id: "masters.account.edit") {
+                accountName = account.name; accountType = account.accountType; statementProvider = account.statementProvider
+                providerIsNameDefault = false; providerPickerTouched = false; applyProviderDefault(); editingAccount = account
+            }
         } else if page == .accounts {
-            pinnedBar("支払元を追加する", id: "masters.account.add") { accountName = ""; accountType = .other; statementProvider = nil; isAddingAccount = true }
+            pinnedBar("支払元を追加する", id: "masters.account.add") {
+                accountName = ""; accountType = .other; statementProvider = nil
+                providerIsNameDefault = false; providerPickerTouched = false; isAddingAccount = true
+            }
         }
+    }
+
+    /// Pre-selects the provider for a known card name (credit card type, provider unset). Only the form value changes;
+    /// it becomes a stored setting when the user saves, and the picker can still change it. Never replaces a stored
+    /// value or a choice the user made in the picker.
+    private func applyProviderDefault() {
+        guard !providerPickerTouched else { return }
+        if providerIsNameDefault { statementProvider = nil; providerIsNameDefault = false }
+        guard statementProvider == nil,
+              let provider = KMStatementProviderDefaults.initialProvider(accountName: accountName, accountType: accountType, current: nil) else { return }
+        statementProvider = provider; providerIsNameDefault = true
     }
 
     private func pinnedBar(

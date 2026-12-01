@@ -64,6 +64,26 @@ import Foundation
                 try sql.execute("PRAGMA user_version=4")
             }
         }
+        try migrateStatementProviderDefaults()
+    }
+    /// One-time, flag-guarded (`KMAppSettings.statementProviderDefaultMigrated`, no schema bump). Fills an unset
+    /// `statementProvider` of known credit card accounts from the account name; never overwrites a stored value.
+    private func migrateStatementProviderDefaults() throws {
+        try sql.transaction {
+            // A missing or malformed settings row is reported by `load()`, not by this migration.
+            guard var settings = (try? values("settings", KMAppSettings.self))?.first, !settings.statementProviderDefaultMigrated else { return }
+            let result = KMStatementProviderDefaults.applyingBulkDefaults(to: try values("accounts", KMAccount.self))
+            if !result.changedIds.isEmpty {
+                try sql.execute("DELETE FROM objects WHERE collection='accounts'")
+                try put("accounts", result.accounts)
+            }
+            settings.statementProviderDefaultMigrated = true
+            try sql.execute("DELETE FROM objects WHERE collection='settings'")
+            try put("settings", [settings])
+            let current = try revision()
+            guard current < Int.max else { throw KMDataError.invalidData("端末DBの世代番号が上限です。") }
+            try sql.execute("UPDATE control SET revision=? WHERE id=1", [.integer(current + 1)])
+        }
     }
     private func values<T: Decodable>(_ collection: String, _: T.Type) throws -> [T] {
         try sql.rows("SELECT json FROM objects WHERE collection=? ORDER BY ordinal", [.text(collection)]).map {

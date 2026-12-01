@@ -142,6 +142,50 @@ import ZIPFoundation
         let fallback = try KMSQLiteStore(directory: directory)
         #expect(try await fallback.settings().requireSamePaymentSourceForAutoMatch == true)
     }
+    @Test func statementProviderDefaultAppliesOnceToUnsetCreditCardsAndNeverOverwrites() throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("household.sqlite")
+        let db = try KMStoreDatabase(url: path)
+        let store = try db.load()
+        store.accountValues = [
+            .init(id: "rakuten", name: "楽天カード", accountType: .creditCard),
+            .init(id: "amazon", name: "アマゾン カード", accountType: .creditCard),
+            .init(id: "set-other", name: "イオンカード", accountType: .creditCard, statementProvider: .paypayCard),
+            .init(id: "bank", name: "三井住友カード", accountType: .bank),
+            .init(id: "unrelated", name: "メインカード", accountType: .creditCard),
+        ]
+        try db.save(store)
+        // A household that existed before the migration flag has no key in its stored settings.
+        let sql = try KMSQLite(url: path)
+        try sql.execute("UPDATE objects SET json=? WHERE collection='settings'", [.blob(Data(#"{"theme":"dark","lastExportAt":null}"#.utf8))])
+        let revisionBefore = try #require(try sql.rows("SELECT revision FROM control").first?.int("revision"))
+
+        let migrated = try KMStoreDatabase(url: path)
+        let loaded = try migrated.load()
+        #expect(loaded.accountValues.map(\.statementProvider) == [.rakutenCard, .smbcCard, .paypayCard, nil, nil])
+        #expect(loaded.settingsValue.statementProviderDefaultMigrated == true)
+        #expect(loaded.settingsValue.theme == .dark)
+        #expect(try migrated.revision() == revisionBefore + 1)
+
+        // Later user choices survive reopening: the migration does not run again.
+        loaded.accountValues[0].statementProvider = nil
+        loaded.accountValues[2].statementProvider = .aeonCard
+        try migrated.save(loaded)
+        let revisionAfterSave = try migrated.revision()
+        let reopened = try KMStoreDatabase(url: path)
+        #expect(try reopened.load().accountValues.map(\.statementProvider) == [nil, .smbcCard, .aeonCard, nil, nil])
+        #expect(try reopened.revision() == revisionAfterSave)
+    }
+    @Test func statementProviderDefaultDoesNotRunOnANewHousehold() throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("household.sqlite")
+        let db = try KMStoreDatabase(url: path)
+        let store = try db.load()
+        #expect(store.settingsValue.statementProviderDefaultMigrated == true)
+        store.accountValues = [.init(id: "rakuten", name: "楽天カード", accountType: .creditCard)]
+        try db.save(store)
+        #expect(try KMStoreDatabase(url: path).load().accountValues.first?.statementProvider == nil)
+    }
     @Test func migrationZeroToFourAndFutureVersionAreNonDestructive() throws {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("v0.sqlite")

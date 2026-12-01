@@ -22,6 +22,16 @@ struct SettingsMigrationTests {
         #expect(settings.lastExportAt == nil)
     }
 
+    @Test func statementProviderDefaultMigrationFlagIsTrueForNewAndFalseForSettingsStoredWithoutIt() throws {
+        #expect(KMAppSettings().statementProviderDefaultMigrated == true)
+        let legacy = try KMJSON.decoder().decode(KMAppSettings.self, from: Data(#"{"theme":"light"}"#.utf8))
+        #expect(legacy.statementProviderDefaultMigrated == false)
+        let migrated = try KMJSON.decoder().decode(KMAppSettings.self, from: Data(#"{"theme":"light","statementProviderDefaultMigrated":true}"#.utf8))
+        #expect(migrated.statementProviderDefaultMigrated == true)
+        let reloaded = try KMJSON.decoder().decode(KMAppSettings.self, from: try KMJSON.encoder().encode(KMAppSettings()))
+        #expect(reloaded.statementProviderDefaultMigrated == true)
+    }
+
     @Test func newSettingsDefaultToRequiringSamePaymentSourceForAutoMatch() {
         let settings = KMAppSettings()
         #expect(settings.requireSamePaymentSourceForAutoMatch == true)
