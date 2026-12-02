@@ -425,12 +425,13 @@ enum KMRedactionRules {
 
                 let isReg = (allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
                 let isProtected = (allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
-                if !isReg && !isProtected
-                    && token.normalizedText.count >= 4 && token.normalizedText.count <= 6
-                    && token.normalizedText.allSatisfy(\.isASCII)
-                    && token.normalizedText.allSatisfy(\.isNumber) {
+                if !isReg && !isProtected,
+                   token.normalizedText.range(of: #"^[*＊Xx●•・·○◎■□◦°※+=~_.'"^\-]{0,3}\d{4,6}$"#, options: .regularExpression) != nil {
                     let leftLimit = line.tokens
-                        .filter { $0.rect.maxX <= token.rect.minX + 0.005 }
+                        .filter {
+                            $0.rect.maxX <= token.rect.minX + 0.005
+                                && $0.normalizedText.contains(where: { $0.isLetter || $0.isNumber })
+                        }
                         .map(\.rect.maxX)
                         .max() ?? 0
                     unmaskedDigitCandidates.append(KMUnmaskedDigitCandidate(

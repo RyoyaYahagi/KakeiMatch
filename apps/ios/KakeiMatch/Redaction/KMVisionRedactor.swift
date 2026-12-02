@@ -515,12 +515,12 @@ public enum KMVisionRedactor {
             let scanMaxX = Int(floor(tRect.minX))
             let digitMaxX = min(image.width, Int(ceil(tRect.maxX)))
             let limitX = candidate.lineMinXLimit > 0 ? (candidate.lineMinXLimit * width + 0.2 * h) : 0
-            let scanMinX = max(0, Int(floor(max(limitX, tRect.minX - 20.0 * h))))
+            let scanMinX = max(0, Int(floor(max(limitX, tRect.minX - 30.0 * h))))
             let scanWidth = scanMaxX - scanMinX
             guard scanWidth >= Int(ceil(2.5 * h)), digitMaxX > scanMaxX else { continue }
 
-            let bandMinY = max(0, Int(floor(tRect.minY - 0.4 * h)))
-            let bandMaxY = min(image.height, Int(ceil(tRect.maxY + 0.4 * h)))
+            let bandMinY = max(0, Int(floor(tRect.minY - 0.5 * h)))
+            let bandMaxY = min(image.height, Int(ceil(tRect.maxY + 0.5 * h)))
             let bandHeight = bandMaxY - bandMinY
             guard bandHeight >= 4 else { continue }
 
@@ -608,7 +608,7 @@ public enum KMVisionRedactor {
                 guard cursor >= 0 else { break }
                 let runEnd = cursor + 1
                 let gap = CGFloat(rightAnchor - runEnd)
-                let maxAllowedGap = blobs.isEmpty ? (2.5 * h) : (1.8 * h)
+                let maxAllowedGap = blobs.isEmpty ? (2.5 * h) : (2.2 * h)
                 if gap > maxAllowedGap { break }
 
                 var minR = bandHeight
