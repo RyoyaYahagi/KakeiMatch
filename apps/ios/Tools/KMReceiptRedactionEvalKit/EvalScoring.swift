@@ -8,10 +8,18 @@ import CoreGraphics
 public enum EvalStopReason: String, Codable, CaseIterable, Sendable {
     /// The redactor failed without a preview: the image was rejected or could not be rendered.
     case inputRejected = "input_rejected"
-    /// Too little text was recognized to verify anything (only known when diagnostics ran).
+    /// Too little text was recognized to verify anything.
     case unreadable
-    /// Verification failed with a preview: residual sensitive regions, an oversize upload, or a detection error.
+    /// Verification failed with a preview (legacy coarse reason when finer diagnostics are unavailable).
     case verificationFailed = "verification_failed"
+    /// Sensitive regions remained after all verification passes.
+    case residualSensitive = "residual_sensitive"
+    /// Post-JPEG pixel gate failed (< 95% dark pixels in a masked region).
+    case pixelGateFailed = "pixel_gate_failed"
+    /// Final JPEG exceeded `maxUploadBytes`.
+    case oversize
+    /// OCR or rendering threw an unexpected error during verification.
+    case detectionError = "detection_error"
 }
 
 /// What the redactor produced for one sample, reduced to what scoring needs.
@@ -22,13 +30,23 @@ public struct EvalOutcome: Sendable {
     public var seconds: Double
     /// Recognition confidences of the original image from the evaluation's own OCR pass; empty without diagnostics.
     public var ocrConfidences: [Float]
+    /// Pass index (0...3) at which the redactor accepted the image; nil when stopped or diagnostics disabled.
+    public var acceptedPass: Int?
 
-    public init(stop: EvalStopReason?, masks: [CGRect], finalText: [String], seconds: Double, ocrConfidences: [Float] = []) {
+    public init(
+        stop: EvalStopReason?,
+        masks: [CGRect],
+        finalText: [String],
+        seconds: Double,
+        ocrConfidences: [Float] = [],
+        acceptedPass: Int? = nil
+    ) {
         self.stop = stop
         self.masks = masks
         self.finalText = finalText
         self.seconds = seconds
         self.ocrConfidences = ocrConfidences
+        self.acceptedPass = acceptedPass
     }
 }
 
@@ -63,10 +81,29 @@ public struct EvalConfidenceSummary: Codable, Equatable, Sendable {
 public struct EvalSampleRecord: Codable, Equatable, Sendable {
     public let file: String
     public let stop: EvalStopReason?
+    public let acceptedPass: Int?
     public let leakedClasses: [String]
     public let missedKinds: [String]
     public let maskAreaRatio: Double?
     public let seconds: Double
+
+    public init(
+        file: String,
+        stop: EvalStopReason?,
+        acceptedPass: Int? = nil,
+        leakedClasses: [String],
+        missedKinds: [String],
+        maskAreaRatio: Double?,
+        seconds: Double
+    ) {
+        self.file = file
+        self.stop = stop
+        self.acceptedPass = acceptedPass
+        self.leakedClasses = leakedClasses
+        self.missedKinds = missedKinds
+        self.maskAreaRatio = maskAreaRatio
+        self.seconds = seconds
+    }
 }
 
 public struct EvalReport: Codable, Equatable, Sendable {
@@ -81,6 +118,8 @@ public struct EvalReport: Codable, Equatable, Sendable {
     /// Union area of the masks over the image area, for samples that were not stopped.
     public var maskAreaRatio: EvalDistribution?
     public var ocrConfidence: EvalConfidenceSummary?
+    /// Distribution of acceptance pass counts ("0"..."3") when diagnostics are enabled.
+    public var acceptedPassDistribution: [String: Int]?
     public var gates: [String: Bool] = [:]
     public var failedGates: [String] = []
     public var meetsThresholds = false
@@ -105,6 +144,8 @@ public struct EvalAccumulator: Sendable {
     private var maskRatios: [Double] = []
     private var confidence = EvalConfidenceSummary()
     private var sawConfidence = false
+    private var acceptedPasses: [String: Int] = [:]
+    private var sawAcceptedPass = false
     private var records: [EvalSampleRecord] = []
 
     public init() {}
@@ -156,8 +197,13 @@ public struct EvalAccumulator: Sendable {
                 confidence.histogram[min(9, max(0, Int(value * 10)))] += 1
             }
         }
-        records.append(EvalSampleRecord(file: sample.file, stop: outcome.stop, leakedClasses: leakedClasses,
-                                        missedKinds: missed, maskAreaRatio: ratio, seconds: outcome.seconds))
+        if outcome.stop == nil, let pass = outcome.acceptedPass {
+            sawAcceptedPass = true
+            acceptedPasses[String(pass), default: 0] += 1
+        }
+        records.append(EvalSampleRecord(file: sample.file, stop: outcome.stop, acceptedPass: outcome.acceptedPass,
+                                        leakedClasses: leakedClasses, missedKinds: missed, maskAreaRatio: ratio,
+                                        seconds: outcome.seconds))
     }
 
     public func finish(includeSamples: Bool = false) -> EvalReport {
@@ -172,6 +218,7 @@ public struct EvalAccumulator: Sendable {
                                                     max: sorted[sorted.count - 1])
         }
         if sawConfidence { result.ocrConfidence = confidence }
+        if sawAcceptedPass { result.acceptedPassDistribution = acceptedPasses }
         var gates: [String: Bool] = [
             "leaks": result.leaks == 0,
             "stopRate": result.stopped * 100 <= Self.maxStopPercent * result.samples,

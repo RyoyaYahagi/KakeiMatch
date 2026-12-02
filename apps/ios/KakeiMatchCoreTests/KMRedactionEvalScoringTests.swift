@@ -198,6 +198,24 @@ struct KMRedactionEvalScoringTests {
         #expect(summary.histogram == [1, 0, 0, 0, 0, 1, 1, 0, 0, 2])
     }
 
+    @Test
+    func acceptedPassDistributionAndDetailedStopReasonsAreReported() throws {
+        let decoded = try Self.samples(Self.baseline)
+        var accumulator = EvalAccumulator()
+        accumulator.add(decoded[0], Self.sent())
+        #expect(accumulator.finish().acceptedPassDistribution == nil)
+
+        accumulator.add(decoded[0], EvalOutcome(stop: nil, masks: [], finalText: [], seconds: 1, acceptedPass: 0))
+        accumulator.add(decoded[0], EvalOutcome(stop: nil, masks: [], finalText: [], seconds: 1, acceptedPass: 1))
+        accumulator.add(decoded[0], EvalOutcome(stop: nil, masks: [], finalText: [], seconds: 1, acceptedPass: 1))
+        accumulator.add(decoded[0], Self.stopped(.residualSensitive))
+        accumulator.add(decoded[0], Self.stopped(.pixelGateFailed))
+        accumulator.add(decoded[0], Self.stopped(.oversize))
+        let report = accumulator.finish()
+        #expect(report.acceptedPassDistribution == ["0": 1, "1": 2])
+        #expect(report.stopReasons == ["oversize": 1, "pixel_gate_failed": 1, "residual_sensitive": 1])
+    }
+
     // MARK: Gates
 
     @Test
