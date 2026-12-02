@@ -75,7 +75,7 @@ enum KMRedactionRules {
     private static let postalPattern = #"(?<!\d)\d{3}[-－]\d{4}(?!\d)"#
     private static let postalSymbolPattern = #"〒\s*(\d{7})(?!\d)"#
     private static let namePattern = #"((?:[^\s:：]+[ 　])?[^\s:：]+)[ 　]*([様殿])(?=\s|$)"#
-    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•・·○◎■□◦°※]{4,}(?:[ -]*[*＊Xx●•・·○◎■□◦°※]+)*|[*＊Xx●•・·○◎■□◦°※]{2,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
+    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•・·○◎■□◦°※+=~_]{4,}(?:[ -]*[*＊Xx●•・·○◎■□◦°※+=~_]+)*|[*＊Xx●•・·○◎■□◦°※+=~_]{2,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
 
     private static let registrationPattern = #"(?<![A-Z0-9])T[ -]?\d{13}(?!\d)"#
 
@@ -154,14 +154,14 @@ enum KMRedactionRules {
             if found.contains(where: { overlaps($0, token.rawRange) }) { continue }
             if regRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
 
+            if protectedRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
+
             let substituted = applyLookalikesIfNumericHeavy(token.normalizedText)
             let digits = substituted.compactMap(\.wholeNumberValue)
             if digits.count >= 12 {
                 found.append(token.rawRange)
                 continue
             }
-
-            if protectedRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
 
             if (8...11).contains(digits.count) {
                 if digits.first == 0 && (10...11).contains(digits.count) {
@@ -234,7 +234,9 @@ enum KMRedactionRules {
                 }
 
                 if let rightIdx = firstValueTokenIndex(in: line, after: lm.labelTokenEnd, isExpiry: lm.isExpiry) {
-                    if !line.tokens[rightIdx].isColumnBreakBefore {
+                    let gapPx = (line.tokens[rightIdx].rect.minX - lm.labelRect.maxX) * width
+                    let charHeightPx = max(lm.labelRect.height, line.tokens[rightIdx].rect.height) * height
+                    if gapPx <= 2.5 * charHeightPx {
                         maskRect(lineIdx, lm.labelRect.union(line.tokens[rightIdx].rect))
                         maskedTokenIndices.insert(TokenID(line: lineIdx, token: rightIdx))
                     } else {
@@ -336,14 +338,14 @@ enum KMRedactionRules {
                 if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
                 if (obsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
 
+                if (obsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
+
                 let substituted = applyLookalikesIfNumericHeavy(token.normalizedText)
                 let digits = substituted.compactMap(\.wholeNumberValue)
                 if digits.count >= 12 {
                     maskToken(lineIdx, tIdx)
                     continue
                 }
-
-                if (obsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
 
                 if (8...11).contains(digits.count) {
                     if digits.first == 0 && (10...11).contains(digits.count) {
@@ -665,11 +667,11 @@ enum KMRedactionRules {
     }
 
     private static func isMaskGroupToken(_ text: String) -> Bool {
-        text.range(of: #"^[*＊Xx●•・·○◎■□◦°※]{2,}(?:-[*＊Xx●•・·○◎■□◦°※]{2,})*-?$"#, options: .regularExpression) != nil
+        text.range(of: #"^[*＊Xx●•・·○◎■□◦°※+=~_]{2,}(?:-[*＊Xx●•・·○◎■□◦°※+=~_]{2,})*-?$"#, options: .regularExpression) != nil
     }
 
     private static func countMaskChars(_ text: String) -> Int {
-        text.filter { "*＊Xx●•・·○◎■□◦°※".contains($0) }.count
+        text.filter { "*＊Xx●•・·○◎■□◦°※+=~_".contains($0) }.count
     }
 
     private static func brandLast4TokenIndices(in tokens: [Token]) -> [Int] {
