@@ -1303,6 +1303,275 @@
       "baseline": "pass"
     },
     {
+      "id": "adjacent-01",
+      "group": "label_adjacent",
+      "text": "伝票番号:001234 承認番号:096532",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "001234",
+          "class": "txn_id"
+        },
+        {
+          "text": "096532",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "ラベルと値がくっつき、後ろに別のラベルが続く（#548 の S2 退行）"
+    },
+    {
+      "id": "adjacent-02",
+      "group": "label_adjacent",
+      "text": "会員番号:1234567 ポイント 50",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234567",
+          "class": "member"
+        }
+      ],
+      "keep": [
+        "ポイント 50"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "値の後ろが数字以外の語なら、その先は延ばさない"
+    },
+    {
+      "id": "adjacent-03",
+      "group": "label_adjacent",
+      "text": "会員番号:1234 5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234 5678",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "値が区切りなしで続く数字のまとまりまで"
+    },
+    {
+      "id": "adjacent-04",
+      "group": "label_adjacent",
+      "text": "口座番号:1234567 普通",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234567",
+          "class": "account"
+        }
+      ],
+      "keep": [
+        "普通"
+      ],
+      "status": "decided",
+      "baseline": "pass"
+    },
+    {
+      "id": "adjacent-05",
+      "group": "label_adjacent",
+      "text": "有効期限:08/29 VISA",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "08/29",
+          "class": "expiry"
+        }
+      ],
+      "keep": [
+        "VISA"
+      ],
+      "status": "decided",
+      "baseline": "pass"
+    },
+    {
+      "id": "adjacent-06",
+      "group": "label_adjacent",
+      "text": "カード番号:4111 1111 1111 1111",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4111 1111 1111 1111",
+          "class": "pan"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "先頭の 4111 も隠す"
+    },
+    {
+      "id": "adjacent-07",
+      "group": "label_adjacent",
+      "text": "会員番号 1234 5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234 5678",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "ラベル後スペース形の続き"
+    },
+    {
+      "id": "adjacent-08",
+      "group": "label_adjacent",
+      "text": "Member ID:12345 6789",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "12345 6789",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "2語のラベルでも値の続きまで"
+    },
+    {
+      "id": "adjacent-09",
+      "group": "label_adjacent",
+      "text": "Card No.:4111 1111 1111 1111",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4111 1111 1111 1111",
+          "class": "pan"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "2語のラベル＋PAN"
+    },
+    {
+      "id": "adjacent-10",
+      "group": "label_adjacent",
+      "text": "会員番号:12345 2026/12/01 10:30",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "12345",
+          "class": "member"
+        }
+      ],
+      "keep": [
+        "2026/12/01 10:30"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "日付・時刻は数字の続きとして延ばさない"
+    },
+    {
+      "id": "adjacent-11",
+      "group": "label_adjacent",
+      "text": "承認番号:096532 ¥1,200",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "096532",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [
+        "¥1,200"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "金額は残す"
+    },
+    {
+      "id": "adjacent-12",
+      "group": "label_adjacent",
+      "text": "会員番号:1234  5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234",
+          "class": "member"
+        }
+      ],
+      "keep": [
+        "5678"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "2つ以上の空白は列の区切りで、その先は別の列として延ばさない"
+    },
+    {
+      "id": "adjacent-13",
+      "group": "label_adjacent",
+      "text": "取引番号:20261201-0001 レジ 02",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "20261201-0001",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [
+        "レジ 02"
+      ],
+      "status": "decided",
+      "baseline": "pass"
+    },
+    {
+      "id": "adjacent-14",
+      "group": "label_adjacent",
+      "text": "会員番号:A123456 7890",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "A123456 7890",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass"
+    },
+    {
+      "id": "adjacent-15",
+      "group": "label_adjacent",
+      "text": "1234 5678",
+      "confidence": 0.98,
+      "lineKind": "after_label",
+      "mask": [
+        {
+          "text": "1234 5678",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "ラベルだけの行の次。値が数字のまとまりで続く"
+    },
+    {
       "id": "name-01",
       "group": "name",
       "text": "田中 太郎 様",
