@@ -75,15 +75,16 @@ enum KMRedactionRules {
     private static let postalPattern = #"(?<!\d)\d{3}[-－]\d{4}(?!\d)"#
     private static let postalSymbolPattern = #"〒\s*(\d{7})(?!\d)"#
     private static let namePattern = #"((?:[^\s:：]+[ 　])?[^\s:：]+)[ 　]*([様殿])(?=\s|$)"#
-    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•・·○◎■□◦°※+=~_]{4,}(?:[ -]*[*＊Xx●•・·○◎■□◦°※+=~_]+)*|[*＊Xx●•・·○◎■□◦°※+=~_]{2,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
+    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•・·○◎■□◦°※+=~_.]{4,}(?:[ -]*[*＊Xx●•・·○◎■□◦°※+=~_.]+)*|[*＊Xx●•・·○◎■□◦°※+=~_.]{2,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_.]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
 
     private static let registrationPattern = #"(?<![A-Z0-9])T[ -]?\d{13}(?!\d)"#
 
+    private static let fullDateTimePattern = #"(?i)^(?:(?<!\d)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)|\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日)(?:\s*[\(（][月火水木金土日][\)）])?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?$"#
     private static let protectedPatterns = [
-        #"(?i)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
-        #"(?i)\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
+        #"(?i)(?<!\d)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
+        #"(?i)(?<!\d)\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?:令和|平成|昭和|[RHS])\s*\d{1,2}\s*[./年]\s*\d{1,2}\s*[./月]\s*\d{1,2}日?(?:\s*[\(（][月火水木金土日][\)）])?"#,
-        #"\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日(?:\s*[\(（][月火水木金土日][\)）])?"#,
+        #"(?<!\d)\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"\d{1,2}:\d{2}(?::\d{2})?"#,
         #"\d{1,2}時\d{1,2}分"#,
         #"[¥￥\\]\s*-?\d[\d,]*"#,
@@ -154,7 +155,7 @@ enum KMRedactionRules {
             if found.contains(where: { overlaps($0, token.rawRange) }) { continue }
             if regRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
 
-            if protectedRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
+            if token.normalizedText.range(of: fullDateTimePattern, options: .regularExpression) != nil { continue }
 
             let substituted = applyLookalikesIfNumericHeavy(token.normalizedText)
             let digits = substituted.compactMap(\.wholeNumberValue)
@@ -162,6 +163,8 @@ enum KMRedactionRules {
                 found.append(token.rawRange)
                 continue
             }
+
+            if protectedRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
 
             if (8...11).contains(digits.count) {
                 if digits.first == 0 && (10...11).contains(digits.count) {
@@ -226,7 +229,7 @@ enum KMRedactionRules {
                         let inlineNorm = normalized(String(obs.text[inlineRange]))
                         if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
                             let rect = obs.boxForRange(inlineRange) ?? tok.rect
-                            maskRect(lineIdx, rect)
+                            maskRect(lineIdx, lm.labelRect.union(rect))
                             maskedTokenIndices.insert(TokenID(line: lineIdx, token: lm.labelTokenEnd))
                         }
                     }
@@ -338,7 +341,7 @@ enum KMRedactionRules {
                 if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
                 if (obsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
 
-                if (obsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
+                if token.normalizedText.range(of: fullDateTimePattern, options: .regularExpression) != nil { continue }
 
                 let substituted = applyLookalikesIfNumericHeavy(token.normalizedText)
                 let digits = substituted.compactMap(\.wholeNumberValue)
@@ -346,6 +349,8 @@ enum KMRedactionRules {
                     maskToken(lineIdx, tIdx)
                     continue
                 }
+
+                if (obsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
 
                 if (8...11).contains(digits.count) {
                     if digits.first == 0 && (10...11).contains(digits.count) {
@@ -667,11 +672,11 @@ enum KMRedactionRules {
     }
 
     private static func isMaskGroupToken(_ text: String) -> Bool {
-        text.range(of: #"^[*＊Xx●•・·○◎■□◦°※+=~_]{2,}(?:-[*＊Xx●•・·○◎■□◦°※+=~_]{2,})*-?$"#, options: .regularExpression) != nil
+        text.range(of: #"^[*＊Xx●•・·○◎■□◦°※+=~_.]{2,}(?:-[*＊Xx●•・·○◎■□◦°※+=~_.]{2,})*-?$"#, options: .regularExpression) != nil
     }
 
     private static func countMaskChars(_ text: String) -> Int {
-        text.filter { "*＊Xx●•・·○◎■□◦°※+=~_".contains($0) }.count
+        text.filter { "*＊Xx●•・·○◎■□◦°※+=~_.".contains($0) }.count
     }
 
     private static func brandLast4TokenIndices(in tokens: [Token]) -> [Int] {
