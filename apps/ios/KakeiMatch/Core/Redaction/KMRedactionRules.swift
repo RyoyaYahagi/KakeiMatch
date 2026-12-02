@@ -378,12 +378,12 @@ enum KMRedactionRules {
         imageHeight: CGFloat
     ) -> [VisualLine] {
         let indexed = observations.enumerated().sorted { $0.element.boundingBox.midY > $1.element.boundingBox.midY }
-        var groups: [[(index: Int, obs: KMOCRLineObservation)]] = []
+        var groups: [[(offset: Int, element: KMOCRLineObservation)]] = []
         for item in indexed {
             let box = item.element.boundingBox
             if var last = groups.last {
-                let lineMinY = last.map { $0.obs.boundingBox.minY }.min() ?? box.minY
-                let lineMaxY = last.map { $0.obs.boundingBox.maxY }.max() ?? box.maxY
+                let lineMinY = last.map { $0.element.boundingBox.minY }.min() ?? box.minY
+                let lineMaxY = last.map { $0.element.boundingBox.maxY }.max() ?? box.maxY
                 let lineHeight = max(0.0001, lineMaxY - lineMinY)
                 let lineMidY = (lineMinY + lineMaxY) * 0.5
                 let overlap = min(lineMaxY, box.maxY) - max(lineMinY, box.minY)
@@ -397,7 +397,7 @@ enum KMRedactionRules {
         }
 
         return groups.compactMap { group in
-            let sorted = group.sorted { $0.obs.boundingBox.minX < $1.obs.boundingBox.minX }
+            let sorted = group.sorted { $0.element.boundingBox.minX < $1.element.boundingBox.minX }
             var tokens: [Token] = []
             for (obsIdx, obs) in sorted {
                 let obsBox = obs.boundingBox
