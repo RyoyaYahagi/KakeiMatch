@@ -96,20 +96,22 @@ public enum KMVisionRedactor {
         let barcodes = try await DetectBarcodesRequest().perform(on: image)
         var regions = barcodes.map { $0.boundingBox.cgRect }
         var lines = regions
-        var text: [String] = []
-        var precedingLabel = false
-        for observation in observations.sorted(by: { $0.boundingBox.cgRect.midY > $1.boundingBox.cgRect.midY }) {
-            guard let candidate = observation.topCandidates(1).first else { continue }
-            let line = observation.boundingBox.cgRect
-            let ranges = KMRedactionRules.ranges(in: candidate.string, confidence: candidate.confidence, afterLabel: precedingLabel)
-            precedingLabel = KMRedactionRules.expectsValue(candidate.string)
-            text.append(candidate.string)
-            guard !ranges.isEmpty else { continue }
-            lines.append(line)
-            for range in ranges {
-                regions.append(candidate.boundingBox(for: range)?.boundingBox.cgRect ?? line)
-            }
+        let ocrLines = observations.compactMap { observation -> KMOCRLineObservation? in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+            return KMOCRLineObservation(
+                text: candidate.string,
+                confidence: candidate.confidence,
+                boundingBox: observation.boundingBox.cgRect,
+                boxForRange: { range in candidate.boundingBox(for: range)?.boundingBox.cgRect }
+            )
         }
+        let detected = KMRedactionRules.detectRegions(
+            in: ocrLines,
+            imageSize: CGSize(width: image.width, height: image.height)
+        )
+        regions.append(contentsOf: detected.regions)
+        lines.append(contentsOf: detected.lines)
+        let text = detected.lineTexts
         return Detection(regions: regions, lines: lines, text: text,
                          readable: text.joined().filter { $0.isLetter || $0.isNumber }.count >= 16)
     }

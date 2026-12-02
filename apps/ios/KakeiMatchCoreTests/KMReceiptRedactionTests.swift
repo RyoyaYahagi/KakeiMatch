@@ -39,11 +39,13 @@ struct KMReceiptRedactionTests {
         #expect(KMRedactionRules.expectsValue("会員番号："))
         #expect(!KMRedactionRules.expectsValue("HOTEL:"))
         #expect(!KMRedactionRules.ranges(in: "A041", confidence: 1, afterLabel: true).isEmpty)
-        #expect(!KMRedactionRules.ranges(in: "4321", confidence: 0.5, afterLabel: false).isEmpty)
+        #expect(KMRedactionRules.ranges(in: "4321", confidence: 0.5, afterLabel: false).isEmpty)
+        #expect(!KMRedactionRules.ranges(in: "411l OOOO 111I 111B", confidence: 0.4, afterLabel: false).isEmpty)
         #expect(!KMRedactionRules.ranges(in: "TOTAL 12345678", confidence: 0.5, afterLabel: false).isEmpty)
+        #expect(KMRedactionRules.ranges(in: "12345678 ORGANIC BANANAS ¥498", confidence: 0.98, afterLabel: false, lineKind: .item).isEmpty)
         let branded = "VISA 1234"
         let brandMasks = KMRedactionRules.ranges(in: branded, confidence: 1, afterLabel: false)
-        #expect(brandMasks.map { String(branded[$0]) } == [" 1234"])
+        #expect(brandMasks.map { String(branded[$0]) } == ["1234"])
     }
 
     @Test(arguments: ["03(1234)5678", "０３（１２３４）５６７８", "03 (1234)-5678", "(03)1234-5678",

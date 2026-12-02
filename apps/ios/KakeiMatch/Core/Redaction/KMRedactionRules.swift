@@ -1,47 +1,817 @@
+import CoreGraphics
 import Foundation
 
-enum KMRedactionRules {
-    private static let sensitiveLabel = #"(?:会員(?:番号|No\.?|ID)|承認(?:番号|No\.?)|レシート(?:番号|No\.?)|端末(?:番号|No\.?|ID)|取引(?:番号|No\.?)|伝票(?:番号|No\.?)|カード番号|下4桁|電話番号|郵便番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])TEL)"#
-    private static let labelSeparator = #"[\h:#]*"#
-    private static let labeledValue = #"[A-Z0-9+(*][A-Z0-9+() *./-]*"#
-    private static let sensitive = [
-        #"(?i)(?:https?://|www\.)[^\s]+"#,
-        #"(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}"#,
-        #"(?i)\b[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.(?:jp|com|net|org|co|io)(?:/\S*)?\b"#,
-        #"(?<!\d)(?:(?:\+81[ -]?\d|0\d{1,4})[ -]?(?:\(\s*\d{1,4}\s*\)[ -]*|\d{1,4}[ -])|\(\s*0\d{1,4}\s*\)[ -]*\d{1,4}[ -]*)\d{4}(?!\d)"#,
-        #"(?<!\d)\d{3}[-－]\d{4}(?!\d)"#,
-        #"[^\s:：]+(?:[ 　][^\s:：]+)?(?=[ 　]*[様殿](?:\s|$))"#,
-        #"[*＊Xx●•]{2,}(?:[ -]*[*＊Xx●•]+)*[ -]*\d{1,6}"#,
-        #"(?i)(?:(?<=visa)|(?<=mastercard)|(?<=jcb)|(?<=amex)|(?<=diners)|(?<=カード))[ :：#*＊Xx・-]*\d{4}(?!\d)"#,
-        sensitiveLabel + labelSeparator + labeledValue,
-    ]
-    private static let labelOnly = sensitiveLabel + labelSeparator + #"$"#
-    private static let allowed = #"(?i)\d{2,4}(?:\s*[/.-]\s*\d{1,2}){2}(?!\d)|\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日|\d{1,2}:\d{2}(?::\d{2})?|[¥￥]\s*\d[\d,]*|\d[\d,]*\s*(?:円|点|個|本|枚)|\d{1,3}(?:,\d{3})+|^\s*(?:合計|小計|total|subtotal)\s*[:：]?\s*[¥￥]?\s*\d{1,7}\s*(?:円)?\s*$"#
-    private static let numeric = #"\d(?:[ -]?\d)*"#
+struct KMOCRLineObservation: Sendable {
+    let text: String
+    let confidence: Float
+    let boundingBox: CGRect
+    let boxForRange: @Sendable (Range<String.Index>) -> CGRect?
 
-    static func expectsValue(_ text: String) -> Bool {
-        normalized(text).range(of: labelOnly, options: [.regularExpression, .caseInsensitive]) != nil
+    init(
+        text: String,
+        confidence: Float,
+        boundingBox: CGRect,
+        boxForRange: @escaping @Sendable (Range<String.Index>) -> CGRect? = { _ in nil }
+    ) {
+        self.text = text
+        self.confidence = confidence
+        self.boundingBox = boundingBox
+        self.boxForRange = boxForRange
+    }
+}
+
+enum KMRedactionLineKind: Sendable {
+    case plain
+    case afterLabel
+    case item
+    case total
+    case header
+}
+
+enum KMRedactionRules {
+    private struct Token {
+        let obsIndex: Int
+        let rawText: String
+        let normalizedText: String
+        let rawRange: Range<String.Index>
+        let rect: CGRect
+        var isColumnBreakBefore: Bool
     }
 
-    static func ranges(in text: String, confidence: Float, afterLabel: Bool) -> [Range<String.Index>] {
-        let value = normalized(text)
-        guard value.utf16.count == text.utf16.count else {
+    private struct VisualLine {
+        var tokens: [Token]
+        var minY: CGFloat
+        var maxY: CGFloat
+        var midY: CGFloat { (minY + maxY) * 0.5 }
+        var height: CGFloat { max(0.0001, maxY - minY) }
+        var fullNormalizedText: String { tokens.map(\.normalizedText).joined(separator: " ") }
+    }
+
+    private struct LabelMatch {
+        let labelTokenStart: Int
+        let labelTokenEnd: Int
+        let inlineRemainderCount: Int
+        let isExpiry: Bool
+        let labelRect: CGRect
+    }
+
+    private static let singleTokenSensitiveLabelPattern = #"(?:会員(?:番号|No\.?|ID)|お客様(?:番号|No\.?|ID)|顧客(?:番号|No\.?|ID)|承認(?:番号|No\.?)|レシート(?:番号|No\.?)|端末(?:番号|No\.?|ID)|取引(?:番号|No\.?)|伝票(?:番号|No\.?)|口座(?:番号|No\.?)|カード番号|下4桁|電話番号|郵便番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])Card\s*(?:No\.?|Number|ID)|(?<![A-Z])TEL(?![A-Z]))"#
+    private static let singleTokenExpiryLabelPattern = #"(?:有効期限|(?<![A-Z])EXP\.?(?![A-Z])|(?<![A-Z])VALID\s*THRU(?![A-Z])|期限)"#
+    private static let anyLabelBodyPattern = "(?:" + singleTokenSensitiveLabelPattern + "|" + singleTokenExpiryLabelPattern + ")"
+    private static let labelSeparator = #"[\h:：#-]*"#
+    private static let labelOnlyPattern = "^(?:.*\\s)?" + anyLabelBodyPattern + labelSeparator + "$"
+
+    private static let excludedHonorifics: Set<String> = [
+        "お客様", "会員様", "皆様", "ご来店様", "ご利用様",
+        "お買上様", "お買い上げ様", "ご本人様",
+    ]
+
+    private static let brandPattern = #"(?i)^(?:visa|mastercard|master|jcb|amex|diners|discover|unionpay|銀聯|カード)$"#
+    private static let brandInlinePattern = #"(?i)(?:(?<![A-Z])(?:visa|mastercard|master|jcb|amex|diners|discover|unionpay)|銀聯|カード)[ :：#*＊Xx・/-]+(\d{4})(?!\d)"#
+
+    private static let urlPattern = #"(?i)(?:https?://[^\s]+|(?:www\.)?[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.(?:jp|com|net|org|co|io)(?:/[^\s]*|\?[^\s]*))"#
+    private static let emailPattern = #"(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}"#
+    private static let phonePattern = #"(?<!\d)(?:(?:\+81[ -]?\d|0\d{1,4})[ -]?(?:\(\s*\d{1,4}\s*\)[ -]*|\d{1,4}[ -])|\(\s*0\d{1,4}\s*\)[ -]*\d{1,4}[ -]*)\d{4}(?!\d)"#
+    private static let postalPattern = #"(?<!\d)\d{3}[-－]\d{4}(?!\d)"#
+    private static let postalSymbolPattern = #"〒\s*(\d{7})(?!\d)"#
+    private static let namePattern = #"((?:[^\s:：]+[ 　])?[^\s:：]+)[ 　]*([様殿])(?=\s|$)"#
+    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•]{4,}(?:[ -]*[*＊Xx●•]+)*|[*＊Xx●•]{2,}(?:[ -]+[*＊Xx●•]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
+
+    private static let registrationPattern = #"(?<![A-Z0-9])T[ -]?\d{13}(?!\d)"#
+
+    private static let protectedPatterns = [
+        #"(?i)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)"#,
+        #"(?i)\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}(?!\d)"#,
+        #"(?:令和|平成|昭和|[RHS])\s*\d{1,2}\s*[./年]\s*\d{1,2}\s*[./月]\s*\d{1,2}日?"#,
+        #"\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日"#,
+        #"\d{1,2}:\d{2}(?::\d{2})?"#,
+        #"\d{1,2}時\d{1,2}分"#,
+        #"[¥￥\\]\s*-?\d[\d,]*"#,
+        #"-?\d[\d,]*\s*円"#,
+        #"\d{1,3}(?:,\d{3})+"#,
+        #"@\d[\d,]*"#,
+        #"▲\d[\d,]*"#,
+        #"(?i)(?:×\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:個|点|本|枚|缶|袋|箱|巻|kg|g|ml|l|ea|qty|rolls|inch|cm|mm|m)\b)"#,
+    ]
+
+    private static let footerKeywordPattern = #"(?i)(?:合計|小計|お買上計|お買上合計|買上計|お買上点数|合計点数|お預り|お預かり|お釣|おつり|クレジット|外税|内税|消費税|対象計|対象額|(?<![A-Z])(?:SUB\s*TOTAL|TOTAL|CREDIT|CHANGE)(?![A-Z]))"#
+
+    static func expectsValue(_ text: String) -> Bool {
+        normalized(text).range(of: labelOnlyPattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Single-line API used by unit tests and `rule-cases.json`.
+    static func ranges(
+        in text: String,
+        confidence: Float,
+        afterLabel: Bool,
+        lineKind: KMRedactionLineKind = .plain
+    ) -> [Range<String.Index>] {
+        _ = confidence
+        let norm = normalized(text)
+        guard norm.utf16.count == text.utf16.count else {
             return [text.startIndex..<text.endIndex]
         }
-        let allowedRanges = matches(allowed, in: value)
-        var found = sensitive.flatMap { matches($0, in: value) }
-        if afterLabel {
-            found += matches(#"^\s*"# + labeledValue, in: value)
+
+        var found: [Range<String.Index>] = []
+        let tokens = tokenizeSingleLine(text, normalizedText: norm)
+        let line = VisualLine(tokens: tokens, minY: 0, maxY: 1)
+
+        // 1. After-label from previous line
+        if afterLabel, let first = tokens.first, isValidLabelValue(first.normalizedText, isExpiry: true) {
+            found.append(first.rawRange)
         }
-        found += matches(numeric, in: value).filter { range in
-            let digits = (value as NSString).substring(with: range).compactMap(\.wholeNumberValue)
-            if (13...19).contains(digits.count), passesLuhn(digits) { return true }
-            if allowedRanges.contains(where: { NSLocationInRange(range.location, $0) && NSMaxRange(range) <= NSMaxRange($0) }) {
-                return false
+
+        // 2. Same-line sensitive rules (labels, masked PAN, brand+last4, card-format, email, url, phone, postal, name)
+        let labelMatches = findLabels(in: line)
+        for lm in labelMatches {
+            if lm.inlineRemainderCount > 0 {
+                let tok = line.tokens[lm.labelTokenEnd]
+                if let inlineRange = suffixRange(of: tok.rawRange, in: text, count: lm.inlineRemainderCount) {
+                    let inlineNorm = normalized(String(text[inlineRange]))
+                    if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
+                        found.append(inlineRange)
+                    }
+                }
+            } else if let rightIdx = firstValueTokenIndex(in: line, after: lm.labelTokenEnd, isExpiry: lm.isExpiry) {
+                found.append(line.tokens[rightIdx].rawRange)
             }
-            return digits.count >= 8 || (digits.count >= 2 && confidence < 0.6)
         }
-        return found.map { Range($0, in: text) ?? text.startIndex..<text.endIndex }
+
+        found += priorityOneRanges(in: text, normalized: norm, tokens: tokens, includeTokenSpans: true)
+
+        // 3. Priority 2: Registration number (T + 13 digits on raw normalized text)
+        let regRanges = matches(registrationPattern, in: norm).compactMap { Range($0, in: text) }
+
+        // 4. Priority 3: Protected ranges (dates, times, prices, quantities)
+        let protectedRanges = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: text) }
+
+        // 5. Priority 4 & Digit bands per token
+        let isItem = (lineKind == .item) && !containsLabelBrandOrMask(line, labelMatches: labelMatches)
+        let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
+
+        for (idx, token) in tokens.enumerated() {
+            if found.contains(where: { overlaps($0, token.rawRange) }) { continue }
+            if regRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
+
+            let substituted = applyLookalikesIfNumericHeavy(token.normalizedText)
+            let digits = substituted.compactMap(\.wholeNumberValue)
+            if digits.count >= 12 {
+                found.append(token.rawRange)
+                continue
+            }
+
+            if protectedRanges.contains(where: { covers($0, token.rawRange) }) { continue }
+
+            if (8...11).contains(digits.count) {
+                if digits.first == 0 && (10...11).contains(digits.count) {
+                    found.append(token.rawRange)
+                } else if isItem && idx != rightmostPriceIdx {
+                    continue
+                } else {
+                    found.append(token.rawRange)
+                }
+            }
+        }
+
+        return found
+    }
+
+    /// Full-page Vision OCR detection using visual lines, column breaks, footer/item classification, and positional label binding.
+    static func detectRegions(
+        in observations: [KMOCRLineObservation],
+        imageSize: CGSize
+    ) -> (regions: [CGRect], lines: [CGRect], lineTexts: [String]) {
+        let width = max(1, imageSize.width)
+        let height = max(1, imageSize.height)
+        let visualLines = assembleVisualLines(observations, imageWidth: width, imageHeight: height)
+        guard !visualLines.isEmpty else { return ([], [], []) }
+
+        // Find summary footer start
+        let footerStartIndex = visualLines.firstIndex { line in
+            let joined = line.fullNormalizedText
+            let compact = joined.filter { !$0.isWhitespace }
+            return joined.range(of: footerKeywordPattern, options: .regularExpression) != nil
+                || compact.range(of: footerKeywordPattern, options: .regularExpression) != nil
+        }
+
+        var regions: [CGRect] = []
+        var maskedLineIndices = Set<Int>()
+        var maskedTokenIndices = Set<TokenID>()
+
+        func maskToken(_ lineIdx: Int, _ tokenIdx: Int) {
+            let rect = visualLines[lineIdx].tokens[tokenIdx].rect
+            regions.append(rect)
+            maskedLineIndices.insert(lineIdx)
+            maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
+        }
+
+        func maskRect(_ lineIdx: Int, _ rect: CGRect) {
+            regions.append(rect)
+            maskedLineIndices.insert(lineIdx)
+        }
+
+        // Priority 1A: Positional label binding (same-line right -> below -> above fallback)
+        var lineLabels: [[LabelMatch]] = Array(repeating: [], count: visualLines.count)
+        for lineIdx in visualLines.indices {
+            let line = visualLines[lineIdx]
+            let labels = findLabels(in: line)
+            lineLabels[lineIdx] = labels
+
+            for lm in labels {
+                if lm.inlineRemainderCount > 0 {
+                    let tok = line.tokens[lm.labelTokenEnd]
+                    let obs = observations[tok.obsIndex]
+                    if let inlineRange = suffixRange(of: tok.rawRange, in: obs.text, count: lm.inlineRemainderCount) {
+                        let inlineNorm = normalized(String(obs.text[inlineRange]))
+                        if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
+                            let rect = obs.boxForRange(inlineRange) ?? tok.rect
+                            maskRect(lineIdx, rect)
+                            maskedTokenIndices.insert(TokenID(line: lineIdx, token: lm.labelTokenEnd))
+                        }
+                    }
+                    continue
+                }
+
+                if let rightIdx = firstValueTokenIndex(in: line, after: lm.labelTokenEnd, isExpiry: lm.isExpiry) {
+                    maskToken(lineIdx, rightIdx)
+                    continue
+                }
+
+                // Check line immediately below
+                if lineIdx + 1 < visualLines.count {
+                    let below = visualLines[lineIdx + 1]
+                    let verticalGap = line.minY - below.maxY
+                    if verticalGap <= 1.6 * max(line.height, below.height),
+                       let belowIdx = overlappingFirstValueTokenIndex(in: below, labelRect: lm.labelRect, isExpiry: lm.isExpiry) {
+                        maskToken(lineIdx + 1, belowIdx)
+                        continue
+                    }
+                }
+
+                // Fallback: check line immediately above if nothing was found right or below
+                if lineIdx > 0 {
+                    let above = visualLines[lineIdx - 1]
+                    let verticalGap = above.minY - line.maxY
+                    if verticalGap <= 1.6 * max(line.height, above.height),
+                       let aboveIdx = overlappingFirstValueTokenIndex(in: above, labelRect: lm.labelRect, isExpiry: lm.isExpiry) {
+                        maskToken(lineIdx - 1, aboveIdx)
+                    }
+                }
+            }
+        }
+
+        // Priority 1B: Card-format PAN across tokens/columns on the same line, and 2-line split PAN
+        for lineIdx in visualLines.indices {
+            let tokens = visualLines[lineIdx].tokens
+            for span in cardFormatSpans(in: tokens, imageWidth: width, imageHeight: height) {
+                for tIdx in span {
+                    maskToken(lineIdx, tIdx)
+                }
+            }
+            if lineIdx + 1 < visualLines.count {
+                let nextLine = visualLines[lineIdx + 1]
+                let verticalGap = visualLines[lineIdx].minY - nextLine.maxY
+                if verticalGap <= 2.2 * max(visualLines[lineIdx].height, nextLine.height),
+                   let splitMatch = twoLineSplitCardSpan(top: tokens, bottom: nextLine.tokens) {
+                    for tIdx in splitMatch.top { maskToken(lineIdx, tIdx) }
+                    for tIdx in splitMatch.bottom { maskToken(lineIdx + 1, tIdx) }
+                }
+            }
+        }
+
+        // Priority 1C: Per-observation / per-line regex rules (masked PAN, brand+last4, email, url, phone, postal, name)
+        for lineIdx in visualLines.indices {
+            let line = visualLines[lineIdx]
+            for span in maskedPanTokenSpans(in: line.tokens) {
+                for tIdx in span { maskToken(lineIdx, tIdx) }
+            }
+            for tIdx in brandLast4TokenIndices(in: line.tokens) {
+                maskToken(lineIdx, tIdx)
+            }
+            let lineObsIndices = Set(line.tokens.map(\.obsIndex))
+            for obsIdx in lineObsIndices {
+                let obs = observations[obsIdx]
+                let norm = normalized(obs.text)
+                guard norm.utf16.count == obs.text.utf16.count else {
+                    maskRect(lineIdx, obs.boundingBox)
+                    continue
+                }
+                let obsRanges = priorityOneRanges(in: obs.text, normalized: norm, tokens: [], includeTokenSpans: false)
+                for range in obsRanges {
+                    let rect = obs.boxForRange(range) ?? obs.boundingBox
+                    maskRect(lineIdx, rect)
+                    for (tIdx, tok) in line.tokens.enumerated() where tok.obsIndex == obsIdx && overlaps(tok.rawRange, range) {
+                        maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx))
+                    }
+                }
+            }
+        }
+
+        // Priority 2, 3, 4: Registration exception, protection, and digit bands
+        for lineIdx in visualLines.indices {
+            let line = visualLines[lineIdx]
+            let isAboveFooter = footerStartIndex.map { lineIdx < $0 } ?? false
+            let isItem = isAboveFooter && isItemLine(line, labelMatches: lineLabels[lineIdx])
+            let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
+
+            var obsRegRanges: [Int: [Range<String.Index>]] = [:]
+            var obsProtectedRanges: [Int: [Range<String.Index>]] = [:]
+            for obsIdx in Set(line.tokens.map(\.obsIndex)) {
+                let obs = observations[obsIdx]
+                let norm = normalized(obs.text)
+                guard norm.utf16.count == obs.text.utf16.count else { continue }
+                obsRegRanges[obsIdx] = matches(registrationPattern, in: norm).compactMap { Range($0, in: obs.text) }
+                obsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
+            }
+
+            for (tIdx, token) in line.tokens.enumerated() {
+                if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
+                if (obsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
+
+                let substituted = applyLookalikesIfNumericHeavy(token.normalizedText)
+                let digits = substituted.compactMap(\.wholeNumberValue)
+                if digits.count >= 12 {
+                    maskToken(lineIdx, tIdx)
+                    continue
+                }
+
+                if (obsProtectedRanges[token.obsIndex] ?? []).contains(where: { covers($0, token.rawRange) }) { continue }
+
+                if (8...11).contains(digits.count) {
+                    if digits.first == 0 && (10...11).contains(digits.count) {
+                        maskToken(lineIdx, tIdx)
+                    } else if isItem && tIdx != rightmostPriceIdx {
+                        continue
+                    } else {
+                        maskToken(lineIdx, tIdx)
+                    }
+                }
+            }
+        }
+
+        let lines = maskedLineIndices.sorted().map { idx -> CGRect in
+            visualLines[idx].tokens.reduce(CGRect.null) { $0.union($1.rect) }
+        }
+        let lineTexts = visualLines.map(\.fullNormalizedText)
+        return (regions, lines, lineTexts)
+    }
+
+    // MARK: - Helpers
+
+    private struct TokenID: Hashable {
+        let line: Int
+        let token: Int
+    }
+
+    private static func suffixRange(of tokenRange: Range<String.Index>, in text: String, count: Int) -> Range<String.Index>? {
+        guard count > 0,
+              let start = text.index(tokenRange.upperBound, offsetBy: -count, limitedBy: tokenRange.lowerBound) else {
+            return nil
+        }
+        return start..<tokenRange.upperBound
+    }
+
+    private static func assembleVisualLines(
+        _ observations: [KMOCRLineObservation],
+        imageWidth: CGFloat,
+        imageHeight: CGFloat
+    ) -> [VisualLine] {
+        let indexed = observations.enumerated().sorted { $0.element.boundingBox.midY > $1.element.boundingBox.midY }
+        var groups: [[(index: Int, obs: KMOCRLineObservation)]] = []
+        for item in indexed {
+            let box = item.element.boundingBox
+            if var last = groups.last {
+                let lineMinY = last.map { $0.obs.boundingBox.minY }.min() ?? box.minY
+                let lineMaxY = last.map { $0.obs.boundingBox.maxY }.max() ?? box.maxY
+                let lineHeight = max(0.0001, lineMaxY - lineMinY)
+                let lineMidY = (lineMinY + lineMaxY) * 0.5
+                let overlap = min(lineMaxY, box.maxY) - max(lineMinY, box.minY)
+                if overlap >= 0.35 * min(lineHeight, box.height) || abs(box.midY - lineMidY) <= 0.45 * max(lineHeight, box.height) {
+                    last.append(item)
+                    groups[groups.count - 1] = last
+                    continue
+                }
+            }
+            groups.append([item])
+        }
+
+        return groups.compactMap { group in
+            let sorted = group.sorted { $0.obs.boundingBox.minX < $1.obs.boundingBox.minX }
+            var tokens: [Token] = []
+            for (obsIdx, obs) in sorted {
+                let obsBox = obs.boundingBox
+                let totalLen = max(1, obs.text.count)
+                var cursor = obs.text.startIndex
+                while cursor < obs.text.endIndex {
+                    while cursor < obs.text.endIndex && obs.text[cursor].isWhitespace {
+                        cursor = obs.text.index(after: cursor)
+                    }
+                    guard cursor < obs.text.endIndex else { break }
+                    var end = cursor
+                    while end < obs.text.endIndex && !obs.text[end].isWhitespace {
+                        end = obs.text.index(after: end)
+                    }
+                    let range = cursor..<end
+                    let raw = String(obs.text[range])
+                    let rect = obs.boxForRange(range) ?? {
+                        let startFrac = CGFloat(obs.text.distance(from: obs.text.startIndex, to: cursor)) / CGFloat(totalLen)
+                        let endFrac = CGFloat(obs.text.distance(from: obs.text.startIndex, to: end)) / CGFloat(totalLen)
+                        return CGRect(
+                            x: obsBox.minX + obsBox.width * startFrac,
+                            y: obsBox.minY,
+                            width: max(0.001, obsBox.width * (endFrac - startFrac)),
+                            height: obsBox.height
+                        )
+                    }()
+                    tokens.append(Token(
+                        obsIndex: obsIdx,
+                        rawText: raw,
+                        normalizedText: normalized(raw),
+                        rawRange: range,
+                        rect: rect,
+                        isColumnBreakBefore: false
+                    ))
+                    cursor = end
+                }
+            }
+            guard !tokens.isEmpty else { return nil }
+            for i in 1..<tokens.count {
+                let gapPx = (tokens[i].rect.minX - tokens[i - 1].rect.maxX) * imageWidth
+                let charHeightPx = max(tokens[i - 1].rect.height, tokens[i].rect.height) * imageHeight
+                tokens[i].isColumnBreakBefore = gapPx > 1.35 * charHeightPx
+            }
+            let minY = tokens.map(\.rect.minY).min() ?? 0
+            let maxY = tokens.map(\.rect.maxY).max() ?? 0
+            return VisualLine(tokens: tokens, minY: minY, maxY: maxY)
+        }
+    }
+
+    private static func tokenizeSingleLine(_ raw: String, normalizedText: String) -> [Token] {
+        var tokens: [Token] = []
+        var cursor = raw.startIndex
+        var prevSpaces = 0
+        let total = max(1, raw.count)
+        while cursor < raw.endIndex {
+            prevSpaces = 0
+            while cursor < raw.endIndex && raw[cursor].isWhitespace {
+                prevSpaces += (raw[cursor] == "\t" ? 2 : 1)
+                cursor = raw.index(after: cursor)
+            }
+            guard cursor < raw.endIndex else { break }
+            var end = cursor
+            while end < raw.endIndex && !raw[end].isWhitespace {
+                end = raw.index(after: end)
+            }
+            let range = cursor..<end
+            let slice = String(raw[range])
+            let normSlice = String(normalizedText[range])
+            let startFrac = CGFloat(raw.distance(from: raw.startIndex, to: cursor)) / CGFloat(total)
+            let endFrac = CGFloat(raw.distance(from: raw.startIndex, to: end)) / CGFloat(total)
+            let rect = CGRect(x: startFrac, y: 0, width: max(0.001, endFrac - startFrac), height: 1)
+            tokens.append(Token(
+                obsIndex: 0,
+                rawText: slice,
+                normalizedText: normSlice,
+                rawRange: range,
+                rect: rect,
+                isColumnBreakBefore: !tokens.isEmpty && prevSpaces >= 2
+            ))
+            cursor = end
+        }
+        return tokens
+    }
+
+    private static func findLabels(in line: VisualLine) -> [LabelMatch] {
+        var result: [LabelMatch] = []
+        let tokens = line.tokens
+        var i = 0
+        while i < tokens.count {
+            if i + 1 < tokens.count && !tokens[i + 1].isColumnBreakBefore {
+                let pair = tokens[i].normalizedText + " " + tokens[i + 1].normalizedText
+                if let match = matchLabelPrefix(pair) {
+                    result.append(LabelMatch(
+                        labelTokenStart: i,
+                        labelTokenEnd: i + 1,
+                        inlineRemainderCount: match.remainderCount,
+                        isExpiry: match.isExpiry,
+                        labelRect: tokens[i].rect.union(tokens[i + 1].rect)
+                    ))
+                    i += 2
+                    continue
+                }
+            }
+            if let match = matchLabelPrefix(tokens[i].normalizedText) {
+                result.append(LabelMatch(
+                    labelTokenStart: i,
+                    labelTokenEnd: i,
+                    inlineRemainderCount: match.remainderCount,
+                    isExpiry: match.isExpiry,
+                    labelRect: tokens[i].rect
+                ))
+            }
+            i += 1
+        }
+        return result
+    }
+
+    private static func matchLabelPrefix(_ text: String) -> (isExpiry: Bool, remainderCount: Int)? {
+        let pattern = "^" + anyLabelBodyPattern + labelSeparator
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range, in: text) else {
+            return nil
+        }
+        let matchedPrefix = String(text[range])
+        let isExpiry = matchedPrefix.range(of: singleTokenExpiryLabelPattern, options: [.regularExpression, .caseInsensitive]) != nil
+        let remainderCount = text.distance(from: range.upperBound, to: text.endIndex)
+        return (isExpiry, remainderCount)
+    }
+
+    private static func firstValueTokenIndex(in line: VisualLine, after labelEnd: Int, isExpiry: Bool) -> Int? {
+        var idx = labelEnd + 1
+        while idx < line.tokens.count {
+            let tok = line.tokens[idx].normalizedText
+            if tok.allSatisfy({ $0 == ":" || $0 == "#" || $0 == "-" }) {
+                idx += 1
+                continue
+            }
+            return isValidLabelValue(tok, isExpiry: isExpiry) ? idx : nil
+        }
+        return nil
+    }
+
+    private static func overlappingFirstValueTokenIndex(in line: VisualLine, labelRect: CGRect, isExpiry: Bool) -> Int? {
+        for (idx, tok) in line.tokens.enumerated() {
+            let overlap = min(labelRect.maxX, tok.rect.maxX) - max(labelRect.minX, tok.rect.minX)
+            if overlap > 0 || abs(tok.rect.minX - labelRect.minX) <= max(labelRect.width, 0.05) {
+                return isValidLabelValue(tok.normalizedText, isExpiry: isExpiry) ? idx : nil
+            }
+        }
+        return nil
+    }
+
+    private static func isValidLabelValue(_ text: String, isExpiry: Bool) -> Bool {
+        if text.isEmpty { return false }
+        if text.contains("¥") || text.contains("￥") || text.contains("\\") || text.hasSuffix("円") {
+            return false
+        }
+        if !isExpiry && isDateLike(text) {
+            return false
+        }
+        return text.contains(where: { $0.isNumber || $0 == "*" || $0 == "●" || $0 == "•" })
+    }
+
+    private static func isDateLike(_ text: String) -> Bool {
+        let patterns = [
+            #"^\d{2,4}[/.-]\d{1,2}[/.-]\d{1,2}$"#,
+            #"^\d{1,2}/\d{1,2}/\d{2,4}$"#,
+            #"^\d{2,4}年\d{1,2}月\d{1,2}日$"#,
+        ]
+        return patterns.contains { text.range(of: $0, options: .regularExpression) != nil }
+    }
+
+    private static func priorityOneRanges(
+        in raw: String,
+        normalized norm: String,
+        tokens: [Token],
+        includeTokenSpans: Bool
+    ) -> [Range<String.Index>] {
+        var result: [Range<String.Index>] = []
+
+        for pattern in [urlPattern, emailPattern, phonePattern, postalPattern, maskedPanSinglePattern] {
+            for r in matches(pattern, in: norm) {
+                if let sr = Range(r, in: raw) { result.append(sr) }
+            }
+        }
+
+        if let regex = try? NSRegularExpression(pattern: postalSymbolPattern) {
+            for m in regex.matches(in: norm, range: NSRange(norm.startIndex..., in: norm)) {
+                if let sr = Range(m.range(at: 1), in: raw) { result.append(sr) }
+            }
+        }
+
+        if let regex = try? NSRegularExpression(pattern: brandInlinePattern, options: [.caseInsensitive]) {
+            for m in regex.matches(in: norm, range: NSRange(norm.startIndex..., in: norm)) {
+                if let sr = Range(m.range(at: 1), in: raw) { result.append(sr) }
+            }
+        }
+
+        if let regex = try? NSRegularExpression(pattern: namePattern) {
+            for m in regex.matches(in: norm, range: NSRange(norm.startIndex..., in: norm)) {
+                guard let nameRange = Range(m.range(at: 1), in: raw),
+                      let honorificRange = Range(m.range(at: 2), in: raw) else { continue }
+                let nameText = String(norm[nameRange])
+                let lastWord = nameText.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? nameText
+                let combined = lastWord + String(norm[honorificRange])
+                if excludedHonorifics.contains(combined) { continue }
+                result.append(nameRange)
+            }
+        }
+
+        if includeTokenSpans {
+            for span in maskedPanTokenSpans(in: tokens) {
+                for tIdx in span { result.append(tokens[tIdx].rawRange) }
+            }
+            for tIdx in brandLast4TokenIndices(in: tokens) {
+                result.append(tokens[tIdx].rawRange)
+            }
+            for span in cardFormatSpans(in: tokens, imageWidth: 1000, imageHeight: 40) {
+                for tIdx in span { result.append(tokens[tIdx].rawRange) }
+            }
+        }
+
+        return result
+    }
+
+    private static func maskedPanTokenSpans(in tokens: [Token]) -> [[Int]] {
+        var spans: [[Int]] = []
+        var i = 0
+        while i < tokens.count {
+            if isMaskGroupToken(tokens[i].normalizedText) {
+                var j = i
+                var maskChars = countMaskChars(tokens[i].normalizedText)
+                var groupCount = 1
+                while j + 1 < tokens.count && !tokens[j + 1].isColumnBreakBefore && isMaskGroupToken(tokens[j + 1].normalizedText) {
+                    j += 1
+                    maskChars += countMaskChars(tokens[j].normalizedText)
+                    groupCount += 1
+                }
+                if j + 1 < tokens.count && !tokens[j + 1].isColumnBreakBefore {
+                    let next = tokens[j + 1].normalizedText
+                    if (maskChars >= 4 || groupCount >= 2),
+                       next.range(of: #"^\d{4,6}$"#, options: .regularExpression) != nil {
+                        spans.append(Array(i...(j + 1)))
+                        i = j + 2
+                        continue
+                    }
+                }
+            }
+            i += 1
+        }
+        return spans
+    }
+
+    private static func isMaskGroupToken(_ text: String) -> Bool {
+        text.range(of: #"^[*＊Xx●•]{2,}(?:-[*＊Xx●•]{2,})*-?$"#, options: .regularExpression) != nil
+    }
+
+    private static func countMaskChars(_ text: String) -> Int {
+        text.filter { "*＊Xx●•".contains($0) }.count
+    }
+
+    private static func brandLast4TokenIndices(in tokens: [Token]) -> [Int] {
+        var indices: [Int] = []
+        for i in tokens.indices {
+            let tok = tokens[i].normalizedText.trimmingCharacters(in: CharacterSet(charactersIn: ":："))
+            guard tok.range(of: brandPattern, options: .regularExpression) != nil else { continue }
+            var j = i + 1
+            var sawExplicitMarker = false
+            while j < tokens.count {
+                let next = tokens[j].normalizedText
+                if next == "#" || next == "下4桁" || next == ":" {
+                    sawExplicitMarker = true
+                    j += 1
+                    continue
+                }
+                if tokens[j].isColumnBreakBefore && !sawExplicitMarker { break }
+                if next.contains("¥") || next.contains("￥") || next.contains("\\") || next.contains("円") || next.contains(",") {
+                    break
+                }
+                if next.range(of: #"^#?\d{4}$"#, options: .regularExpression) != nil {
+                    indices.append(j)
+                }
+                break
+            }
+        }
+        return indices
+    }
+
+    private static func cardFormatSpans(in tokens: [Token], imageWidth: CGFloat, imageHeight: CGFloat) -> [[Int]] {
+        var spans: [[Int]] = []
+        var i = 0
+        while i < tokens.count {
+            var groupIndices: [Int] = []
+            var j = i
+            while j < tokens.count {
+                let t = tokens[j].normalizedText
+                if t == "-" {
+                    j += 1
+                    continue
+                }
+                if isCardBlockCandidate(t) {
+                    groupIndices.append(j)
+                    j += 1
+                    if groupIndices.count == 5 { break }
+                } else {
+                    break
+                }
+            }
+            if groupIndices.count >= 3 {
+                var matched = false
+                for len in stride(from: min(5, groupIndices.count), through: 3, by: -1) {
+                    let sub = Array(groupIndices.prefix(len))
+                    let lengths = sub.map { tokens[$0].normalizedText.filter { $0 != "-" }.count }
+                    let isKnownPattern = (lengths == [4, 4, 4, 4] || lengths == [4, 6, 5] || lengths == [4, 6, 4] || lengths == [4, 4, 4, 4, 3])
+                    let gapsConsistent: Bool = {
+                        guard sub.count >= 3 else { return true }
+                        let gaps = (1..<sub.count).map { (tokens[sub[$0]].rect.minX - tokens[sub[$0 - 1]].rect.maxX) * imageWidth }
+                        let minGap = max(0, gaps.min() ?? 0)
+                        let maxGap = gaps.max() ?? 0
+                        let charH = (tokens[sub[0]].rect.height) * imageHeight
+                        return maxGap <= max(minGap * 2.2 + charH, charH * 6)
+                    }()
+                    guard isKnownPattern || gapsConsistent else { continue }
+                    let combined = sub.map { tokens[$0].normalizedText.filter { $0 != "-" } }.joined()
+                    let substituted = applyLookalikesIfNumericHeavy(combined)
+                    let digits = substituted.compactMap(\.wholeNumberValue)
+                    if (12...19).contains(digits.count) && digits.count == combined.count {
+                        spans.append(sub)
+                        i = (sub.last ?? i) + 1
+                        matched = true
+                        break
+                    }
+                }
+                if matched { continue }
+            }
+            i += 1
+        }
+        return spans
+    }
+
+    private static func twoLineSplitCardSpan(top: [Token], bottom: [Token]) -> (top: [Int], bottom: [Int])? {
+        let topBlocks = top.enumerated().filter { is4DigitBlock($0.element.normalizedText) }.map(\.offset)
+        let botBlocks = bottom.enumerated().filter { is4DigitBlock($0.element.normalizedText) }.map(\.offset)
+        guard topBlocks.count == 2, botBlocks.count == 2,
+              topBlocks[1] == topBlocks[0] + 1, botBlocks[1] == botBlocks[0] + 1 else {
+            return nil
+        }
+        let topRect = top[topBlocks[0]].rect.union(top[topBlocks[1]].rect)
+        let botRect = bottom[botBlocks[0]].rect.union(bottom[botBlocks[1]].rect)
+        let overlap = min(topRect.maxX, botRect.maxX) - max(topRect.minX, botRect.minX)
+        guard overlap > 0 else { return nil }
+        return (topBlocks, botBlocks)
+    }
+
+    private static func isCardBlockCandidate(_ text: String) -> Bool {
+        let core = text.filter { $0 != "-" }
+        return (3...6).contains(core.count) && core.allSatisfy { $0.isASCII && ($0.isNumber || lookalikeMap[$0] != nil) }
+    }
+
+    private static func is4DigitBlock(_ text: String) -> Bool {
+        guard text.count == 4 else { return false }
+        let sub = applyLookalikesIfNumericHeavy(text)
+        return sub.count == 4 && sub.allSatisfy(\.isNumber)
+    }
+
+    private static func containsLabelBrandOrMask(_ line: VisualLine, labelMatches: [LabelMatch]) -> Bool {
+        if !labelMatches.isEmpty { return true }
+        return line.tokens.contains { tok in
+            let t = tok.normalizedText
+            return t.range(of: brandPattern, options: .regularExpression) != nil
+                || isMaskGroupToken(t)
+                || t.range(of: maskedPanSinglePattern, options: .regularExpression) != nil
+        }
+    }
+
+    private static func isItemLine(_ line: VisualLine, labelMatches: [LabelMatch]) -> Bool {
+        guard !containsLabelBrandOrMask(line, labelMatches: labelMatches),
+              let priceIdx = rightmostPriceTokenIndex(in: line),
+              priceIdx > 0 else {
+            return false
+        }
+        let leftText = line.tokens[0..<priceIdx].map(\.normalizedText).joined(separator: " ")
+        let nameChars = leftText.filter { $0.isLetter }
+        return nameChars.count >= 2
+    }
+
+    private static func rightmostPriceTokenIndex(in line: VisualLine) -> Int? {
+        guard !line.tokens.isEmpty else { return nil }
+        var idx = line.tokens.count - 1
+        let last = line.tokens[idx].normalizedText
+        if ["軽", "外", "内", "*", "※", "軽減"].contains(last), idx > 0 {
+            idx -= 1
+        }
+        let candidate = line.tokens[idx].normalizedText
+        let pricePattern = #"^(?:[¥￥\\]-?|-|▲)?\d{1,3}(?:,\d{3})*(?:円|[軽外内*※])?$|^(?:[¥￥\\]-?|-|▲)\d+(?:円|[軽外内*※])?$|^\d{1,7}(?:円|[軽外内*※])?$"#
+        return candidate.range(of: pricePattern, options: .regularExpression) != nil ? idx : nil
+    }
+
+    private static let lookalikeMap: [Character: Character] = [
+        "O": "0", "o": "0", "Q": "0", "D": "0",
+        "I": "1", "l": "1", "|": "1", "!": "1",
+        "Z": "2", "z": "2",
+        "S": "5", "s": "5",
+        "G": "6", "b": "6",
+        "B": "8",
+    ]
+
+    static func applyLookalikesIfNumericHeavy(_ token: String) -> String {
+        let core = token.filter { $0 != "-" && $0 != " " }
+        guard (4...24).contains(core.count) else { return token }
+        let digitCount = core.filter(\.isNumber).count
+        guard digitCount * 10 >= core.count * 6 else { return token }
+        return String(token.map { lookalikeMap[$0] ?? $0 })
     }
 
     private static func normalized(_ text: String) -> String {
@@ -53,15 +823,16 @@ enum KMRedactionRules {
 
     private static func matches(_ pattern: String, in text: String) -> [NSRange] {
         guard let expression = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return [NSRange(text.startIndex..., in: text)]
+            return []
         }
         return expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range)
     }
 
-    private static func passesLuhn(_ digits: [Int]) -> Bool {
-        digits.reversed().enumerated().reduce(0) { sum, entry in
-            let doubled = entry.element * 2
-            return sum + (entry.offset.isMultiple(of: 2) ? entry.element : (doubled > 9 ? doubled - 9 : doubled))
-        }.isMultiple(of: 10)
+    private static func overlaps(_ a: Range<String.Index>, _ b: Range<String.Index>) -> Bool {
+        a.lowerBound < b.upperBound && b.lowerBound < a.upperBound
+    }
+
+    private static func covers(_ outer: Range<String.Index>, _ inner: Range<String.Index>) -> Bool {
+        outer.lowerBound <= inner.lowerBound && inner.upperBound <= outer.upperBound
     }
 }
