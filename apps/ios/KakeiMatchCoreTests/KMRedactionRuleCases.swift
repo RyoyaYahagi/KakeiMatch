@@ -60,7 +60,14 @@ struct KMRuleCase: Decodable, Sendable {
 
     /// Throws when a `mask` or `keep` text is not in the line: that is a mistake in the case, not in the rules.
     func evaluate() throws -> Result {
-        let ranges = KMRedactionRules.ranges(in: text, confidence: confidence, afterLabel: lineKind == .afterLabel)
+        let mappedKind: KMRedactionLineKind = switch lineKind {
+        case .plain: .plain
+        case .afterLabel: .afterLabel
+        case .item: .item
+        case .total: .total
+        case .header: .header
+        }
+        let ranges = KMRedactionRules.ranges(in: text, confidence: confidence, afterLabel: lineKind == .afterLabel, lineKind: mappedKind)
         var hidden = Set<Int>()
         for range in ranges {
             let start = text.distance(from: text.startIndex, to: range.lowerBound)
