@@ -265,9 +265,9 @@ enum KMRedactionRules {
         for lineIdx in visualLines.indices {
             let tokens = visualLines[lineIdx].tokens
             for span in cardFormatSpans(in: tokens, imageWidth: width, imageHeight: height) {
-                for tIdx in span {
-                    maskToken(lineIdx, tIdx)
-                }
+                let unionRect = span.reduce(CGRect.null) { $0.union(tokens[$1].rect) }
+                if !unionRect.isNull { maskRect(lineIdx, unionRect) }
+                for tIdx in span { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
             }
             if lineIdx + 1 < visualLines.count {
                 let nextLine = visualLines[lineIdx + 1]
@@ -284,7 +284,9 @@ enum KMRedactionRules {
         for lineIdx in visualLines.indices {
             let line = visualLines[lineIdx]
             for span in maskedPanTokenSpans(in: line.tokens) {
-                for tIdx in span { maskToken(lineIdx, tIdx) }
+                let unionRect = span.reduce(CGRect.null) { $0.union(line.tokens[$1].rect) }
+                if !unionRect.isNull { maskRect(lineIdx, unionRect) }
+                for tIdx in span { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
             }
             for tIdx in brandLast4TokenIndices(in: line.tokens) {
                 maskToken(lineIdx, tIdx)
@@ -465,7 +467,7 @@ enum KMRedactionRules {
             }
             let range = cursor..<end
             let slice = String(raw[range])
-            let normSlice = String(normalizedText[range])
+            let normSlice = normalized(slice)
             let startFrac = CGFloat(raw.distance(from: raw.startIndex, to: cursor)) / CGFloat(total)
             let endFrac = CGFloat(raw.distance(from: raw.startIndex, to: end)) / CGFloat(total)
             let rect = CGRect(x: startFrac, y: 0, width: max(0.001, endFrac - startFrac), height: 1)
@@ -599,25 +601,30 @@ enum KMRedactionRules {
 
         if let regex = try? NSRegularExpression(pattern: namePattern) {
             for m in regex.matches(in: norm, range: NSRange(norm.startIndex..., in: norm)) {
-                guard let nameRange = Range(m.range(at: 1), in: raw),
-                      let honorificRange = Range(m.range(at: 2), in: raw) else { continue }
-                let nameText = String(norm[nameRange])
+                guard let nameRangeNorm = Range(m.range(at: 1), in: norm),
+                      let honorificRangeNorm = Range(m.range(at: 2), in: norm),
+                      let nameRangeRaw = Range(m.range(at: 1), in: raw) else { continue }
+                let nameText = String(norm[nameRangeNorm])
                 let lastWord = nameText.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? nameText
-                let combined = lastWord + String(norm[honorificRange])
+                let combined = lastWord + String(norm[honorificRangeNorm])
                 if excludedHonorifics.contains(combined) { continue }
-                result.append(nameRange)
+                result.append(nameRangeRaw)
             }
         }
 
         if includeTokenSpans {
             for span in maskedPanTokenSpans(in: tokens) {
-                for tIdx in span { result.append(tokens[tIdx].rawRange) }
+                if let first = span.first, let last = span.last {
+                    result.append(tokens[first].rawRange.lowerBound..<tokens[last].rawRange.upperBound)
+                }
             }
             for tIdx in brandLast4TokenIndices(in: tokens) {
                 result.append(tokens[tIdx].rawRange)
             }
             for span in cardFormatSpans(in: tokens, imageWidth: 1000, imageHeight: 40) {
-                for tIdx in span { result.append(tokens[tIdx].rawRange) }
+                if let first = span.first, let last = span.last {
+                    result.append(tokens[first].rawRange.lowerBound..<tokens[last].rawRange.upperBound)
+                }
             }
         }
 
