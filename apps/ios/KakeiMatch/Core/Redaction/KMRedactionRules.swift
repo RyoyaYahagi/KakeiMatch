@@ -136,7 +136,8 @@ enum KMRedactionRules {
 
         // 1. After-label from previous line
         if afterLabel, let first = tokens.first, isValidLabelValue(first.normalizedText, isExpiry: true) {
-            found.append(first.rawRange)
+            let end = trailingDigitGroupEnd(in: tokens, after: 0)
+            found.append(first.rawRange.lowerBound..<tokens[end].rawRange.upperBound)
         }
 
         // 2. Same-line sensitive rules (labels, masked PAN, brand+last4, card-format, email, url, phone, postal, name)
@@ -147,11 +148,13 @@ enum KMRedactionRules {
                 if let inlineRange = suffixRange(of: tok.rawRange, in: text, count: lm.inlineRemainderCount) {
                     let inlineNorm = normalized(String(text[inlineRange]))
                     if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
-                        found.append(inlineRange)
+                        let end = valueEnd(in: line.tokens, after: lm.labelTokenEnd, isExpiry: lm.isExpiry)
+                        found.append(inlineRange.lowerBound..<line.tokens[end].rawRange.upperBound)
                     }
                 }
             } else if let rightIdx = firstValueTokenIndex(in: line, after: lm.labelTokenEnd, isExpiry: lm.isExpiry) {
-                found.append(line.tokens[rightIdx].rawRange)
+                let end = valueEnd(in: line.tokens, after: rightIdx, isExpiry: lm.isExpiry)
+                found.append(line.tokens[rightIdx].rawRange.lowerBound..<line.tokens[end].rawRange.upperBound)
             }
         }
 
@@ -265,10 +268,12 @@ enum KMRedactionRules {
                     if let inlineRange = suffixRange(of: tok.rawRange, in: obs.text, count: lm.inlineRemainderCount) {
                         let inlineNorm = normalized(String(obs.text[inlineRange]))
                         if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
-                            let rect = obs.boxForRange(inlineRange) ?? tok.rect
-                            let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...lm.labelTokenEnd))
+                            let end = valueEnd(in: line.tokens, after: lm.labelTokenEnd, isExpiry: lm.isExpiry)
+                            let rect = line.tokens[(lm.labelTokenEnd + 1)..<(end + 1)]
+                                .reduce(obs.boxForRange(inlineRange) ?? tok.rect) { $0.union($1.rect) }
+                            let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...end))
                             maskRect(lineIdx, lm.labelRect.union(rect), observationLine: obsLine)
-                            for idx in lm.labelTokenStart...lm.labelTokenEnd {
+                            for idx in lm.labelTokenStart...end {
                                 maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
                             }
                         }
@@ -277,17 +282,21 @@ enum KMRedactionRules {
                 }
 
                 if let rightIdx = firstValueTokenIndex(in: line, after: lm.labelTokenEnd, isExpiry: lm.isExpiry) {
+                    let end = valueEnd(in: line.tokens, after: rightIdx, isExpiry: lm.isExpiry)
                     let gapPx = (line.tokens[rightIdx].rect.minX - lm.labelRect.maxX) * width
                     let charHeightPx = max(lm.labelRect.height, line.tokens[rightIdx].rect.height) * height
                     if gapPx <= 2.5 * charHeightPx {
-                        let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...lm.labelTokenEnd) + [rightIdx])
-                        maskRect(lineIdx, lm.labelRect.union(line.tokens[rightIdx].rect), observationLine: obsLine)
+                        let valueRect = line.tokens[rightIdx...end].reduce(CGRect.null) { $0.union($1.rect) }
+                        let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...lm.labelTokenEnd) + Array(rightIdx...end))
+                        maskRect(lineIdx, lm.labelRect.union(valueRect), observationLine: obsLine)
                         for idx in lm.labelTokenStart...lm.labelTokenEnd {
                             maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
                         }
-                        maskedTokenIndices.insert(TokenID(line: lineIdx, token: rightIdx))
+                        for idx in rightIdx...end {
+                            maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
+                        }
                     } else {
-                        maskToken(lineIdx, rightIdx)
+                        for idx in rightIdx...end { maskToken(lineIdx, idx) }
                     }
                     continue
                 }
@@ -298,7 +307,9 @@ enum KMRedactionRules {
                     let verticalGap = line.minY - below.maxY
                     if verticalGap <= 1.6 * max(line.height, below.height),
                        let belowIdx = overlappingFirstValueTokenIndex(in: below, labelRect: lm.labelRect, isExpiry: lm.isExpiry) {
-                        maskToken(lineIdx + 1, belowIdx)
+                        for idx in belowIdx...valueEnd(in: below.tokens, after: belowIdx, isExpiry: lm.isExpiry) {
+                            maskToken(lineIdx + 1, idx)
+                        }
                         continue
                     }
                 }
@@ -309,7 +320,9 @@ enum KMRedactionRules {
                     let verticalGap = above.minY - line.maxY
                     if verticalGap <= 1.6 * max(line.height, above.height),
                        let aboveIdx = overlappingFirstValueTokenIndex(in: above, labelRect: lm.labelRect, isExpiry: lm.isExpiry) {
-                        maskToken(lineIdx - 1, aboveIdx)
+                        for idx in aboveIdx...valueEnd(in: above.tokens, after: aboveIdx, isExpiry: lm.isExpiry) {
+                            maskToken(lineIdx - 1, idx)
+                        }
                     }
                 }
             }
@@ -591,7 +604,10 @@ enum KMRedactionRules {
         let tokens = line.tokens
         var i = 0
         while i < tokens.count {
-            if i + 1 < tokens.count && !tokens[i + 1].isColumnBreakBefore {
+            // A label that is already complete in one word ("会員番号:1234") must not be joined with the next word: the join
+            // would make the value look like a longer remainder and the whole label would be skipped. Only a label that
+            // itself spans two words ("Member ID", "Card No.") is matched on the pair.
+            if i + 1 < tokens.count && !tokens[i + 1].isColumnBreakBefore && matchLabelPrefix(tokens[i].normalizedText) == nil {
                 let pair = tokens[i].normalizedText + " " + tokens[i + 1].normalizedText
                 if let match = matchLabelPrefix(pair) {
                     result.append(LabelMatch(
@@ -630,6 +646,24 @@ enum KMRedactionRules {
         let isExpiry = matchedPrefix.range(of: singleTokenExpiryLabelPattern, options: [.regularExpression, .caseInsensitive]) != nil
         let remainderCount = text.distance(from: range.upperBound, to: text.endIndex)
         return (isExpiry, remainderCount)
+    }
+
+    private static let digitGroupPattern = #"^\d+(?:-\d+)*$"#
+
+    /// Index of the last digit-only word that continues a value without a column break ("会員番号:1234 5678").
+    private static func trailingDigitGroupEnd(in tokens: [Token], after valueIdx: Int) -> Int {
+        var end = valueIdx
+        while end + 1 < tokens.count,
+              !tokens[end + 1].isColumnBreakBefore,
+              tokens[end + 1].normalizedText.range(of: digitGroupPattern, options: .regularExpression) != nil {
+            end += 1
+        }
+        return end
+    }
+
+    /// A label value ends where the digit groups stop; an expiry stays a single word.
+    private static func valueEnd(in tokens: [Token], after valueIdx: Int, isExpiry: Bool) -> Int {
+        isExpiry ? valueIdx : trailingDigitGroupEnd(in: tokens, after: valueIdx)
     }
 
     private static func firstValueTokenIndex(in line: VisualLine, after labelEnd: Int, isExpiry: Bool) -> Int? {

@@ -83,6 +83,49 @@ struct KMReceiptRedactionTests {
         #expect(nextLineMasks.contains { String(value[$0]) == value })
     }
 
+    /// Issue #548 (S2 regression): a label glued to its value must still be matched when another word follows it,
+    /// and the value runs on over the digit groups that follow it without a column break.
+    @Test
+    func masksLabelValueFollowedByAnotherWord() {
+        let cases: [(text: String, hidden: [String], kept: [String])] = [
+            ("伝票番号:001234 承認番号:096532", ["001234", "096532"], []),
+            ("会員番号:1234567 ポイント 50", ["1234567"], ["ポイント 50"]),
+            ("会員番号:1234 5678", ["1234 5678"], []),
+            ("口座番号:1234567 普通", ["1234567"], ["普通"]),
+            ("有効期限:08/29 VISA", ["08/29"], ["VISA"]),
+            ("カード番号:4111 1111 1111 1111", ["4111 1111 1111 1111"], []),
+            ("会員番号 1234 5678", ["1234 5678"], []),
+            ("Member ID:12345 6789", ["12345 6789"], []),
+            ("会員番号:12345 2026/12/01 10:30", ["12345"], ["2026/12/01 10:30"]),
+            ("承認番号:096532 ¥1,200", ["096532"], ["¥1,200"]),
+        ]
+        for entry in cases {
+            let ranges = KMRedactionRules.ranges(in: entry.text, confidence: 0.98, afterLabel: false)
+            let masked = Self.maskedOffsets(ranges, in: entry.text)
+            let detected = Self.detectedOffsets(in: entry.text)
+            for (name, offsets) in [("ranges", masked), ("detectRegions", detected)] {
+                for part in entry.hidden {
+                    #expect(Self.offsets(of: part, in: entry.text).allSatisfy(offsets.contains), "\(name) leaks \(part) in \(entry.text)")
+                }
+                for part in entry.kept {
+                    #expect(Self.offsets(of: part, in: entry.text).allSatisfy { !offsets.contains($0) }, "\(name) masks \(part) in \(entry.text)")
+                }
+            }
+        }
+    }
+
+    /// A column break ends the value: the digits in the next column are not part of it.
+    @Test
+    func labelValueStopsAtColumnBreak() {
+        let observations = [
+            KMOCRLineObservation(text: "会員番号:1234", confidence: 0.98, boundingBox: CGRect(x: 0.02, y: 0.5, width: 0.14, height: 0.04)),
+            KMOCRLineObservation(text: "5678", confidence: 0.98, boundingBox: CGRect(x: 0.7, y: 0.5, width: 0.08, height: 0.04)),
+        ]
+        let detection = KMRedactionRules.detectRegions(in: observations, imageSize: CGSize(width: 1000, height: 1000))
+        #expect(detection.regions.contains { $0.minX < 0.16 })
+        #expect(detection.regions.allSatisfy { $0.maxX < 0.7 })
+    }
+
     @Test
     func detectionFailureCannotReturnSendableResult() async throws {
         let data = try Self.receipt(degraded: false).data
@@ -227,6 +270,31 @@ struct KMReceiptRedactionTests {
         }
         #expect(residual.diagnostics == .init(acceptedPass: nil, ocrPasses: 4, stopReason: .residualSensitive))
         #expect(residual.preview != nil)
+    }
+
+    private static func offsets(of part: String, in text: String) -> Range<Int> {
+        guard let range = text.range(of: part) else { return 0..<0 }
+        let start = text.distance(from: text.startIndex, to: range.lowerBound)
+        return start..<start + part.count
+    }
+
+    private static func maskedOffsets(_ ranges: [Range<String.Index>], in text: String) -> Set<Int> {
+        ranges.reduce(into: Set<Int>()) { acc, range in
+            let start = text.distance(from: text.startIndex, to: range.lowerBound)
+            acc.formUnion(start..<start + text.distance(from: range.lowerBound, to: range.upperBound))
+        }
+    }
+
+    /// One OCR observation per line, with a box as wide as its characters, so the character offsets map to x positions.
+    private static func detectedOffsets(in text: String) -> Set<Int> {
+        let width = CGFloat(text.count) * 0.02
+        let observation = KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: CGRect(x: 0.02, y: 0.5, width: width, height: 0.04))
+        let detection = KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000))
+        return Set(text.indices.compactMap { index in
+            let offset = text.distance(from: text.startIndex, to: index)
+            let x = 0.02 + width * (CGFloat(offset) + 0.5) / CGFloat(text.count)
+            return detection.regions.contains { $0.minX <= x && x <= $0.maxX } ? offset : nil
+        })
     }
 
     private static func receipt(degraded: Bool) throws -> (data: Data, sensitive: [CGRect], retained: [CGRect]) {

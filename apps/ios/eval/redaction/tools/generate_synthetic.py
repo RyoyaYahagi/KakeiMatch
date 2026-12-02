@@ -408,6 +408,51 @@ def c_cases():
         r.nl()
         return finish_attack(r)
 
+    # Regression for #548: a label glued to its value, with another word after the value (the pair-join dropped these).
+    def glued_two_labels():
+        r = attack(0)
+        r.seq(60, [("伝票番号:", None), ("001234", ("s", "txn_id")), (" 承認番号:", None), ("096532", ("s", "txn_id"))])
+        r.nl(1.5)
+        r.seq(60, [("端末番号:", None), ("0123", ("s", "txn_id")), (" 取引番号:", None), ("20261201-0001", ("s", "txn_id"))])
+        r.nl()
+        return finish_attack(r)
+
+    def glued_trailing_word():
+        r = attack(1)
+        r.seq(60, [("会員番号:", None), ("1234567", ("s", "member")), (" ポイント 50", None)])
+        r.nl(1.5)
+        r.seq(60, [("口座番号:", None), ("1234567", ("s", "account")), (" 普通", None)])
+        r.nl()
+        return finish_attack(r)
+
+    def glued_digit_groups():
+        r = attack(2)
+        r.seq(60, [("会員番号:", None), ("1234 5678", ("s", "member"))])
+        r.nl(1.5)
+        r.seq(60, [("会員番号 ", None), ("1234 5678", ("s", "member"))])
+        r.nl()
+        return finish_attack(r)
+
+    def glued_expiry_brand():
+        r = attack(3)
+        r.seq(60, [("有効期限:", None), ("08/29", ("s", "expiry")), (" VISA", None)])
+        r.nl()
+        return finish_attack(r)
+
+    def glued_card_number():
+        r = attack(4)
+        r.seq(60, [("カード番号:", None), ("4111 1111 1111 1111", ("s", "pan"))])
+        r.nl(1.5)
+        r.seq(60, [("Card No.:", None), ("4111 1111 1111 1111", ("s", "pan"))])
+        r.nl()
+        return finish_attack(r)
+
+    def glued_member_id_groups():
+        r = attack(0)
+        r.seq(60, [("Member ID:", None), ("12345 6789", ("s", "member"))])
+        r.nl()
+        return finish_attack(r)
+
     cases = [
         ("c01-pan-blur-light", *pan("4111 1111 1111 1111", dict(blur=1.3, contrast=0.85, noise=0, quality=70), 0)),
         ("c02-pan-blur-medium", *pan("5555 4444 3333 1111", dict(blur=1.9, contrast=0.75, noise=12, quality=55), 1)),
@@ -446,6 +491,12 @@ def c_cases():
         ("c35-everything-low-quality", everything, LOW),
         ("c36-everything-bad-quality", everything, BAD),
         ("c37-tilted", tilted, CLEAN),
+        ("c38-glued-two-labels", glued_two_labels, CLEAN),
+        ("c39-glued-trailing-word", glued_trailing_word, CLEAN),
+        ("c40-glued-digit-groups", glued_digit_groups, CLEAN),
+        ("c41-glued-expiry-brand", glued_expiry_brand, CLEAN),
+        ("c42-glued-card-number", glued_card_number, CLEAN),
+        ("c43-glued-member-id-groups", glued_member_id_groups, CLEAN),
     ]
     return cases
 
