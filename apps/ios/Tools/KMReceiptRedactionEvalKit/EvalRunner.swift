@@ -7,11 +7,8 @@ import Vision
 
 /// Runs `KMVisionRedactor` over GT samples (macOS only: Vision is required).
 public enum EvalRunner {
-    /// Same readability bar the redactor applies before it accepts a result.
-    private static let minReadableCharacters = 16
-
-    /// Redacts every sample and scores it. A redactor `Failure` is a stop; any other error propagates and aborts the run.
-    /// With `diagnostics`, each image also goes through an OCR pass of its own (not timed) to explain stops and record confidences.
+    /// Redacts every sample and scores it. A redactor stop is recorded with its reason; any other error propagates and aborts the run.
+    /// With `diagnostics`, each image also records acceptance pass counts and goes through an OCR pass of its own (not timed) for confidences.
     public static func run(directory: URL, samples: [EvalSample], diagnostics: Bool) async throws -> EvalAccumulator {
         var accumulator = EvalAccumulator()
         let clock = ContinuousClock()
@@ -22,25 +19,39 @@ public enum EvalRunner {
             }
             let data = try Data(contentsOf: file)
             let start = clock.now
-            var result: KMVisionRedactor.Result?
-            var stop: EvalStopReason?
-            do {
-                result = try await KMVisionRedactor.redact(data)
-            } catch let failure as KMVisionRedactor.Failure {
-                stop = failure.preview == nil ? .inputRejected : .verificationFailed
-            }
+            let outcome = try await KMVisionRedactor.redactWithDiagnostics(data)
             let elapsed = (clock.now - start).components
             let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+
+            let stop = outcome.diagnostics.stopReason.map(Self.mapStopReason)
             var lines: [(text: String, confidence: Float)] = []
             if diagnostics {
                 lines = try await recognize(data)
-                let readable = lines.map { $0.text }.joined().filter { $0.isLetter || $0.isNumber }.count
-                if stop == .verificationFailed, readable < minReadableCharacters { stop = .unreadable }
             }
-            accumulator.add(sample, EvalOutcome(stop: stop, masks: result?.masks ?? [], finalText: result?.finalText ?? [],
-                                                seconds: seconds, ocrConfidences: lines.map { $0.confidence }))
+            accumulator.add(
+                sample,
+                EvalOutcome(
+                    stop: stop,
+                    masks: outcome.result?.masks ?? [],
+                    finalText: outcome.result?.finalText ?? [],
+                    seconds: seconds,
+                    ocrConfidences: lines.map { $0.confidence },
+                    acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil
+                )
+            )
         }
         return accumulator
+    }
+
+    private static func mapStopReason(_ reason: KMVisionRedactor.StopReason) -> EvalStopReason {
+        switch reason {
+        case .inputRejected: return .inputRejected
+        case .unreadable: return .unreadable
+        case .residualSensitive: return .residualSensitive
+        case .pixelGateFailed: return .pixelGateFailed
+        case .oversize: return .oversize
+        case .detectionError: return .detectionError
+        }
     }
 
     /// Recognizes text the way the redactor does, on the image as given (the redactor re-encodes it first).

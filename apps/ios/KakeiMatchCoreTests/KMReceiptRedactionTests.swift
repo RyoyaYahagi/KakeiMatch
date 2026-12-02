@@ -111,7 +111,7 @@ struct KMReceiptRedactionTests {
         } catch let failure as KMVisionRedactor.Failure {
             #expect(failure.preview != nil)
         }
-        #expect(calls == 3)
+        #expect(calls == 4)
     }
 
     @Test
@@ -125,6 +125,108 @@ struct KMReceiptRedactionTests {
         } catch let failure as KMVisionRedactor.Failure {
             #expect(failure.preview != nil)
         }
+    }
+
+    @Test
+    func noInitialRegionsReturnsPreparedJPEGWithoutReOCR() async throws {
+        let data = try Self.receipt(degraded: false).data
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            calls += 1
+            return .init(regions: [], lines: [], text: ["Synthetic Market 2026/11/24"], readable: true)
+        }
+        #expect(calls == 1)
+        #expect(outcome.diagnostics == .init(acceptedPass: 0, ocrPasses: 1, stopReason: nil))
+        let result = try #require(outcome.result)
+        #expect(result.data == data)
+        #expect(result.masks.isEmpty)
+    }
+
+    @Test
+    func paddingScalesWithCharHeightAndShrinksTowardProtectedNeighbor() throws {
+        let data = try Self.receipt(degraded: false).data
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        // 900x990 image: target box at x=[200, 300], y=[400, 440] (h=40 -> dx=10, dy=6)
+        let target = CGRect(x: 200.0 / 900.0, y: 400.0 / 990.0, width: 100.0 / 900.0, height: 40.0 / 990.0)
+        // Protected neighbor immediately to the right at x=[302, 420], y=[400, 440] (gap=2px < 10px)
+        let protectedRight = CGRect(x: 302.0 / 900.0, y: 400.0 / 990.0, width: 118.0 / 900.0, height: 40.0 / 990.0)
+        let padded = try KMVisionRedactor.padded(target, for: image, protected: [protectedRight])
+        let paddedMinX = padded.minX * 900.0
+        let paddedMaxX = padded.maxX * 900.0
+        let paddedMinY = padded.minY * 990.0
+        let paddedMaxY = padded.maxY * 990.0
+        // Target box itself is never shrunk
+        #expect(paddedMinX <= 200.0)
+        #expect(paddedMaxX >= 300.0)
+        #expect(paddedMinY <= 400.0)
+        #expect(paddedMaxY >= 440.0)
+        // Left/top/bottom keep proportional padding, right shrinks to avoid overlapping protected neighbor at 302
+        #expect(paddedMinX <= 190.5)
+        #expect(paddedMaxX <= 302.0)
+        #expect(paddedMinY <= 394.5)
+        #expect(paddedMaxY >= 445.5)
+    }
+
+    @Test
+    func pass2ExpandsLocallyAndPass3MasksOnlyResidualObservationLine() async throws {
+        let data = try Self.receipt(degraded: false).data
+        let initialRegion = CGRect(x: 0.1, y: 0.6, width: 0.2, height: 0.04)
+        let initialLine = CGRect(x: 0.05, y: 0.6, width: 0.9, height: 0.04)
+        let residualNearby = CGRect(x: 0.305, y: 0.6, width: 0.05, height: 0.04)
+        let residualFar = CGRect(x: 0.1, y: 0.3, width: 0.15, height: 0.04)
+        let residualFarObsLine = CGRect(x: 0.08, y: 0.3, width: 0.3, height: 0.04)
+
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            calls += 1
+            switch calls {
+            case 1:
+                return .init(regions: [initialRegion], lines: [initialLine], text: ["Synthetic Market 2026/11/24"], readable: true, regionObservationLines: [initialLine])
+            case 2:
+                return .init(regions: [residualNearby, residualFar], lines: [initialLine, residualFarObsLine], text: ["Synthetic Market 2026/11/24"], readable: true, regionObservationLines: [initialLine, residualFarObsLine])
+            case 3:
+                return .init(regions: [residualFar], lines: [residualFarObsLine], text: ["Synthetic Market 2026/11/24"], readable: true, regionObservationLines: [residualFarObsLine])
+            default:
+                return .init(regions: [], lines: [], text: ["Synthetic Market 2026/11/24"], readable: true)
+            }
+        }
+        #expect(calls == 4)
+        #expect(outcome.diagnostics == .init(acceptedPass: 3, ocrPasses: 4, stopReason: nil))
+        let result = try #require(outcome.result)
+        // Right side of initialLine (x >= 0.6) was never masked because Pass 3 only masked Pass 2's residual observation line.
+        let untouchedRight = CGRect(x: 0.6, y: 0.6, width: 0.3, height: 0.04)
+        #expect(result.masks.allSatisfy { $0.intersection(untouchedRight).isEmpty })
+    }
+
+    @Test
+    func pixelGateDetectsUnmaskedWhitePixels() throws {
+        let data = try Self.receipt(degraded: false).data
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        // White margin on original unmasked receipt fails pixel gate (< 95% dark)
+        let whiteMargin = CGRect(x: 0.01, y: 0.01, width: 0.05, height: 0.05)
+        #expect(!KMVisionRedactor.verifyPixelGate(image, masks: [whiteMargin]))
+    }
+
+    @Test
+    func diagnosticsClassifyStopReasons() async throws {
+        let data = try Self.receipt(degraded: false).data
+        let invalid = try await KMVisionRedactor.redactWithDiagnostics(Data())
+        #expect(invalid.diagnostics == .init(acceptedPass: nil, ocrPasses: 0, stopReason: .inputRejected))
+
+        let unreadable = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            .init(regions: [], lines: [], text: [], readable: false)
+        }
+        #expect(unreadable.diagnostics == .init(acceptedPass: nil, ocrPasses: 1, stopReason: .unreadable))
+        #expect(unreadable.preview != nil)
+
+        let region = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1)
+        let residual = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            .init(regions: [region], lines: [region], text: [], readable: true)
+        }
+        #expect(residual.diagnostics == .init(acceptedPass: nil, ocrPasses: 4, stopReason: .residualSensitive))
+        #expect(residual.preview != nil)
     }
 
     private static func receipt(degraded: Bool) throws -> (data: Data, sensitive: [CGRect], retained: [CGRect]) {

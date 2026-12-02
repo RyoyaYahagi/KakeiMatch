@@ -10,6 +10,8 @@ public enum KMVisionRedactor {
     private static let maxReceiptPixelCount: Int64 = 100_000_000
     private static let receiptJPEGQuality: CGFloat = 0.9
     private static let maxResizeAttempts = 12
+    private static let pixelGateDarkLumaThreshold: UInt8 = 24
+    private static let pixelGateMinDarkFraction: Double = 0.95
 
     public struct Failure: Error {
         public let preview: Data?
@@ -21,21 +23,94 @@ public enum KMVisionRedactor {
         public let finalText: [String]
     }
 
+    public enum StopReason: String, Codable, CaseIterable, Sendable {
+        case inputRejected = "input_rejected"
+        case unreadable = "unreadable"
+        case residualSensitive = "residual_sensitive"
+        case pixelGateFailed = "pixel_gate_failed"
+        case oversize = "oversize"
+        case detectionError = "detection_error"
+    }
+
+    public struct Diagnostics: Sendable, Equatable {
+        public let acceptedPass: Int?
+        public let ocrPasses: Int
+        public let stopReason: StopReason?
+
+        public init(acceptedPass: Int?, ocrPasses: Int, stopReason: StopReason?) {
+            self.acceptedPass = acceptedPass
+            self.ocrPasses = ocrPasses
+            self.stopReason = stopReason
+        }
+    }
+
+    public struct DiagnosticOutcome: Sendable {
+        public let result: Result?
+        public let preview: Data?
+        public let diagnostics: Diagnostics
+
+        public init(result: Result?, preview: Data?, diagnostics: Diagnostics) {
+            self.result = result
+            self.preview = preview
+            self.diagnostics = diagnostics
+        }
+    }
+
     struct Detection {
         let regions: [CGRect]
         let lines: [CGRect]
         let text: [String]
         let readable: Bool
+        let protectedRegions: [CGRect]
+        let regionObservationLines: [CGRect]
+        let medianCharHeight: CGFloat?
+
+        init(
+            regions: [CGRect],
+            lines: [CGRect],
+            text: [String],
+            readable: Bool,
+            protectedRegions: [CGRect] = [],
+            regionObservationLines: [CGRect] = [],
+            medianCharHeight: CGFloat? = nil
+        ) {
+            self.regions = regions
+            self.lines = lines
+            self.text = text
+            self.readable = readable
+            self.protectedRegions = protectedRegions
+            self.regionObservationLines = regionObservationLines
+            self.medianCharHeight = medianCharHeight
+        }
     }
 
     public static func redact(_ data: Data) async throws -> Result {
+        let outcome = try await redactWithDiagnostics(data)
+        if let result = outcome.result {
+            return result
+        }
+        throw Failure(preview: outcome.preview)
+    }
+
+    public static func redactWithDiagnostics(_ data: Data) async throws -> DiagnosticOutcome {
         let bytes = Array(data.prefix(12))
         let contentType: String
         if bytes.starts(with: [0xff, 0xd8, 0xff]) { contentType = "image/jpeg" }
         else if bytes.starts(with: [0x89, 0x50, 0x4e, 0x47]) { contentType = "image/png" }
         else { contentType = "image/webp" }
-        let prepared = try prepareJPEG(data: data, contentType: contentType)
-        return try await redactPreparedJPEG(prepared)
+        let prepared: Data
+        do {
+            prepared = try prepareJPEG(data: data, contentType: contentType)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return DiagnosticOutcome(
+                result: nil,
+                preview: nil,
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: 0, stopReason: .inputRejected)
+            )
+        }
+        return try await redactWithDiagnostics(prepared, detect: detect)
     }
 
     static func redactPreparedJPEG(_ data: Data) async throws -> Result {
@@ -46,6 +121,17 @@ public enum KMVisionRedactor {
         _ data: Data,
         detect: (CGImage) async throws -> Detection
     ) async throws -> Result {
+        let outcome = try await redactWithDiagnostics(data, detect: detect)
+        if let result = outcome.result {
+            return result
+        }
+        throw Failure(preview: outcome.preview)
+    }
+
+    static func redactWithDiagnostics(
+        _ data: Data,
+        detect: (CGImage) async throws -> Detection
+    ) async throws -> DiagnosticOutcome {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
               let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
@@ -56,35 +142,302 @@ public enum KMVisionRedactor {
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: max(width, height),
-              ] as CFDictionary) else { throw Failure(preview: nil) }
+              ] as CFDictionary) else {
+            return DiagnosticOutcome(
+                result: nil,
+                preview: nil,
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: 0, stopReason: .inputRejected)
+            )
+        }
 
-        var preview: Data?
+        var ocrPasses = 0
+        var lastRendered: CGImage?
         do {
+            // Pass 0: initial OCR on original in-memory CGImage
             try Task.checkCancellation()
+            ocrPasses = 1
             let initial = try await detect(original)
-            var masks = initial.regions
-            for attempt in 0...1 {
-                let appliedMasks = try masks.map { try padded($0, for: original) }
-                let output = try render(original, masks: appliedMasks)
-                preview = output
-                guard let encoded = CGImageSourceCreateWithData(output as CFData, nil),
-                      let image = CGImageSourceCreateImageAtIndex(encoded, 0, nil) else {
-                    throw Failure(preview: preview)
-                }
-                let verification = try await detect(image)
-                if initial.readable, verification.readable, verification.regions.isEmpty {
-                    guard output.count <= maxUploadBytes else { throw Failure(preview: preview) }
-                    return Result(data: output, masks: appliedMasks, finalText: verification.text)
-                }
-                guard attempt == 0, !verification.regions.isEmpty else { break }
-                masks = initial.lines + verification.lines
+            guard initial.readable else {
+                let preview = previewJPEG(for: original, preparedData: data)
+                return DiagnosticOutcome(
+                    result: nil,
+                    preview: preview,
+                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable)
+                )
             }
+            if initial.regions.isEmpty {
+                guard data.count <= maxUploadBytes else {
+                    let preview = previewJPEG(for: original, preparedData: data)
+                    return DiagnosticOutcome(
+                        result: nil,
+                        preview: preview,
+                        diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .oversize)
+                    )
+                }
+                return DiagnosticOutcome(
+                    result: Result(data: data, masks: [], finalText: initial.text),
+                    preview: nil,
+                    diagnostics: Diagnostics(acceptedPass: 0, ocrPasses: ocrPasses, stopReason: nil)
+                )
+            }
+
+            let protected = initial.protectedRegions
+            let defaultCharHeightPx = initial.medianCharHeight.map { $0 * CGFloat(original.height) }
+            var masks = try initial.regions.map {
+                try padded($0, for: original, protected: protected, defaultCharHeightPx: defaultCharHeightPx)
+            }
+
+            // Pass 1: verify masked in-memory CGImage
+            try Task.checkCancellation()
+            let rendered1 = try renderImage(original, masks: masks)
+            lastRendered = rendered1
+            ocrPasses = 2
+            let pass1 = try await detect(rendered1)
+            if !pass1.readable {
+                let preview = try? encodeCleanJPEG(rendered1, width: rendered1.width, height: rendered1.height, quality: receiptJPEGQuality)
+                return DiagnosticOutcome(
+                    result: nil,
+                    preview: preview,
+                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable)
+                )
+            }
+            if pass1.regions.isEmpty {
+                return acceptRendered(rendered1, masks: masks, finalText: pass1.text, acceptedPass: 1, ocrPasses: ocrPasses)
+            }
+
+            // Pass 2: locally expand nearby/overlapping masks or add new token regions (monotonic)
+            try expandMasksLocally(
+                &masks,
+                residualRegions: pass1.regions,
+                for: original,
+                protected: protected,
+                defaultCharHeightPx: defaultCharHeightPx
+            )
+            try Task.checkCancellation()
+            let rendered2 = try renderImage(original, masks: masks)
+            lastRendered = rendered2
+            ocrPasses = 3
+            let pass2 = try await detect(rendered2)
+            if !pass2.readable {
+                let preview = try? encodeCleanJPEG(rendered2, width: rendered2.width, height: rendered2.height, quality: receiptJPEGQuality)
+                return DiagnosticOutcome(
+                    result: nil,
+                    preview: preview,
+                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable)
+                )
+            }
+            if pass2.regions.isEmpty {
+                return acceptRendered(rendered2, masks: masks, finalText: pass2.text, acceptedPass: 2, ocrPasses: ocrPasses)
+            }
+
+            // Pass 3: mask only the observation lines belonging to Pass 2 residual regions (not all lines)
+            let observationLines: [CGRect]
+            if !pass2.regionObservationLines.isEmpty {
+                observationLines = pass2.regionObservationLines
+            } else if !pass2.lines.isEmpty {
+                observationLines = pass2.lines
+            } else {
+                observationLines = pass2.regions
+            }
+            for lineRect in observationLines {
+                let paddedLine = try padded(
+                    lineRect,
+                    for: original,
+                    protected: protected,
+                    defaultCharHeightPx: defaultCharHeightPx
+                )
+                masks.append(paddedLine)
+            }
+            try Task.checkCancellation()
+            let rendered3 = try renderImage(original, masks: masks)
+            lastRendered = rendered3
+            ocrPasses = 4
+            let pass3 = try await detect(rendered3)
+            if !pass3.readable {
+                let preview = try? encodeCleanJPEG(rendered3, width: rendered3.width, height: rendered3.height, quality: receiptJPEGQuality)
+                return DiagnosticOutcome(
+                    result: nil,
+                    preview: preview,
+                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable)
+                )
+            }
+            if pass3.regions.isEmpty {
+                return acceptRendered(rendered3, masks: masks, finalText: pass3.text, acceptedPass: 3, ocrPasses: ocrPasses)
+            }
+
+            let preview = try? encodeCleanJPEG(rendered3, width: rendered3.width, height: rendered3.height, quality: receiptJPEGQuality)
+            return DiagnosticOutcome(
+                result: nil,
+                preview: preview,
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .residualSensitive)
+            )
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw Failure(preview: preview ?? (try? render(original, masks: [CGRect(x: 0, y: 0, width: 1, height: 1)])))
+            let preview: Data?
+            if let lastRendered {
+                preview = try? encodeCleanJPEG(lastRendered, width: lastRendered.width, height: lastRendered.height, quality: receiptJPEGQuality)
+            } else if let blacked = try? renderImage(original, masks: [CGRect(x: 0, y: 0, width: 1, height: 1)]) {
+                preview = try? encodeCleanJPEG(blacked, width: blacked.width, height: blacked.height, quality: receiptJPEGQuality)
+            } else {
+                preview = nil
+            }
+            return DiagnosticOutcome(
+                result: nil,
+                preview: preview,
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError)
+            )
         }
-        throw Failure(preview: preview)
+    }
+
+    private static func previewJPEG(for original: CGImage, preparedData: Data) -> Data? {
+        if matches(preparedData, contentType: "image/jpeg") {
+            return preparedData
+        }
+        return try? encodeCleanJPEG(original, width: original.width, height: original.height, quality: receiptJPEGQuality)
+    }
+
+    private static func acceptRendered(
+        _ rendered: CGImage,
+        masks: [CGRect],
+        finalText: [String],
+        acceptedPass: Int,
+        ocrPasses: Int
+    ) -> DiagnosticOutcome {
+        let output: Data
+        do {
+            output = try encodeCleanJPEG(rendered, width: rendered.width, height: rendered.height, quality: receiptJPEGQuality)
+        } catch {
+            return DiagnosticOutcome(
+                result: nil,
+                preview: nil,
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError)
+            )
+        }
+        guard output.count <= maxUploadBytes else {
+            return DiagnosticOutcome(
+                result: nil,
+                preview: output,
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .oversize)
+            )
+        }
+        guard let encodedSource = CGImageSourceCreateWithData(output as CFData, nil),
+              let decoded = CGImageSourceCreateImageAtIndex(encodedSource, 0, nil),
+              verifyPixelGate(decoded, masks: masks) else {
+            return DiagnosticOutcome(
+                result: nil,
+                preview: output,
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .pixelGateFailed)
+            )
+        }
+        return DiagnosticOutcome(
+            result: Result(data: output, masks: masks, finalText: finalText),
+            preview: nil,
+            diagnostics: Diagnostics(acceptedPass: acceptedPass, ocrPasses: ocrPasses, stopReason: nil)
+        )
+    }
+
+    static func verifyPixelGate(_ image: CGImage, masks: [CGRect]) -> Bool {
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        for mask in masks {
+            guard !mask.isEmpty, !mask.isNull, !mask.isInfinite else { return false }
+            let pixelsRect = CGRect(
+                x: mask.minX * width,
+                y: mask.minY * height,
+                width: mask.width * width,
+                height: mask.height * height
+            ).integral.intersection(bounds)
+            guard !pixelsRect.isEmpty else { return false }
+            let cropRect = CGRect(
+                x: pixelsRect.minX,
+                y: height - pixelsRect.maxY,
+                width: pixelsRect.width,
+                height: pixelsRect.height
+            )
+            guard let slice = image.cropping(to: cropRect),
+                  slice.width > 0, slice.height > 0 else {
+                return false
+            }
+            let count = slice.width * slice.height
+            var pixels = [UInt8](repeating: 255, count: count)
+            let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(
+                    data: buffer.baseAddress,
+                    width: slice.width,
+                    height: slice.height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: slice.width,
+                    space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ) else { return false }
+                context.draw(slice, in: CGRect(x: 0, y: 0, width: slice.width, height: slice.height))
+                return true
+            }
+            guard drawn else { return false }
+            let darkCount = pixels.reduce(into: 0) { acc, luma in
+                if luma < pixelGateDarkLumaThreshold { acc += 1 }
+            }
+            if Double(darkCount) / Double(count) < pixelGateMinDarkFraction {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func expandMasksLocally(
+        _ masks: inout [CGRect],
+        residualRegions: [CGRect],
+        for image: CGImage,
+        protected: [CGRect],
+        defaultCharHeightPx: CGFloat?
+    ) throws {
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        for region in residualRegions {
+            let paddedRegion = try padded(
+                region,
+                for: image,
+                protected: protected,
+                defaultCharHeightPx: defaultCharHeightPx
+            )
+            let hPx = effectiveCharHeightPx(for: region, imageHeight: height, defaultCharHeightPx: defaultCharHeightPx)
+            let nearDx = max(8.0, 0.5 * hPx) / width
+            let nearDy = max(8.0, 0.3 * hPx) / height
+
+            var bestIndex: Int?
+            var bestDistance = CGFloat.infinity
+            for (idx, existing) in masks.enumerated() {
+                let probe = existing.insetBy(dx: -nearDx, dy: -nearDy)
+                if probe.intersects(region) || probe.intersects(paddedRegion) {
+                    let dx = existing.midX - region.midX
+                    let dy = existing.midY - region.midY
+                    let dist = dx * dx + dy * dy
+                    if dist < bestDistance {
+                        bestDistance = dist
+                        bestIndex = idx
+                    }
+                }
+            }
+
+            if let idx = bestIndex {
+                let existing = masks[idx]
+                let merged = existing.union(paddedRegion)
+                if merged.equalTo(existing) {
+                    masks[idx] = try padded(
+                        existing,
+                        for: image,
+                        protected: protected,
+                        defaultCharHeightPx: defaultCharHeightPx
+                    )
+                } else {
+                    masks[idx] = merged
+                }
+            } else {
+                masks.append(paddedRegion)
+            }
+        }
     }
 
     private static func detect(_ image: CGImage) async throws -> Detection {
@@ -95,6 +448,7 @@ public enum KMVisionRedactor {
         let observations = try await textRequest.perform(on: image)
         let barcodes = try await DetectBarcodesRequest().perform(on: image)
         var regions = barcodes.map { $0.boundingBox.cgRect }
+        var regionObservationLines = regions
         var lines = regions
         let ocrLines = observations.compactMap { observation -> KMOCRLineObservation? in
             guard let candidate = observation.topCandidates(1).first else { return nil }
@@ -110,26 +464,307 @@ public enum KMVisionRedactor {
             imageSize: CGSize(width: image.width, height: image.height)
         )
         regions.append(contentsOf: detected.regions)
+        regionObservationLines.append(contentsOf: detected.regionObservationLines)
         lines.append(contentsOf: detected.lines)
+
+        // Fallback for masked PANs whose leading mask symbols (e.g. ●●●● or low-contrast ****)
+        // were dropped by Vision OCR, leaving only the trailing 4-6 digits.
+        let maskedPanPrefixes = detectMaskedPanInkPrefixes(in: image, candidates: detected.unmaskedDigitCandidates)
+        for prefix in maskedPanPrefixes {
+            regions.append(prefix.region)
+            regionObservationLines.append(prefix.observationLine)
+            lines.append(prefix.observationLine)
+        }
+
+        let protectedRegions = detected.protectedRegions.filter { rect in
+            !maskedPanPrefixes.contains { $0.region.intersects(rect) }
+        }
         let text = detected.lineTexts
-        return Detection(regions: regions, lines: lines, text: text,
-                         readable: text.joined().filter { $0.isLetter || $0.isNumber }.count >= 16)
+        return Detection(
+            regions: regions,
+            lines: lines,
+            text: text,
+            readable: text.joined().filter { $0.isLetter || $0.isNumber }.count >= 16,
+            protectedRegions: protectedRegions,
+            regionObservationLines: regionObservationLines,
+            medianCharHeight: detected.medianCharHeight
+        )
     }
 
-    private static func padded(_ mask: CGRect, for image: CGImage) throws -> CGRect {
+    /// Detects unrecognized repetitive mask symbols (such as ●●●● or degraded ****) immediately to the left
+    /// of an unmasked 4-6 digit token on the same line, where Vision OCR omitted the symbols.
+    private static func detectMaskedPanInkPrefixes(
+        in image: CGImage,
+        candidates: [KMUnmaskedDigitCandidate]
+    ) -> [(region: CGRect, observationLine: CGRect)] {
+        guard !candidates.isEmpty else { return [] }
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        var results: [(region: CGRect, observationLine: CGRect)] = []
+
+        for candidate in candidates {
+            let tRect = CGRect(
+                x: candidate.rect.minX * width,
+                y: candidate.rect.minY * height,
+                width: candidate.rect.width * width,
+                height: candidate.rect.height * height
+            )
+            let h = tRect.height
+            guard h >= 6 else { continue }
+
+            let scanMaxX = Int(floor(tRect.minX))
+            let digitMaxX = min(image.width, Int(ceil(tRect.maxX)))
+            let limitX = candidate.lineMinXLimit > 0 ? (candidate.lineMinXLimit * width + 0.2 * h) : 0
+            let scanMinX = max(0, Int(floor(max(limitX, tRect.minX - 30.0 * h))))
+            let scanWidth = scanMaxX - scanMinX
+            guard scanWidth >= Int(ceil(2.5 * h)), digitMaxX > scanMaxX else { continue }
+
+            let bandMinY = max(0, Int(floor(tRect.minY - 0.5 * h)))
+            let bandMaxY = min(image.height, Int(ceil(tRect.maxY + 0.5 * h)))
+            let bandHeight = bandMaxY - bandMinY
+            guard bandHeight >= 4 else { continue }
+
+            let totalWidth = digitMaxX - scanMinX
+            let cropRect = CGRect(
+                x: CGFloat(scanMinX),
+                y: height - CGFloat(bandMaxY),
+                width: CGFloat(totalWidth),
+                height: CGFloat(bandHeight)
+            )
+            guard let slice = image.cropping(to: cropRect),
+                  slice.width == totalWidth, slice.height == bandHeight else {
+                continue
+            }
+
+            var pixels = [UInt8](repeating: 255, count: totalWidth * bandHeight)
+            let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(
+                    data: buffer.baseAddress,
+                    width: totalWidth,
+                    height: bandHeight,
+                    bitsPerComponent: 8,
+                    bytesPerRow: totalWidth,
+                    space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ) else { return false }
+                context.draw(slice, in: CGRect(x: 0, y: 0, width: totalWidth, height: bandHeight))
+                return true
+            }
+            guard drawn else { continue }
+
+            var digitPixels: [UInt8] = []
+            digitPixels.reserveCapacity((totalWidth - scanWidth) * bandHeight)
+            for row in 0..<bandHeight {
+                let rowOffset = row * totalWidth
+                for col in scanWidth..<totalWidth {
+                    digitPixels.append(pixels[rowOffset + col])
+                }
+            }
+            guard !digitPixels.isEmpty else { continue }
+            digitPixels.sort()
+            let sortedAll = pixels.sorted()
+            let bg = Double(sortedAll[min(sortedAll.count - 1, Int(Double(sortedAll.count) * 0.90))])
+            let fg = Double(digitPixels[min(digitPixels.count - 1, Int(Double(digitPixels.count) * 0.05))])
+            guard bg - fg >= 30.0 else { continue }
+            let threshold = UInt8(max(0, min(255, Int((bg - max(25.0, (bg - fg) * 0.45)).rounded()))))
+
+            var colHasInk = [Bool](repeating: false, count: scanWidth)
+            var colMinRow = [Int](repeating: bandHeight, count: scanWidth)
+            var colMaxRow = [Int](repeating: -1, count: scanWidth)
+            for col in 0..<scanWidth {
+                var inkCount = 0
+                var minR = bandHeight
+                var maxR = -1
+                for row in 0..<bandHeight {
+                    if pixels[row * totalWidth + col] < threshold {
+                        inkCount += 1
+                        if row < minR { minR = row }
+                        if row > maxR { maxR = row }
+                    }
+                }
+                if inkCount >= 2 {
+                    colHasInk[col] = true
+                    colMinRow[col] = minR
+                    colMaxRow[col] = maxR
+                }
+            }
+
+            struct Blob {
+                let startCol: Int
+                let endCol: Int
+                let minRow: Int
+                let maxRow: Int
+                var width: CGFloat { CGFloat(endCol - startCol) }
+                var height: CGFloat { CGFloat(maxRow - minRow + 1) }
+            }
+
+            var blobs: [Blob] = []
+            var cursor = scanWidth - 1
+            var rightAnchor = scanWidth
+            while cursor >= 0 {
+                while cursor >= 0 && !colHasInk[cursor] {
+                    cursor -= 1
+                }
+                guard cursor >= 0 else { break }
+                let runEnd = cursor + 1
+                let gap = CGFloat(rightAnchor - runEnd)
+                let maxAllowedGap = blobs.isEmpty ? (2.5 * h) : (2.2 * h)
+                if gap > maxAllowedGap { break }
+
+                var minR = bandHeight
+                var maxR = -1
+                while cursor >= 0 && colHasInk[cursor] {
+                    if colMinRow[cursor] < minR { minR = colMinRow[cursor] }
+                    if colMaxRow[cursor] > maxR { maxR = colMaxRow[cursor] }
+                    cursor -= 1
+                }
+                let runStart = cursor + 1
+                let blob = Blob(startCol: runStart, endCol: runEnd, minRow: minR, maxRow: maxR)
+
+                if blob.width < max(2.0, 0.15 * h) || blob.width > 1.8 * h { break }
+                if blob.height < max(3.0, 0.20 * h) || blob.height > 1.8 * h { break }
+
+                blobs.append(blob)
+                rightAnchor = runStart
+            }
+
+            guard blobs.count >= 4 else { continue }
+            let widths = blobs.map(\.width).sorted()
+            let heights = blobs.map(\.height).sorted()
+            let medW = widths[widths.count / 2]
+            let medH = heights[heights.count / 2]
+            let consistentCount = blobs.filter {
+                $0.width >= 0.5 * medW && $0.width <= 1.6 * medW
+                    && $0.height >= 0.5 * medH && $0.height <= 1.6 * medH
+            }.count
+            guard consistentCount * 4 >= blobs.count * 3 else { continue }
+
+            guard let leftmost = blobs.map(\.startCol).min(),
+                  let topRow = blobs.map(\.minRow).min(),
+                  let bottomRow = blobs.map(\.maxRow).max() else {
+                continue
+            }
+            let prefixMinX = CGFloat(scanMinX + leftmost)
+            // Convert top-origin band rows back to bottom-origin pixel Y
+            let inkMinY = CGFloat(bandMaxY - (bottomRow + 1))
+            let inkMaxY = CGFloat(bandMaxY - topRow)
+            let combinedMinY = min(tRect.minY, inkMinY)
+            let combinedMaxY = max(tRect.maxY, inkMaxY)
+
+            let normalizedRegion = CGRect(
+                x: prefixMinX / width,
+                y: combinedMinY / height,
+                width: (tRect.maxX - prefixMinX) / width,
+                height: (combinedMaxY - combinedMinY) / height
+            )
+            results.append((
+                region: normalizedRegion,
+                observationLine: normalizedRegion.union(candidate.observationBox)
+            ))
+        }
+
+        return results
+    }
+
+    private static func effectiveCharHeightPx(
+        for mask: CGRect,
+        imageHeight: CGFloat,
+        defaultCharHeightPx: CGFloat?
+    ) -> CGFloat {
+        let maskHeightPx = mask.height * imageHeight
+        if let defaultCharHeightPx, defaultCharHeightPx > 0, maskHeightPx > 2.5 * defaultCharHeightPx {
+            return defaultCharHeightPx
+        }
+        return maskHeightPx
+    }
+
+    static func padded(
+        _ mask: CGRect,
+        for image: CGImage,
+        protected: [CGRect] = [],
+        defaultCharHeightPx: CGFloat? = nil
+    ) throws -> CGRect {
         guard !mask.isEmpty, !mask.isNull, !mask.isInfinite else { throw Failure(preview: nil) }
         let width = CGFloat(image.width)
         let height = CGFloat(image.height)
-        let rect = CGRect(x: mask.minX * width, y: mask.minY * height,
-                          width: mask.width * width, height: mask.height * height)
-            .insetBy(dx: -6, dy: -6).integral
-            .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let basePx = CGRect(
+            x: mask.minX * width,
+            y: mask.minY * height,
+            width: mask.width * width,
+            height: mask.height * height
+        ).intersection(bounds)
+        guard !basePx.isEmpty, !basePx.isNull else { throw Failure(preview: nil) }
+
+        let h = effectiveCharHeightPx(for: mask, imageHeight: height, defaultCharHeightPx: defaultCharHeightPx)
+        var padLeft = max(2.0, 0.25 * h)
+        var padRight = max(2.0, 0.25 * h)
+        var padBottom = max(2.0, 0.15 * h)
+        var padTop = max(2.0, 0.15 * h)
+
+        let protectedPx = protected.compactMap { rect -> CGRect? in
+            guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return nil }
+            let px = CGRect(
+                x: rect.minX * width,
+                y: rect.minY * height,
+                width: rect.width * width,
+                height: rect.height * height
+            ).intersection(bounds)
+            guard !px.isEmpty, !basePx.contains(px) else { return nil }
+            return px
+        }
+
+        // Shrink horizontal padding where expansion would overlap a neighboring protected region.
+        for p in protectedPx where p.maxY > basePx.minY && p.minY < basePx.maxY {
+            if p.maxX <= basePx.minX {
+                padLeft = min(padLeft, max(0, basePx.minX - p.maxX))
+            } else if p.minX < basePx.minX && p.maxX > basePx.minX {
+                padLeft = 0
+            }
+            if p.minX >= basePx.maxX {
+                padRight = min(padRight, max(0, p.minX - basePx.maxX))
+            } else if p.minX < basePx.maxX && p.maxX > basePx.maxX {
+                padRight = 0
+            }
+        }
+
+        // Shrink vertical padding where expansion would overlap a neighboring protected region.
+        let expandedMinX = basePx.minX - padLeft
+        let expandedMaxX = basePx.maxX + padRight
+        for p in protectedPx where p.maxX > expandedMinX && p.minX < expandedMaxX {
+            if p.maxY <= basePx.minY {
+                padBottom = min(padBottom, max(0, basePx.minY - p.maxY))
+            } else if p.minY < basePx.minY && p.maxY > basePx.minY {
+                padBottom = 0
+            }
+            if p.minY >= basePx.maxY {
+                padTop = min(padTop, max(0, p.minY - basePx.maxY))
+            } else if p.minY < basePx.maxY && p.maxY > basePx.maxY {
+                padTop = 0
+            }
+        }
+
+        // Preserve the target box itself (never shrink inside basePx), while clamping padded edges to integer pixels.
+        let finalMinX = max(0, min(floor(basePx.minX), ceil(basePx.minX - padLeft)))
+        let finalMaxX = min(width, max(ceil(basePx.maxX), floor(basePx.maxX + padRight)))
+        let finalMinY = max(0, min(floor(basePx.minY), ceil(basePx.minY - padBottom)))
+        let finalMaxY = min(height, max(ceil(basePx.maxY), floor(basePx.maxY + padTop)))
+        let rect = CGRect(
+            x: finalMinX,
+            y: finalMinY,
+            width: finalMaxX - finalMinX,
+            height: finalMaxY - finalMinY
+        ).intersection(bounds)
         guard !rect.isEmpty, !rect.isNull else { throw Failure(preview: nil) }
-        return CGRect(x: rect.minX / width, y: rect.minY / height,
-                      width: rect.width / width, height: rect.height / height)
+        return CGRect(
+            x: rect.minX / width,
+            y: rect.minY / height,
+            width: rect.width / width,
+            height: rect.height / height
+        )
     }
 
-    private static func render(_ image: CGImage, masks: [CGRect]) throws -> Data {
+    private static func renderImage(_ image: CGImage, masks: [CGRect]) throws -> CGImage {
         let width = CGFloat(image.width)
         let height = CGFloat(image.height)
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
@@ -149,14 +784,10 @@ public enum KMVisionRedactor {
                                 width: mask.width * width, height: mask.height * height)
             context.fill(pixels.integral.intersection(bounds))
         }
-        let data = NSMutableData()
-        guard let raster = context.makeImage(),
-              let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else {
+        guard let raster = context.makeImage() else {
             throw Failure(preview: nil)
         }
-        CGImageDestinationAddImage(destination, raster, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { throw Failure(preview: nil) }
-        return try stripJPEGMetadata(data as Data)
+        return raster
     }
 
     /// Redraws receipt JPEG/PNG/WebP into an upright JPEG raster without metadata, downscaling only if > maxBytes.

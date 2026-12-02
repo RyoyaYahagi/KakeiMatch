@@ -28,6 +28,22 @@ enum KMRedactionLineKind: Sendable {
     case header
 }
 
+struct KMUnmaskedDigitCandidate: Sendable {
+    let rect: CGRect
+    let lineMinXLimit: CGFloat
+    let observationBox: CGRect
+}
+
+struct KMRedactionDetection: Sendable {
+    let regions: [CGRect]
+    let regionObservationLines: [CGRect]
+    let lines: [CGRect]
+    let protectedRegions: [CGRect]
+    let unmaskedDigitCandidates: [KMUnmaskedDigitCandidate]
+    let medianCharHeight: CGFloat?
+    let lineTexts: [String]
+}
+
 enum KMRedactionRules {
     private struct Token {
         let obsIndex: Int
@@ -184,11 +200,21 @@ enum KMRedactionRules {
     static func detectRegions(
         in observations: [KMOCRLineObservation],
         imageSize: CGSize
-    ) -> (regions: [CGRect], lines: [CGRect], lineTexts: [String]) {
+    ) -> KMRedactionDetection {
         let width = max(1, imageSize.width)
         let height = max(1, imageSize.height)
         let visualLines = assembleVisualLines(observations, imageWidth: width, imageHeight: height)
-        guard !visualLines.isEmpty else { return ([], [], []) }
+        guard !visualLines.isEmpty else {
+            return KMRedactionDetection(
+                regions: [],
+                regionObservationLines: [],
+                lines: [],
+                protectedRegions: [],
+                unmaskedDigitCandidates: [],
+                medianCharHeight: nil,
+                lineTexts: []
+            )
+        }
 
         // Find summary footer start
         let footerStartIndex = visualLines.firstIndex { line in
@@ -199,18 +225,29 @@ enum KMRedactionRules {
         }
 
         var regions: [CGRect] = []
+        var regionObservationLines: [CGRect] = []
         var maskedLineIndices = Set<Int>()
         var maskedTokenIndices = Set<TokenID>()
 
+        func obsUnion(for lineIdx: Int, tokenIndices: [Int]) -> CGRect {
+            let line = visualLines[lineIdx]
+            let box = tokenIndices.reduce(CGRect.null) { acc, idx in
+                acc.union(observations[line.tokens[idx].obsIndex].boundingBox)
+            }
+            return box.isNull ? CGRect.zero : box
+        }
+
         func maskToken(_ lineIdx: Int, _ tokenIdx: Int) {
-            let rect = visualLines[lineIdx].tokens[tokenIdx].rect
-            regions.append(rect)
+            let tok = visualLines[lineIdx].tokens[tokenIdx]
+            regions.append(tok.rect)
+            regionObservationLines.append(observations[tok.obsIndex].boundingBox)
             maskedLineIndices.insert(lineIdx)
             maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
         }
 
-        func maskRect(_ lineIdx: Int, _ rect: CGRect) {
+        func maskRect(_ lineIdx: Int, _ rect: CGRect, observationLine: CGRect) {
             regions.append(rect)
+            regionObservationLines.append(observationLine)
             maskedLineIndices.insert(lineIdx)
         }
 
@@ -229,8 +266,11 @@ enum KMRedactionRules {
                         let inlineNorm = normalized(String(obs.text[inlineRange]))
                         if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
                             let rect = obs.boxForRange(inlineRange) ?? tok.rect
-                            maskRect(lineIdx, lm.labelRect.union(rect))
-                            maskedTokenIndices.insert(TokenID(line: lineIdx, token: lm.labelTokenEnd))
+                            let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...lm.labelTokenEnd))
+                            maskRect(lineIdx, lm.labelRect.union(rect), observationLine: obsLine)
+                            for idx in lm.labelTokenStart...lm.labelTokenEnd {
+                                maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
+                            }
                         }
                     }
                     continue
@@ -240,7 +280,11 @@ enum KMRedactionRules {
                     let gapPx = (line.tokens[rightIdx].rect.minX - lm.labelRect.maxX) * width
                     let charHeightPx = max(lm.labelRect.height, line.tokens[rightIdx].rect.height) * height
                     if gapPx <= 2.5 * charHeightPx {
-                        maskRect(lineIdx, lm.labelRect.union(line.tokens[rightIdx].rect))
+                        let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...lm.labelTokenEnd) + [rightIdx])
+                        maskRect(lineIdx, lm.labelRect.union(line.tokens[rightIdx].rect), observationLine: obsLine)
+                        for idx in lm.labelTokenStart...lm.labelTokenEnd {
+                            maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
+                        }
                         maskedTokenIndices.insert(TokenID(line: lineIdx, token: rightIdx))
                     } else {
                         maskToken(lineIdx, rightIdx)
@@ -276,7 +320,9 @@ enum KMRedactionRules {
             let tokens = visualLines[lineIdx].tokens
             for span in cardFormatSpans(in: tokens, imageWidth: width, imageHeight: height) {
                 let unionRect = span.reduce(CGRect.null) { $0.union(tokens[$1].rect) }
-                if !unionRect.isNull { maskRect(lineIdx, unionRect) }
+                if !unionRect.isNull {
+                    maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span))
+                }
                 for tIdx in span { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
             }
             if lineIdx + 1 < visualLines.count {
@@ -295,7 +341,9 @@ enum KMRedactionRules {
             let line = visualLines[lineIdx]
             for span in maskedPanTokenSpans(in: line.tokens) {
                 let unionRect = span.reduce(CGRect.null) { $0.union(line.tokens[$1].rect) }
-                if !unionRect.isNull { maskRect(lineIdx, unionRect) }
+                if !unionRect.isNull {
+                    maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span))
+                }
                 for tIdx in span { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
             }
             for tIdx in brandLast4TokenIndices(in: line.tokens) {
@@ -306,13 +354,13 @@ enum KMRedactionRules {
                 let obs = observations[obsIdx]
                 let norm = normalized(obs.text)
                 guard norm.utf16.count == obs.text.utf16.count else {
-                    maskRect(lineIdx, obs.boundingBox)
+                    maskRect(lineIdx, obs.boundingBox, observationLine: obs.boundingBox)
                     continue
                 }
                 let obsRanges = priorityOneRanges(in: obs.text, normalized: norm, tokens: [], includeTokenSpans: false)
                 for range in obsRanges {
                     let rect = obs.boxForRange(range) ?? obs.boundingBox
-                    maskRect(lineIdx, rect)
+                    maskRect(lineIdx, rect, observationLine: obs.boundingBox)
                     for (tIdx, tok) in line.tokens.enumerated() where tok.obsIndex == obsIdx && overlaps(tok.rawRange, range) {
                         maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx))
                     }
@@ -321,25 +369,25 @@ enum KMRedactionRules {
         }
 
         // Priority 2, 3, 4: Registration exception, protection, and digit bands
+        var allObsRegRanges: [Int: [Range<String.Index>]] = [:]
+        var allObsProtectedRanges: [Int: [Range<String.Index>]] = [:]
         for lineIdx in visualLines.indices {
             let line = visualLines[lineIdx]
             let isAboveFooter = footerStartIndex.map { lineIdx < $0 } ?? false
             let isItem = isAboveFooter && isItemLine(line, labelMatches: lineLabels[lineIdx])
             let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
 
-            var obsRegRanges: [Int: [Range<String.Index>]] = [:]
-            var obsProtectedRanges: [Int: [Range<String.Index>]] = [:]
-            for obsIdx in Set(line.tokens.map(\.obsIndex)) {
+            for obsIdx in Set(line.tokens.map(\.obsIndex)) where allObsRegRanges[obsIdx] == nil {
                 let obs = observations[obsIdx]
                 let norm = normalized(obs.text)
                 guard norm.utf16.count == obs.text.utf16.count else { continue }
-                obsRegRanges[obsIdx] = matches(registrationPattern, in: norm).compactMap { Range($0, in: obs.text) }
-                obsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
+                allObsRegRanges[obsIdx] = matches(registrationPattern, in: norm).compactMap { Range($0, in: obs.text) }
+                allObsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
             }
 
             for (tIdx, token) in line.tokens.enumerated() {
                 if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
-                if (obsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
+                if (allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
 
                 if token.normalizedText.range(of: fullDateTimePattern, options: .regularExpression) != nil { continue }
 
@@ -350,7 +398,7 @@ enum KMRedactionRules {
                     continue
                 }
 
-                if (obsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
+                if (allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
 
                 if (8...11).contains(digits.count) {
                     if digits.first == 0 && (10...11).contains(digits.count) {
@@ -364,11 +412,53 @@ enum KMRedactionRules {
             }
         }
 
+        // Collect protected regions (unmasked tokens) and 4-6 digit candidates for unrecognized masked-PAN prefix check
+        var protectedRegions: [CGRect] = []
+        var unmaskedDigitCandidates: [KMUnmaskedDigitCandidate] = []
+        var tokenHeights: [CGFloat] = []
+        for lineIdx in visualLines.indices {
+            let line = visualLines[lineIdx]
+            for (tIdx, token) in line.tokens.enumerated() {
+                tokenHeights.append(token.rect.height)
+                if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
+                protectedRegions.append(token.rect)
+
+                let isReg = (allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
+                let isProtected = (allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
+                if !isReg && !isProtected,
+                   token.normalizedText.range(of: #"^[*＊Xx●•・·○◎■□◦°※+=~_.'"^\-]{0,3}\d{4,6}$"#, options: .regularExpression) != nil {
+                    let leftLimit = line.tokens
+                        .filter {
+                            $0.rect.maxX <= token.rect.minX + 0.005
+                                && $0.normalizedText.contains(where: { $0.isLetter || $0.isNumber })
+                        }
+                        .map(\.rect.maxX)
+                        .max() ?? 0
+                    unmaskedDigitCandidates.append(KMUnmaskedDigitCandidate(
+                        rect: token.rect,
+                        lineMinXLimit: leftLimit,
+                        observationBox: observations[token.obsIndex].boundingBox
+                    ))
+                }
+            }
+        }
+
+        let sortedHeights = tokenHeights.sorted()
+        let medianCharHeight = sortedHeights.isEmpty ? nil : sortedHeights[sortedHeights.count / 2]
+
         let lines = maskedLineIndices.sorted().map { idx -> CGRect in
             visualLines[idx].tokens.reduce(CGRect.null) { $0.union($1.rect) }
         }
         let lineTexts = visualLines.map(\.fullNormalizedText)
-        return (regions, lines, lineTexts)
+        return KMRedactionDetection(
+            regions: regions,
+            regionObservationLines: regionObservationLines,
+            lines: lines,
+            protectedRegions: protectedRegions,
+            unmaskedDigitCandidates: unmaskedDigitCandidates,
+            medianCharHeight: medianCharHeight,
+            lineTexts: lineTexts
+        )
     }
 
     // MARK: - Helpers
