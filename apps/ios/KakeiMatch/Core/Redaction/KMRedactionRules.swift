@@ -67,7 +67,7 @@ enum KMRedactionRules {
     ]
 
     private static let brandPattern = #"(?i)^(?:visa|mastercard|master|jcb|amex|diners|discover|unionpay|銀聯|カード)$"#
-    private static let brandInlinePattern = #"(?i)(?:(?<![A-Z])(?:visa|mastercard|master|jcb|amex|diners|discover|unionpay)|銀聯|カード)[ :：#*＊Xx・/-]+(\d{4})(?!\d)"#
+    private static let brandInlinePattern = #"(?i)(?:(?<![A-Z])(?:visa|mastercard|master|jcb|amex|diners|discover|unionpay)|銀聯|カード)[:：#*＊Xx・/-]+(\d{4})(?!\d)"#
 
     private static let urlPattern = #"(?i)(?:https?://[^\s]+|(?:www\.)?[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.(?:jp|com|net|org|co|io)(?:/[^\s]*|\?[^\s]*))"#
     private static let emailPattern = #"(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}"#
@@ -75,15 +75,15 @@ enum KMRedactionRules {
     private static let postalPattern = #"(?<!\d)\d{3}[-－]\d{4}(?!\d)"#
     private static let postalSymbolPattern = #"〒\s*(\d{7})(?!\d)"#
     private static let namePattern = #"((?:[^\s:：]+[ 　])?[^\s:：]+)[ 　]*([様殿])(?=\s|$)"#
-    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•]{4,}(?:[ -]*[*＊Xx●•]+)*|[*＊Xx●•]{2,}(?:[ -]+[*＊Xx●•]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
+    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•・·○◎■□◦°※]{4,}(?:[ -]*[*＊Xx●•・·○◎■□◦°※]+)*|[*＊Xx●•・·○◎■□◦°※]{2,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
 
     private static let registrationPattern = #"(?<![A-Z0-9])T[ -]?\d{13}(?!\d)"#
 
     private static let protectedPatterns = [
-        #"(?i)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)"#,
-        #"(?i)\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}(?!\d)"#,
-        #"(?:令和|平成|昭和|[RHS])\s*\d{1,2}\s*[./年]\s*\d{1,2}\s*[./月]\s*\d{1,2}日?"#,
-        #"\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日"#,
+        #"(?i)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
+        #"(?i)\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
+        #"(?:令和|平成|昭和|[RHS])\s*\d{1,2}\s*[./年]\s*\d{1,2}\s*[./月]\s*\d{1,2}日?(?:\s*[\(（][月火水木金土日][\)）])?"#,
+        #"\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"\d{1,2}:\d{2}(?::\d{2})?"#,
         #"\d{1,2}時\d{1,2}分"#,
         #"[¥￥\\]\s*-?\d[\d,]*"#,
@@ -161,7 +161,7 @@ enum KMRedactionRules {
                 continue
             }
 
-            if protectedRanges.contains(where: { covers($0, token.rawRange) }) { continue }
+            if protectedRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
 
             if (8...11).contains(digits.count) {
                 if digits.first == 0 && (10...11).contains(digits.count) {
@@ -234,7 +234,12 @@ enum KMRedactionRules {
                 }
 
                 if let rightIdx = firstValueTokenIndex(in: line, after: lm.labelTokenEnd, isExpiry: lm.isExpiry) {
-                    maskToken(lineIdx, rightIdx)
+                    if !line.tokens[rightIdx].isColumnBreakBefore {
+                        maskRect(lineIdx, lm.labelRect.union(line.tokens[rightIdx].rect))
+                        maskedTokenIndices.insert(TokenID(line: lineIdx, token: rightIdx))
+                    } else {
+                        maskToken(lineIdx, rightIdx)
+                    }
                     continue
                 }
 
@@ -338,7 +343,7 @@ enum KMRedactionRules {
                     continue
                 }
 
-                if (obsProtectedRanges[token.obsIndex] ?? []).contains(where: { covers($0, token.rawRange) }) { continue }
+                if (obsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
 
                 if (8...11).contains(digits.count) {
                     if digits.first == 0 && (10...11).contains(digits.count) {
@@ -660,11 +665,11 @@ enum KMRedactionRules {
     }
 
     private static func isMaskGroupToken(_ text: String) -> Bool {
-        text.range(of: #"^[*＊Xx●•]{2,}(?:-[*＊Xx●•]{2,})*-?$"#, options: .regularExpression) != nil
+        text.range(of: #"^[*＊Xx●•・·○◎■□◦°※]{2,}(?:-[*＊Xx●•・·○◎■□◦°※]{2,})*-?$"#, options: .regularExpression) != nil
     }
 
     private static func countMaskChars(_ text: String) -> Int {
-        text.filter { "*＊Xx●•".contains($0) }.count
+        text.filter { "*＊Xx●•・·○◎■□◦°※".contains($0) }.count
     }
 
     private static func brandLast4TokenIndices(in tokens: [Token]) -> [Int] {
