@@ -91,7 +91,7 @@ enum KMRedactionRules {
     private static let postalPattern = #"(?<!\d)\d{3}[-－]\d{4}(?!\d)"#
     private static let postalSymbolPattern = #"〒\s*(\d{7})(?!\d)"#
     private static let namePattern = #"((?:[^\s:：]+[ 　])?[^\s:：]+)[ 　]*([様殿])(?=\s|$)"#
-    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•・·○◎■□◦°※+=~_.]{4,}(?:[ -]*[*＊Xx●•・·○◎■□◦°※+=~_.]+)*|[*＊Xx●•・·○◎■□◦°※+=~_.]{2,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_.]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
+    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•・·○◎■□◦°※+=~_.]{4,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_.]+)*|[*＊Xx●•・·○◎■□◦°※+=~_.]{2,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_.]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
 
     private static let registrationPattern = #"(?<![A-Z0-9])T[ -]?\d{13}(?!\d)"#
 
