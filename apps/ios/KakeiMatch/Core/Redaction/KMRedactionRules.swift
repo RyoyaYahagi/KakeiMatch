@@ -199,12 +199,15 @@ enum KMRedactionRules {
             }
         }
 
-        found += priorityOneRanges(in: text, normalized: norm, tokens: tokens, includeTokenSpans: true).map(\.range)
-
         // 3. Priority 2: Registration number (recognized only on a line with a registration label)
         let regRanges = registrationRanges(
             in: norm, labelled: hasRegistrationLabel(norm), sensitiveLabelled: !labelMatches.isEmpty
         ).compactMap { Range($0, in: text) }
+
+        // A card-format run inside a registration number is that number, not a PAN.
+        found += priorityOneRanges(in: text, normalized: norm, tokens: tokens, includeTokenSpans: true).filter { match in
+            match.rule != .cardFormat || !regRanges.contains(where: { overlaps($0, match.range) })
+        }.map(\.range)
 
         // 4. Priority 3: Protected ranges (dates, times, prices, quantities)
         let protectedRanges = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: text) }
@@ -388,10 +391,32 @@ enum KMRedactionRules {
             }
         }
 
+        // Registration exceptions and protected ranges per observation, shared by the card-format and digit rules below.
+        var allObsRegRanges: [Int: [Range<String.Index>]] = [:]
+        var allObsProtectedRanges: [Int: [Range<String.Index>]] = [:]
+        for lineIdx in visualLines.indices {
+            let line = visualLines[lineIdx]
+            let lineIsLabelled = hasRegistrationLabel(line.fullNormalizedText)
+            for obsIdx in Set(line.tokens.map(\.obsIndex)) where allObsRegRanges[obsIdx] == nil {
+                let obs = observations[obsIdx]
+                let norm = normalized(obs.text)
+                guard norm.utf16.count == obs.text.utf16.count else { continue }
+                allObsRegRanges[obsIdx] = registrationRanges(
+                    in: norm, labelled: lineIsLabelled, sensitiveLabelled: !lineLabels[lineIdx].isEmpty
+                ).compactMap { Range($0, in: obs.text) }
+                allObsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
+            }
+        }
+
         // Priority 1B: Card-format PAN across tokens/columns on the same line, and 2-line split PAN
         for lineIdx in visualLines.indices {
             let tokens = visualLines[lineIdx].tokens
             for span in cardFormatSpans(in: tokens, imageWidth: width, imageHeight: height) {
+                // A card-format run inside a registration number is that number, not a PAN.
+                let isRegistration = span.allSatisfy { tIdx in
+                    (allObsRegRanges[tokens[tIdx].obsIndex] ?? []).contains(where: { overlaps($0, tokens[tIdx].rawRange) })
+                }
+                if isRegistration { continue }
                 let unionRect = span.reduce(CGRect.null) { $0.union(tokens[$1].rect) }
                 if !unionRect.isNull {
                     maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span), rule: .cardFormat)
@@ -442,24 +467,11 @@ enum KMRedactionRules {
         }
 
         // Priority 2, 3, 4: Registration exception, protection, and digit bands
-        var allObsRegRanges: [Int: [Range<String.Index>]] = [:]
-        var allObsProtectedRanges: [Int: [Range<String.Index>]] = [:]
         for lineIdx in visualLines.indices {
             let line = visualLines[lineIdx]
             let isAboveFooter = footerStartIndex.map { lineIdx < $0 } ?? false
             let isItem = isAboveFooter && isItemLine(line, labelMatches: lineLabels[lineIdx])
             let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
-            let lineIsLabelled = hasRegistrationLabel(line.fullNormalizedText)
-
-            for obsIdx in Set(line.tokens.map(\.obsIndex)) where allObsRegRanges[obsIdx] == nil {
-                let obs = observations[obsIdx]
-                let norm = normalized(obs.text)
-                guard norm.utf16.count == obs.text.utf16.count else { continue }
-                allObsRegRanges[obsIdx] = registrationRanges(
-                    in: norm, labelled: lineIsLabelled, sensitiveLabelled: !lineLabels[lineIdx].isEmpty
-                ).compactMap { Range($0, in: obs.text) }
-                allObsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
-            }
 
             for (tIdx, token) in line.tokens.enumerated() {
                 if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
@@ -1076,6 +1088,7 @@ enum KMRedactionRules {
     private static func digitParts(in token: String) -> [DigitPart] {
         let text = applyLookalikesIfNumericHeavy(token)
         let chars = Array(text)
+        let letters = Array(token)  // the letters as read, before lookalike substitution
         var removed = Array(repeating: false, count: chars.count)
         for span in dateTimeSpans(in: text) {
             let lower = text.distance(from: text.startIndex, to: span.lowerBound)
@@ -1094,9 +1107,17 @@ enum KMRedactionRules {
             while end < chars.count && !removed[end] && isDigitOrSeparator(chars[end]) { end += 1 }
             let digitOffsets = (start..<end).filter { chars[$0].wholeNumberValue != nil }
             if let first = digitOffsets.first, let last = digitOffsets.last {
+                var lower = isWhole ? 0 : first
+                var upper = isWhole ? chars.count : last + 1
+                // A 12-digit-or-longer run takes one letter stuck to either end (the T of a registration number), when
+                // that letter has no other letter beside it. A word such as a product name is left as it is.
+                if !isWhole && digitOffsets.count >= 12 {
+                    if loneLetter(lower - 1, neighbour: lower - 2, in: letters, removed: removed) { lower -= 1 }
+                    if loneLetter(upper, neighbour: upper + 1, in: letters, removed: removed) { upper += 1 }
+                }
                 parts.append(DigitPart(
-                    lowerOffset: isWhole ? 0 : first,
-                    upperOffset: isWhole ? chars.count : last + 1,
+                    lowerOffset: lower,
+                    upperOffset: upper,
                     digits: digitOffsets.compactMap { chars[$0].wholeNumberValue },
                     isWholeToken: isWhole
                 ))
@@ -1104,6 +1125,12 @@ enum KMRedactionRules {
             start = end
         }
         return parts
+    }
+
+    /// Whether `index` holds a letter that is not taken out as a date, and whose neighbour at `neighbour` is not a letter.
+    private static func loneLetter(_ index: Int, neighbour: Int, in letters: [Character], removed: [Bool]) -> Bool {
+        guard letters.indices.contains(index), !removed[index], letters[index].isLetter else { return false }
+        return !(letters.indices.contains(neighbour) && letters[neighbour].isLetter)
     }
 
     /// The characters a part covers in its owner text, which is the text the token's range indexes into.

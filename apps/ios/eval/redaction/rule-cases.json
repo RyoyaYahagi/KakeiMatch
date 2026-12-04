@@ -4244,6 +4244,48 @@
       "status": "decided",
       "baseline": "pass",
       "note": "ラベルのない T＋13 桁（ハイフン区切り）は、きれいな登録番号の形として残す（reg-02 と同じ扱い）"
+    },
+    {
+      "id": "f-06",
+      "group": "f_reg_format",
+      "text": "登録番号 T1234 5678 9012 3",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "T1234 5678 9012 3"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "ラベルのある行で、T の後の 13 桁が空白で区切られている。残す（card-format 規則に先に隠されないこと）"
+    },
+    {
+      "id": "f-07",
+      "group": "f_reg_format",
+      "text": "登録番号 T 1234 5678 9012 3",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "T 1234 5678 9012 3"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "T と数字の間にも空白がある形"
+    },
+    {
+      "id": "f-08",
+      "group": "f_reg_format",
+      "text": "事業者登録番号 T1234 5678 9012 3",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "T1234 5678 9012 3"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "「事業者登録番号」のラベルで、空白区切りの T＋13 桁を残す"
     }
   ]
 }
