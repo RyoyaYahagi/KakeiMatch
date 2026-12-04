@@ -199,6 +199,16 @@ GT は `file`（画像の相対パス）、`fields`、`sensitive` を持つ配�
 
 合格判定は、漏れ 0 件（v2）、停止率 2% 以下、処理時間 p95 が 3 秒以下、保持率（`total` 99・`date` 98・`merchant` 97・`item` 95 %）。`price` 98・`item_code` 95・`quantity` 95・`registration_no` 98 % は、GT にその項目がある場合だけ判定に加わる。`--baseline` を渡したときは、新しい漏れ 0 件も加わる。
 
+### 規則の発火記録（`--diagnostics`）
+
+マスクごとに、そのマスクを作った規則を記録する。規則の識別子は `KMRedactionRule`（`KMRedactionRules.swift`）の raw 値（`label_inline`・`digits_ge12` など）。記録に入るのは識別子と件数だけで、認識した文字列・部分文字列・座標は入らない。
+
+- **記録の場所**: `KMVisionRedactor.Diagnostics.maskRules`。最後に描画した画像のマスクと同じ順に、マスクごとの規則の集合（`Set<KMRedactionRule>`）を持つ。採用された画像と、停止した画像（残留・画素ゲート・ぼけなど）の両方が対象。描画の前に止まった画像は空。
+- **付け方**: 検出で作った領域は、その領域を作った規則を持つ。検証パスで残った領域を既存のマスクに統合したときは、その規則を統合先のマスクに加える。新しいマスクになったときは、その規則だけを持つ。パス3で足す観測行は、元になった残留領域の規則を持つ。バーコードは `barcode`、伏せ字の前にある数字は `masked_pan_ink_prefix`。
+- **数え方**: 単位は「最後に描画したマスク」。規則別件数は、その規則を集合に含むマスクの数。1マスクが複数の規則を持つときは、それぞれの規則に1ずつ数えるので、規則別件数の合計はマスク数を超えうる。
+- **出力**: `--diagnostics` を付けたときだけ、レポートの `maskRuleCounts`（全体）が出る。`--per-sample` を付けたときは、画像ごとの `perSample[].maskRuleCounts` も出る。
+- **挙動**: 記録はマスクの幾何・処理順・停止理由・出力に影響しない。規則の識別子を変えると報告の識別子も変わるので、`KMRedactionRule` の raw 値を正とする。
+
 ### Δ の校正（`--calibrate-ink`）
 
 `km-receipt-redaction-eval IMAGE_DIRECTORY GT.json --calibrate-ink KNOWN.json` は、Δ を 16 から 64 まで 4 刻みで測り、Δ* を機械的に選ぶ（設計 §1.5）。出力は採点レポートとは別の JSON で、ゲートは判定しない。画像は保持せず、範囲ごとの輝度の度数だけを集める。

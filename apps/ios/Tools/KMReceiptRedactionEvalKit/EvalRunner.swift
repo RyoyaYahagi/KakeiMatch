@@ -70,10 +70,16 @@ public enum EvalRunner {
                     seconds: seconds,
                     ocrConfidences: lines.map { $0.confidence },
                     acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil,
-                    luminance: luminance
+                    luminance: luminance,
+                    maskRules: diagnostics ? Self.ruleIdentifiers(outcome.diagnostics.maskRules) : nil
                 )
             )
         }
+    }
+
+    /// Keeps only the rule identifiers (their raw values), so the scoring never sees a receipt string.
+    private static func ruleIdentifiers(_ masks: [Set<KMRedactionRule>]) -> [Set<String>] {
+        masks.map { rules in Set(rules.map { $0.rawValue }) }
     }
 
     private static func mapStopReason(_ reason: KMVisionRedactor.StopReason) -> EvalStopReason {

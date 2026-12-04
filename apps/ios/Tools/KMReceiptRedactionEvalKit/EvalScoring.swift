@@ -34,6 +34,8 @@ public struct EvalOutcome: Sendable {
     public var acceptedPass: Int?
     /// The luminance of the input image, for the ink measurement; nil when it was not read (the area rules then decide).
     public var luminance: EvalLuminance?
+    /// The rule identifiers behind each mask of the last rendered image, accepted or stopped; nil without diagnostics.
+    public var maskRules: [Set<String>]?
 
     public init(
         stop: EvalStopReason?,
@@ -42,7 +44,8 @@ public struct EvalOutcome: Sendable {
         seconds: Double,
         ocrConfidences: [Float] = [],
         acceptedPass: Int? = nil,
-        luminance: EvalLuminance? = nil
+        luminance: EvalLuminance? = nil,
+        maskRules: [Set<String>]? = nil
     ) {
         self.stop = stop
         self.masks = masks
@@ -51,6 +54,7 @@ public struct EvalOutcome: Sendable {
         self.ocrConfidences = ocrConfidences
         self.acceptedPass = acceptedPass
         self.luminance = luminance
+        self.maskRules = maskRules
     }
 }
 
@@ -170,6 +174,8 @@ public struct EvalSampleRecord: Codable, Equatable, Sendable {
     public let maskAreaRatio: Double?
     public let seconds: Double
     public let regions: [EvalRegionRecord]
+    /// How many masks of this sample carry each rule identifier; nil without diagnostics.
+    public let maskRuleCounts: [String: Int]?
 
     public init(
         file: String,
@@ -179,7 +185,8 @@ public struct EvalSampleRecord: Codable, Equatable, Sendable {
         missedKinds: [String],
         maskAreaRatio: Double?,
         seconds: Double,
-        regions: [EvalRegionRecord] = []
+        regions: [EvalRegionRecord] = [],
+        maskRuleCounts: [String: Int]? = nil
     ) {
         self.file = file
         self.stop = stop
@@ -189,6 +196,7 @@ public struct EvalSampleRecord: Codable, Equatable, Sendable {
         self.maskAreaRatio = maskAreaRatio
         self.seconds = seconds
         self.regions = regions
+        self.maskRuleCounts = maskRuleCounts
     }
 }
 
@@ -225,6 +233,9 @@ public struct EvalReport: Codable, Equatable, Sendable {
     public var ocrConfidence: EvalConfidenceSummary?
     /// Distribution of acceptance pass counts ("0"..."3") when diagnostics are enabled.
     public var acceptedPassDistribution: [String: Int]?
+    /// Masks per rule identifier over all samples, counted on the last rendered image (accepted or stopped); nil without diagnostics.
+    /// One mask whose set holds two rules adds one to each, so the sum can exceed the number of masks.
+    public var maskRuleCounts: [String: Int]?
     public var gates: [String: Bool] = [:]
     public var failedGates: [String] = []
     public var meetsThresholds = false
@@ -295,6 +306,8 @@ public struct EvalAccumulator: Sendable {
     private var sawConfidence = false
     private var acceptedPasses: [String: Int] = [:]
     private var sawAcceptedPass = false
+    private var maskRuleCounts: [String: Int] = [:]
+    private var sawMaskRules = false
     private var selfCheck = EvalInkSelfCheck()
     private var sawInk = false
     private var records: [EvalSampleRecord] = []
@@ -374,9 +387,19 @@ public struct EvalAccumulator: Sendable {
             sawAcceptedPass = true
             acceptedPasses[String(pass), default: 0] += 1
         }
+        var ruleCounts: [String: Int]?
+        if let masks = outcome.maskRules {
+            sawMaskRules = true
+            var counts: [String: Int] = [:]
+            for rules in masks {
+                for rule in rules { counts[rule, default: 0] += 1 }
+            }
+            for (rule, count) in counts { maskRuleCounts[rule, default: 0] += count }
+            ruleCounts = counts
+        }
         records.append(EvalSampleRecord(file: sample.file, stop: outcome.stop, acceptedPass: outcome.acceptedPass,
                                         leakedClasses: leakedClasses, missedKinds: missed, maskAreaRatio: ratio,
-                                        seconds: outcome.seconds, regions: regions))
+                                        seconds: outcome.seconds, regions: regions, maskRuleCounts: ruleCounts))
     }
 
     public func finish(includeSamples: Bool = false, baseline: EvalBaseline? = nil) -> EvalReport {
@@ -392,6 +415,7 @@ public struct EvalAccumulator: Sendable {
         }
         if sawConfidence { result.ocrConfidence = confidence }
         if sawAcceptedPass { result.acceptedPassDistribution = acceptedPasses }
+        if sawMaskRules { result.maskRuleCounts = maskRuleCounts }
         if sawInk { result.inkSelfCheck = selfCheck }
         if let baseline {
             var news: [EvalNewLeak] = []
