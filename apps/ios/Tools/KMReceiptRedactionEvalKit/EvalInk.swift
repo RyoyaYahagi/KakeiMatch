@@ -20,6 +20,8 @@ public struct EvalLuminance: Sendable, Equatable {
 /// The constants of the ink measurement (design §1.1 and §1.4). `delta` is the calibration's Δ* on A (§1.5).
 enum EvalInk {
     /// Least depth below the paper that counts as ink: Δ. 48 is Δ* of the calibration on A (`--calibrate-ink`, §1.5).
+    /// Calibrated at commit 4efb32a on 2026-12-04, KNOWN.json SHA-256 8b3e673589cb4907a71273535d00097d425271d4ba2c9c3f3f8ad4018205e5ef;
+    /// the deciding region is region 1 of restaurant_0110 (uncovered ink 14 pixels at Δ=44, 0 at Δ=48).
     static let delta = 48
     /// A range whose depth is under this cannot be judged by ink: the paper's noise and the JPEG's are as deep as the ink.
     static let minDepth = 16

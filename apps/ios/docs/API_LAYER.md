@@ -207,3 +207,4 @@ GT は `file`（画像の相対パス）、`fields`、`sensitive` を持つ配�
 - 出力: `knownSHA256`（読んだ `KNOWN.json` の SHA-256。実行の前に記録する）、`knownCounts`、Δ ごとの `rows`（満たさない `none` の件数と最大の覆い残し、頭打ちで漏れに残る `none`、漏れでない `ink`、`unresolved` のうち漏れの件数）、`selectedDelta`（Δ*。無ければ null）、`stopReason`（`none_unsatisfied_up_to_64` か `ink_not_leaking_at_candidate`）、`blockingRegions`。出すのは件数とファイル名・領域番号だけで、座標や文字列は出さない。
 - Δ* は、`none` の全件を満たす最初の Δ。満たす、とは「漏れでない」か「C/2 で頭打ちになっている（Δ を上げても変わらない）」ことを指す。頭打ちで漏れに残る `none` は一覧に出るが、Δ の選択には使わない。
 - Δ* の反映は別の PR で `EvalInk.delta` を変える。コメントに、実行したコミット、日付、`knownSHA256` を書く。
+- 記録（Δ* = 48）: 実行したコミットは `4efb32a`（main。PR #557 のマージコミット）、実行日は 2026-12-04、`knownSHA256` は `8b3e673589cb4907a71273535d00097d425271d4ba2c9c3f3f8ad4018205e5ef`。決め手は restaurant_0110 の領域 1（Δ=44 では覆い残し 14 画素、Δ=48 で 0）。
