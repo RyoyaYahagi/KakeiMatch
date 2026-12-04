@@ -37,6 +37,14 @@
 - CI: `swift test --package-path .` の中で E が走り、C と D は `KMRedactionEvalBaselineTests` が実際の検出に通して報告を標準出力に `REDACTION-EVAL-BASELINE` つきで出す。基準値が不合格なのは設計どおりなので、この報告はまだ合否を断言しない。ただしインクの自己点検は断言する（C の `sensitive` が 72/72、D が 4/4 でインクを検出すること）。規則が合格基準を満たしたら、報告の断言も足す。
 - Linux: GT の読み込み・採点・インクの計算・校正の計算（`EvalKit` の Foundation と CoreGraphics の矩形だけの部分）は Swift 6.2.1 の Linux ツールチェーンでビルドでき、採点・校正のテストが通ることを 2026-12-04 に確認した。E と合成セットの整合は `KakeiMatchCore` を読むため、この確認の対象外。画像の復号（ImageIO）と Vision を使う部分は macOS だけ。
 
+## 規則の発火記録
+
+`--diagnostics` のとき、マスクごとに「そのマスクを作った規則」を記録する（形式は [API_LAYER.md の「規則の発火記録」](../../docs/API_LAYER.md)）。
+
+- 数える単位は、最後に描画したマスク（採用・停止を問わない）。
+- 規則別件数は、その規則を集合に含むマスクの数。1マスクが複数の規則を持つと、それぞれに1ずつ数えるので、規則別件数の合計はマスク数を超えうる。
+- 報告の `maskRuleCounts`（全体）と、`--per-sample` 付きのときは画像ごとの `maskRuleCounts`。記録は規則の識別子と件数だけで、認識した文字列は入らない。
+
 ## IngCrowd（A・B）
 
 - 実物: IngCrowd「Japanese Receipt Image Dataset (Detailed Annotations)」100枚。Inspiron の `~/dev/receipt-ocr-bench-vl/data/raw/`（`images/`・`annotations.json`・`README.md`）。`data/bench100/` は同じ画像（SHA-256 が一致）。ライセンスは CC BY-NC 4.0（非商用の研究、クレジット必須）で、リポジトリに入れない。

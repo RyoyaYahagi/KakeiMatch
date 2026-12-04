@@ -219,6 +219,36 @@ struct KMRedactionEvalScoringTests {
         #expect(report.stopReasons == ["oversize": 1, "pixel_gate_failed": 1, "residual_sensitive": 1])
     }
 
+    @Test
+    func maskRuleCountsAppearOnlyWithDiagnosticsAndCountMasksPerRule() throws {
+        let decoded = try Self.samples(Self.baseline)
+        var accumulator = EvalAccumulator()
+        accumulator.add(decoded[0], Self.sent())
+        #expect(accumulator.finish().maskRuleCounts == nil)
+
+        // A mask whose set holds two rules adds one to each rule.
+        accumulator.add(decoded[0], EvalOutcome(stop: nil, masks: [], finalText: [], seconds: 1,
+                                                maskRules: [["email"], ["email", "url"]]))
+        accumulator.add(decoded[0], EvalOutcome(stop: .residualSensitive, masks: [], finalText: [], seconds: 1,
+                                                maskRules: [["digits_ge12"]]))
+        #expect(accumulator.finish().maskRuleCounts == ["email": 2, "url": 1, "digits_ge12": 1])
+    }
+
+    /// The report names rules and counts only: the recognized text of a sample never reaches it.
+    @Test
+    func reportNeverCarriesRecognizedText() throws {
+        let decoded = try Self.samples(Self.baseline)
+        var accumulator = EvalAccumulator()
+        accumulator.add(decoded[0], EvalOutcome(stop: nil, masks: [Self.rect(0, 0, 0.5, 0.5)], finalText: ["MARKER-998877"],
+                                                seconds: 1, maskRules: [["label_inline"]]))
+        let report = accumulator.finish(includeSamples: true)
+        let json = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
+        #expect(!json.contains("MARKER"))
+        #expect(!json.contains("998877"))
+        #expect(json.contains("\"label_inline\""))
+        #expect(report.perSample?.first?.maskRuleCounts == ["label_inline": 1])
+    }
+
     // MARK: Gates
 
     @Test
