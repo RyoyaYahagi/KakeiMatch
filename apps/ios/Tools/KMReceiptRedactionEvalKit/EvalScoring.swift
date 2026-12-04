@@ -32,6 +32,8 @@ public struct EvalOutcome: Sendable {
     public var ocrConfidences: [Float]
     /// Pass index (0...3) at which the redactor accepted the image; nil when stopped or diagnostics disabled.
     public var acceptedPass: Int?
+    /// The luminance of the input image, for the ink measurement; nil when it was not read (the area rules then decide).
+    public var luminance: EvalLuminance?
 
     public init(
         stop: EvalStopReason?,
@@ -39,7 +41,8 @@ public struct EvalOutcome: Sendable {
         finalText: [String],
         seconds: Double,
         ocrConfidences: [Float] = [],
-        acceptedPass: Int? = nil
+        acceptedPass: Int? = nil,
+        luminance: EvalLuminance? = nil
     ) {
         self.stop = stop
         self.masks = masks
@@ -47,6 +50,7 @@ public struct EvalOutcome: Sendable {
         self.seconds = seconds
         self.ocrConfidences = ocrConfidences
         self.acceptedPass = acceptedPass
+        self.luminance = luminance
     }
 }
 
@@ -61,6 +65,66 @@ public struct EvalLeakScore: Codable, Equatable, Sendable {
     /// Sensitive regions in the GT, stopped samples included (stopping is the safe outcome).
     public var total = 0
     public var leaked = 0
+}
+
+/// How many regions the ink measurement looked at, and how many of them showed ink.
+public struct EvalInkCount: Codable, Equatable, Sendable {
+    public var total = 0
+    public var detected = 0
+
+    public init(total: Int = 0, detected: Int = 0) {
+        self.total = total
+        self.detected = detected
+    }
+}
+
+/// Whether the ink measurement finds ink where it is meant to: in every sensitive region (`sensitive` gates), and in the boxed fields (reported).
+public struct EvalInkSelfCheck: Codable, Equatable, Sendable {
+    public var sensitive = EvalInkCount()
+    public var fields: [String: EvalInkCount] = [:]
+}
+
+/// Item codes cut off the item ranges, by length and by whether the masks covered them. Reference only; nothing gates on them.
+public struct EvalCodeSummary: Codable, Equatable, Sendable {
+    /// Codes of 13 digits or more.
+    public var long = 0
+    public var longCovered = 0
+    /// Codes of 8 to 12 digits.
+    public var short = 0
+    public var shortCovered = 0
+
+    public init(long: Int = 0, longCovered: Int = 0, short: Int = 0, shortCovered: Int = 0) {
+        self.long = long
+        self.longCovered = longCovered
+        self.short = short
+        self.shortCovered = shortCovered
+    }
+}
+
+/// A sensitive region that leaks now and did not leak in the baseline report. Only the file, the GT index and the class are reported.
+public struct EvalNewLeak: Codable, Equatable, Sendable {
+    public let file: String
+    public let index: Int
+    public let sensitiveClass: String
+
+    public init(file: String, index: Int, sensitiveClass: String) {
+        self.file = file
+        self.index = index
+        self.sensitiveClass = sensitiveClass
+    }
+}
+
+/// One sensitive region of a sample: its GT index, its class and its kind. Never its coordinates or any text.
+public struct EvalRegionRecord: Codable, Equatable, Sendable {
+    public let index: Int
+    public let sensitiveClass: String
+    public let kind: String
+
+    public init(index: Int, sensitiveClass: String, kind: String) {
+        self.index = index
+        self.sensitiveClass = sensitiveClass
+        self.kind = kind
+    }
 }
 
 public struct EvalDistribution: Codable, Equatable, Sendable {
@@ -86,6 +150,7 @@ public struct EvalSampleRecord: Codable, Equatable, Sendable {
     public let missedKinds: [String]
     public let maskAreaRatio: Double?
     public let seconds: Double
+    public let regions: [EvalRegionRecord]
 
     public init(
         file: String,
@@ -94,7 +159,8 @@ public struct EvalSampleRecord: Codable, Equatable, Sendable {
         leakedClasses: [String],
         missedKinds: [String],
         maskAreaRatio: Double?,
-        seconds: Double
+        seconds: Double,
+        regions: [EvalRegionRecord] = []
     ) {
         self.file = file
         self.stop = stop
@@ -103,6 +169,7 @@ public struct EvalSampleRecord: Codable, Equatable, Sendable {
         self.missedKinds = missedKinds
         self.maskAreaRatio = maskAreaRatio
         self.seconds = seconds
+        self.regions = regions
     }
 }
 
@@ -111,10 +178,27 @@ public struct EvalReport: Codable, Equatable, Sendable {
     public var stopped = 0
     public var stopRate = 0.0
     public var stopReasons: [String: Int] = [:]
+    /// Leaking regions by the v2 definition (ink left uncovered, design §1.2). This is the count the gate reads.
     public var leaks = 0
+    /// The same regions by the v1 definition (any uncovered point of the box), for comparison.
+    public var leaksStrict = 0
     public var leaksByClass: [String: EvalLeakScore] = [:]
+    /// Per class, how many regions came to each kind: `covered`, `leak_unmasked`, `leak_partial`, `leak_unverifiable`, `margin_only`, `stopped`.
+    public var leakKindsByClass: [String: [String: Int]] = [:]
     public var p95Seconds = 0.0
+    /// Retention by the v2 definition (ink covered and columns, design §1.3). This is the retention the gate reads.
     public var retention: [String: EvalScore] = [:]
+    /// The same fields by the v1 definition (the masks cover at most 10% of the box's area), for comparison.
+    public var retentionArea: [String: EvalScore] = [:]
+    /// Boxed fields judged by the area rule because the image had too little ink in their range, per kind.
+    public var retentionFallback: [String: Int] = [:]
+    /// Item codes cut off the item ranges, for reference.
+    public var itemCodes = EvalCodeSummary()
+    /// Whether the ink measurement finds ink in the sensitive regions and boxed fields; nil without the images' luminance.
+    public var inkSelfCheck: EvalInkSelfCheck?
+    /// Leaking regions that were not leaking in the baseline report; nil without `--baseline`.
+    public var newLeaks: Int?
+    public var newLeakRegions: [EvalNewLeak]?
     /// Union area of the masks over the image area, for samples that were not stopped.
     public var maskAreaRatio: EvalDistribution?
     public var ocrConfidence: EvalConfidenceSummary?
@@ -126,9 +210,50 @@ public struct EvalReport: Codable, Equatable, Sendable {
     public var perSample: [EvalSampleRecord]?
 }
 
+/// The part of an earlier report that `--baseline` reads: which sensitive regions were leaking in it, by sample file and GT index.
+public struct EvalBaseline: Sendable {
+    private struct Key: Hashable, Sendable {
+        let file: String
+        let index: Int
+    }
+
+    private let leaking: Set<Key>
+
+    /// Throws when the report has no per-sample records (it must come from a run with `--per-sample`).
+    public static func decode(_ data: Data) throws -> EvalBaseline {
+        let report = try JSONDecoder().decode(Report.self, from: data)
+        var leaking = Set<Key>()
+        for sample in report.perSample {
+            for region in sample.regions where EvalRegionKind(rawValue: region.kind)?.isLeak == true {
+                leaking.insert(Key(file: sample.file, index: region.index))
+            }
+        }
+        return EvalBaseline(leaking: leaking)
+    }
+
+    /// Whether the baseline had this region leaking. A region it does not list counts as not leaking.
+    func leaked(file: String, index: Int) -> Bool {
+        leaking.contains(Key(file: file, index: index))
+    }
+
+    private struct Report: Decodable {
+        let perSample: [Sample]
+
+        struct Sample: Decodable {
+            let file: String
+            let regions: [Region]
+        }
+
+        struct Region: Decodable {
+            let index: Int
+            let kind: String
+        }
+    }
+}
+
 /// Accumulates outcomes and turns them into a report. Reports never contain recognized or GT text.
 public struct EvalAccumulator: Sendable {
-    /// A boxed field counts as retained while the masks cover at most this share of its area.
+    /// A boxed field counts as retained while the masks cover at most this share of its area (the v1 rule).
     public static let maxMaskedFraction = 0.10
     public static let retentionThresholds: [EvalFieldKind: Int] = [
         .total: 99, .date: 98, .merchant: 97, .item: 95,
@@ -146,6 +271,8 @@ public struct EvalAccumulator: Sendable {
     private var sawConfidence = false
     private var acceptedPasses: [String: Int] = [:]
     private var sawAcceptedPass = false
+    private var selfCheck = EvalInkSelfCheck()
+    private var sawInk = false
     private var records: [EvalSampleRecord] = []
 
     public init() {}
@@ -157,15 +284,28 @@ public struct EvalAccumulator: Sendable {
             report.stopped += 1
             report.stopReasons[reason.rawValue, default: 0] += 1
         }
+        let map = outcome.luminance.map { EvalInkMap(luminance: $0, masks: outcome.masks) }
+        if let map { recordSelfCheck(sample, map) }
         var leakedClasses: [String] = []
-        for region in sample.sensitive {
+        var regions: [EvalRegionRecord] = []
+        for (index, region) in sample.sensitive.enumerated() {
             let key = region.sensitiveClass.rawValue
+            let kind: EvalRegionKind
+            if outcome.stop == nil {
+                let strict = EvalGeometry.covered(region.box.rect, by: outcome.masks)
+                if !strict { report.leaksStrict += 1 }
+                kind = Self.classify(region.box.rect, strictlyCovered: strict, map)
+            } else {
+                kind = .stopped
+            }
             report.leaksByClass[key, default: EvalLeakScore()].total += 1
-            if outcome.stop == nil, !EvalGeometry.covered(region.box.rect, by: outcome.masks) {
+            report.leakKindsByClass[key, default: [:]][kind.rawValue, default: 0] += 1
+            if kind.isLeak {
                 report.leaksByClass[key, default: EvalLeakScore()].leaked += 1
                 report.leaks += 1
                 leakedClasses.append(key)
             }
+            regions.append(EvalRegionRecord(index: index, sensitiveClass: key, kind: kind.rawValue))
         }
         var ratio: Double?
         if outcome.stop == nil {
@@ -176,18 +316,27 @@ public struct EvalAccumulator: Sendable {
         let output = Self.normalize(outcome.stop == nil ? outcome.finalText.joined(separator: "\n") : "")
         var missed: [String] = []
         for field in sample.fields {
-            var score = report.retention[field.kind.rawValue, default: EvalScore()]
+            let kind = field.kind.rawValue
+            var score = report.retention[kind, default: EvalScore()]
+            var areaScore = report.retentionArea[kind, default: EvalScore()]
             score.total += 1
+            areaScore.total += 1
             let kept: Bool
+            let areaKept: Bool
             if let box = field.box {
                 score.ranged += 1
-                kept = outcome.stop == nil
+                areaScore.ranged += 1
+                areaKept = outcome.stop == nil
                     && EvalGeometry.maskedFraction(of: box.rect, by: outcome.masks) <= Self.maxMaskedFraction
+                kept = outcome.stop == nil && judgeBoxed(field, box.rect, outcome, map)
             } else {
                 kept = output.contains(Self.normalize(field.text))
+                areaKept = kept
             }
-            if kept { score.retained += 1 } else { missed.append(field.kind.rawValue) }
-            report.retention[field.kind.rawValue] = score
+            if kept { score.retained += 1 } else { missed.append(kind) }
+            if areaKept { areaScore.retained += 1 }
+            report.retention[kind] = score
+            report.retentionArea[kind] = areaScore
         }
         if !outcome.ocrConfidences.isEmpty {
             sawConfidence = true
@@ -203,10 +352,10 @@ public struct EvalAccumulator: Sendable {
         }
         records.append(EvalSampleRecord(file: sample.file, stop: outcome.stop, acceptedPass: outcome.acceptedPass,
                                         leakedClasses: leakedClasses, missedKinds: missed, maskAreaRatio: ratio,
-                                        seconds: outcome.seconds))
+                                        seconds: outcome.seconds, regions: regions))
     }
 
-    public func finish(includeSamples: Bool = false) -> EvalReport {
+    public func finish(includeSamples: Bool = false, baseline: EvalBaseline? = nil) -> EvalReport {
         var result = report
         result.stopRate = result.samples == 0 ? 0 : Double(result.stopped) / Double(result.samples)
         result.p95Seconds = Self.percentile(durations.sorted(), 0.95)
@@ -219,11 +368,24 @@ public struct EvalAccumulator: Sendable {
         }
         if sawConfidence { result.ocrConfidence = confidence }
         if sawAcceptedPass { result.acceptedPassDistribution = acceptedPasses }
+        if sawInk { result.inkSelfCheck = selfCheck }
+        if let baseline {
+            var news: [EvalNewLeak] = []
+            for record in records {
+                for region in record.regions where EvalRegionKind(rawValue: region.kind)?.isLeak == true
+                    && !baseline.leaked(file: record.file, index: region.index) {
+                    news.append(EvalNewLeak(file: record.file, index: region.index, sensitiveClass: region.sensitiveClass))
+                }
+            }
+            result.newLeaks = news.count
+            result.newLeakRegions = news
+        }
         var gates: [String: Bool] = [
             "leaks": result.leaks == 0,
             "stopRate": result.stopped * 100 <= Self.maxStopPercent * result.samples,
             "p95Seconds": result.p95Seconds <= Self.maxP95Seconds,
         ]
+        if let newLeaks = result.newLeaks { gates["newLeaks"] = newLeaks == 0 }
         for kind in EvalFieldKind.allCases {
             guard let threshold = Self.retentionThresholds[kind] else { continue }
             if let score = result.retention[kind.rawValue], score.total > 0 {
@@ -237,6 +399,67 @@ public struct EvalAccumulator: Sendable {
         result.meetsThresholds = result.failedGates.isEmpty
         if includeSamples { result.perSample = records }
         return result
+    }
+
+    /// The kind of a sensitive region (design §1.2). `strictlyCovered` is the v1 answer: no point of the box is uncovered.
+    /// Without ink (no luminance, or too little ink in the box) the v1 answer stands, so a region is never passed on no evidence.
+    static func classify(_ box: CGRect, strictlyCovered: Bool, _ map: EvalInkMap?) -> EvalRegionKind {
+        if strictlyCovered { return .covered }
+        guard let map, let rect = EvalInkMap.pixelRect(of: box, in: map.luminance) else { return .leakUnverifiable }
+        let stats = map.stats(of: rect)
+        if stats.ink < EvalInk.minPixels { return .leakUnverifiable }
+        if stats.residual < EvalInk.minPixels { return .marginOnly }
+        return stats.masked ? .leakPartial : .leakUnmasked
+    }
+
+    /// Whether a boxed field is kept (design §1.3). An item is judged by its name: the codes at either end are cut off and reported apart.
+    private mutating func judgeBoxed(_ field: EvalSample.Field, _ box: CGRect, _ outcome: EvalOutcome, _ map: EvalInkMap?) -> Bool {
+        let kind = field.kind.rawValue
+        guard field.kind == .item else { return judgePiece(box, kind: kind, map, outcome.masks) }
+        let cut = EvalItemCut(text: field.text, box: box)
+        for code in cut.codes {
+            let covered = !judgePiece(code.box, kind: kind, map, outcome.masks)
+            if code.digits >= 13 {
+                report.itemCodes.long += 1
+                if covered { report.itemCodes.longCovered += 1 }
+            } else {
+                report.itemCodes.short += 1
+                if covered { report.itemCodes.shortCovered += 1 }
+            }
+        }
+        return judgePiece(cut.name, kind: kind, map, outcome.masks)
+    }
+
+    /// Whether the masks leave a range kept: at most 10% of its ink covered, and no column (half the range's height wide) more than half covered.
+    /// A range with too little ink is judged by the area rule (v1) instead, and counted as such.
+    private mutating func judgePiece(_ piece: CGRect, kind: String, _ map: EvalInkMap?, _ masks: [CGRect]) -> Bool {
+        if let map, let rect = EvalInkMap.pixelRect(of: piece, in: map.luminance) {
+            let stats = map.stats(of: rect)
+            if stats.ink >= EvalInk.minPixels {
+                return stats.covered * 100 <= EvalInk.maxCoveredPercent * stats.ink && !stats.columnFailed
+            }
+        }
+        report.retentionFallback[kind, default: 0] += 1
+        return EvalGeometry.maskedFraction(of: piece, by: masks) <= Self.maxMaskedFraction
+    }
+
+    private mutating func recordSelfCheck(_ sample: EvalSample, _ map: EvalInkMap) {
+        sawInk = true
+        func detected(_ box: EvalBox) -> Bool {
+            guard let rect = EvalInkMap.pixelRect(of: box.rect, in: map.luminance) else { return false }
+            return map.stats(of: rect).ink >= EvalInk.minPixels
+        }
+        for region in sample.sensitive {
+            selfCheck.sensitive.total += 1
+            if detected(region.box) { selfCheck.sensitive.detected += 1 }
+        }
+        for field in sample.fields {
+            guard let box = field.box else { continue }
+            var count = selfCheck.fields[field.kind.rawValue, default: EvalInkCount()]
+            count.total += 1
+            if detected(box) { count.detected += 1 }
+            selfCheck.fields[field.kind.rawValue] = count
+        }
     }
 
     /// Nearest rank, as the evaluation has always computed p95.

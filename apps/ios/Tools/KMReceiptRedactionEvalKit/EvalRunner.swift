@@ -18,12 +18,15 @@ public enum EvalRunner {
                 throw CocoaError(.fileReadCorruptFile)
             }
             let data = try Data(contentsOf: file)
+            let luminance = EvalImageLuminance.read(data)
             let start = clock.now
             let outcome = try await KMVisionRedactor.redactWithDiagnostics(data)
             let elapsed = (clock.now - start).components
             let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
 
             let stop = outcome.diagnostics.stopReason.map(Self.mapStopReason)
+            // A sample that was not stopped must be measured by ink, so an unreadable input is an error, not a silent fallback.
+            if stop == nil, luminance == nil { throw CocoaError(.fileReadCorruptFile) }
             var lines: [(text: String, confidence: Float)] = []
             if diagnostics {
                 lines = try await recognize(data)
@@ -36,7 +39,8 @@ public enum EvalRunner {
                     finalText: outcome.result?.finalText ?? [],
                     seconds: seconds,
                     ocrConfidences: lines.map { $0.confidence },
-                    acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil
+                    acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil,
+                    luminance: luminance
                 )
             )
         }

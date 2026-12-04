@@ -19,5 +19,22 @@ struct KMRedactionEvalBaselineTests {
         print("REDACTION-EVAL-BASELINE set=\(set)\n" + String(decoding: try encoder.encode(report), as: UTF8.self))
         #expect(report.samples == samples.count)
     }
+
+    /// The ink measurement must see ink in every sensitive region of the committed synthetic sets before any leak read from it
+    /// means anything (design §4, PR-1). The fields are reported in the run's output; only the sensitive regions gate.
+    @Test(arguments: [("c-attack", 72), ("d-synthetic", 4)])
+    func everySensitiveRegionShowsInk(_ set: String, regions: Int) throws {
+        let directory = KMRedactionSyntheticSetsTests.root.appendingPathComponent(set, isDirectory: true)
+        let samples = try EvalGroundTruth.decode(Data(contentsOf: directory.appendingPathComponent("gt.json")))
+        var accumulator = EvalAccumulator()
+        for sample in samples {
+            let data = try Data(contentsOf: directory.appendingPathComponent("images", isDirectory: true)
+                .appendingPathComponent(sample.file))
+            let luminance = try #require(EvalImageLuminance.read(data), "\(sample.file) cannot be read")
+            accumulator.add(sample, EvalOutcome(stop: nil, masks: [], finalText: [], seconds: 0, luminance: luminance))
+        }
+        let check = try #require(accumulator.finish().inkSelfCheck)
+        #expect(check.sensitive == EvalInkCount(total: regions, detected: regions), "\(set): sensitive regions with ink")
+    }
 }
 #endif
