@@ -491,6 +491,77 @@ struct KMRedactionEvalScoringTests {
         #expect(result.itemCodes.shortCovered == 0)
     }
 
+    // MARK: Ink definition v2 (design §1.1, red-first)
+
+    /// The paper is read from the range itself (P90). The surround is 180, the box inside it is 151: the 151 is paper, not ink.
+    @Test
+    func paperIsReadFromTheBoxNotFromItsSurround() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        var values = [UInt8](repeating: 180, count: Self.side * Self.side)
+        for y in 20..<40 { for x in 10..<50 { values[y * Self.side + x] = 151 } }
+        for y in 24..<36 { for x in 12..<16 { values[y * Self.side + x] = 40 } }
+        let luminance = EvalLuminance(width: Self.side, height: Self.side, values: values)!
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 30, 40)], luminance))
+        #expect(result.leaks == 0)
+        #expect(result.leakKindsByClass["pan"] == ["margin_only": 1])
+    }
+
+    /// A range is the pixels whose centres lie inside the box. The box ends at 49.4, so column 49 (centre 49.5) is outside
+    /// it: the ink there is not in the range, and the region is not a leak.
+    @Test
+    func rangeLeavesOutAPixelWhoseCentreIsOutsideTheBox() throws {
+        let box = CGRect(x: 10.0 / 128, y: 88.0 / 128, width: 39.4 / 128, height: 20.0 / 128)
+        let sample = try Self.sample(sensitive: [(box, "pan")])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 30, 40)],
+                                                   Self.image([Self.ink(12, 24, 16, 36), Self.ink(49, 24, 50, 36)])))
+        #expect(result.leaks == 0)
+        #expect(result.leakKindsByClass["pan"] == ["margin_only": 1])
+    }
+
+    /// The same edge at 49.6 puts column 49 (centre 49.5) inside the box, so its ink is a leak.
+    @Test
+    func rangeTakesAPixelWhoseCentreIsInsideTheBox() throws {
+        let box = CGRect(x: 10.0 / 128, y: 88.0 / 128, width: 39.6 / 128, height: 20.0 / 128)
+        let sample = try Self.sample(sensitive: [(box, "pan")])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 30, 40)],
+                                                   Self.image([Self.ink(12, 24, 16, 36), Self.ink(49, 24, 50, 36)])))
+        #expect(result.leaks == 1)
+        #expect(result.leakKindsByClass["pan"] == ["leak_partial": 1])
+    }
+
+    /// A range whose contrast C is under 32 (here 230 − 210 = 20, so D = 10) cannot be judged by ink: its uncovered
+    /// dark strip is a leak the area rule decides, not an ink count.
+    @Test
+    func shallowRangeIsUnverifiableNotJudgedByInk() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        var values = [UInt8](repeating: 230, count: Self.side * Self.side)
+        for y in 20..<26 { for x in 40..<50 { values[y * Self.side + x] = 210 } }
+        let luminance = EvalLuminance(width: Self.side, height: Self.side, values: values)!
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 30, 40)], luminance))
+        #expect(result.leakKindsByClass["pan"] == ["leak_unverifiable": 1])
+    }
+
+    @Test
+    func shallowRangeIsNotCountedAsDetectedBySelfCheck() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        var values = [UInt8](repeating: 230, count: Self.side * Self.side)
+        for y in 20..<26 { for x in 40..<50 { values[y * Self.side + x] = 210 } }
+        let luminance = EvalLuminance(width: Self.side, height: Self.side, values: values)!
+        let check = try #require(Self.scored(sample, Self.judged([], luminance)).inkSelfCheck)
+        #expect(check.sensitive == EvalInkCount(total: 1, detected: 0))
+    }
+
+    @Test
+    func shallowFieldIsJudgedByTheAreaRule() throws {
+        let sample = try Self.sample(fields: [(kind: "price", text: "1", box: Self.box(10, 20, 50, 40))])
+        var values = [UInt8](repeating: 230, count: Self.side * Self.side)
+        for y in 20..<26 { for x in 40..<50 { values[y * Self.side + x] = 210 } }
+        let luminance = EvalLuminance(width: Self.side, height: Self.side, values: values)!
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 30, 40)], luminance))
+        #expect(result.retentionFallback["price"] == 1)
+        #expect(result.retention["price"]?.retained == 0)
+    }
+
     // MARK: Report, baseline and ink self-check
 
     @Test
