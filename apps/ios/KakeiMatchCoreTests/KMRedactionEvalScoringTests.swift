@@ -32,7 +32,7 @@ struct KMRedactionEvalScoringTests {
     private static let baselineText = ["Market", "2026/11/24", "Apples", "1200"]
 
     /// The ink constants of the current definition, as a report carries them.
-    private static let inkParametersJSON = #"{"delta": 16, "minDepth": 16, "depthShare": 0.5, "paperPercentile": 0.9, "inkPercentile": 0.05, "minPixels": 3}"#
+    private static let inkParametersJSON = #"{"delta": 48, "minDepth": 16, "depthShare": 0.5, "paperPercentile": 0.9, "inkPercentile": 0.05, "minPixels": 3}"#
 
     // MARK: Ground truth
 
@@ -428,8 +428,8 @@ struct KMRedactionEvalScoringTests {
         #expect(wholly.leakKindsByClass["phone"] == ["covered": 1])
     }
 
-    /// Ink is detected from the paper minus Δ (16 levels here): 213 is one level beyond that, 215 is one short of it.
-    @Test(arguments: [(UInt8(213), 1), (UInt8(215), 0)])
+    /// Ink is detected from the paper minus Δ (48 levels here, so 182): 182 is exactly that line and counts, 183 is one level short of it.
+    @Test(arguments: [(UInt8(182), 1), (UInt8(183), 0)])
     func inkOneLevelAboveTheContrastIsDetected(level: UInt8, leaks: Int) throws {
         let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
         let result = Self.scored(sample, Self.judged([Self.box(10, 20, 49, 40)],
@@ -769,7 +769,7 @@ struct KMRedactionEvalScoringTests {
     func reportCarriesTheInkParameters() throws {
         let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(EvalAccumulator().finish())) as? [String: Any])
         let parameters = try #require(object["inkParameters"] as? [String: Any])
-        #expect(parameters["delta"] as? Int == 16)
+        #expect(parameters["delta"] as? Int == 48)
         #expect(parameters["minDepth"] as? Int == 16)
         #expect(parameters["depthShare"] as? Double == 0.5)
         #expect(parameters["paperPercentile"] as? Double == 0.9)
