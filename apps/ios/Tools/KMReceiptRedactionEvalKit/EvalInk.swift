@@ -17,20 +17,28 @@ public struct EvalLuminance: Sendable, Equatable {
     }
 }
 
-/// The constants of the ink measurement (design §1.1 and §1.3). `contrast` is provisional until the check on A.
+/// The constants of the ink measurement (design §1.1 and §1.4). `delta` is provisional until the calibration on A sets it (§1.5).
 enum EvalInk {
-    /// A pixel is ink when it is at least this many levels darker than the paper around it.
-    static let contrast = 16
-    /// A region with fewer ink pixels than this cannot be judged by ink, so the area rule (v1) decides.
-    static let minPixels = 3
-    /// The paper is read from a window around the region that extends it by its height or this many pixels, whichever is larger.
-    static let minPadding = 8
-    /// The nearest-rank percentile of the window's luminance that stands for the paper.
+    /// Least depth below the paper that counts as ink: Δ. Provisional at 16; the calibration on A (`--calibrate-ink`) decides it.
+    static let delta = 16
+    /// A range whose depth is under this cannot be judged by ink: the paper's noise and the JPEG's are as deep as the ink.
+    static let minDepth = 16
+    /// The depth never exceeds this share of the range's own contrast, so faint print is still counted as ink.
+    static let depthShare = 0.5
+    /// The nearest-rank percentile of the range's luminance that stands for the paper.
     static let paperPercentile = 0.9
+    /// The nearest-rank percentile of the range's luminance that stands for its darkest ink.
+    static let inkPercentile = 0.05
+    /// A range with fewer ink pixels than this cannot be judged by ink, so the area rule (v1) decides.
+    static let minPixels = 3
     /// A boxed field is kept while the masks cover at most this percentage of its ink.
     static let maxCoveredPercent = 10
     /// Retention splits a field into columns as wide as half its height (one character) and fails a column whose ink is more than half covered.
     static let columnShare = 0.5
+
+    static let parameters = EvalInkParameters(delta: delta, minDepth: minDepth, depthShare: depthShare,
+                                              paperPercentile: paperPercentile, inkPercentile: inkPercentile,
+                                              minPixels: minPixels)
 }
 
 /// What a sensitive region came to. `stopped` is only for regions of a sample the redactor stopped.
@@ -57,17 +65,98 @@ struct EvalPixelRect: Equatable {
     var height: Int { y1 - y0 }
 }
 
+/// The luminance of one range (a sensitive box or a retained field's box), reduced to counts by level. That is all the ink
+/// measurement needs at any Δ (design §1.1), so the calibration can compare Δ values without keeping the images.
+struct EvalRegionInk: Equatable {
+    /// Pixels of the range by luminance level (0...255).
+    let counts: [Int]
+    /// The pixels the masks leave uncovered, by luminance level.
+    let uncovered: [Int]
+    /// Whether any pixel of the range is under a mask, ink or not.
+    let masked: Bool
+    /// The paper: the nearest-rank `paperPercentile` of the range's own luminance.
+    let paper: Int
+    /// The darkest ink: the nearest-rank `inkPercentile` of the range's own luminance.
+    let floor: Int
+
+    init(counts: [Int], uncovered: [Int], masked: Bool) {
+        self.counts = counts
+        self.uncovered = uncovered
+        self.masked = masked
+        paper = Self.level(counts, EvalInk.paperPercentile)
+        floor = Self.level(counts, EvalInk.inkPercentile)
+    }
+
+    /// A range with no pixels. It has no contrast, so no ink, and the area rule (v1) decides it.
+    static let empty = EvalRegionInk(counts: [Int](repeating: 0, count: 256), uncovered: [Int](repeating: 0, count: 256), masked: false)
+
+    /// The contrast C of the range: paper minus darkest ink.
+    var contrast: Int { paper - floor }
+
+    /// The depth D at Δ: Δ, capped at half the range's own contrast (design §1.1).
+    func depth(_ delta: Int) -> Int {
+        min(delta, Int(Double(contrast) * EvalInk.depthShare))
+    }
+
+    /// Ink pixels of the range at Δ: levels at or below the paper minus D.
+    func ink(_ delta: Int) -> Int {
+        Self.count(counts, atOrBelow: paper - depth(delta))
+    }
+
+    /// Ink pixels the masks leave uncovered at Δ.
+    func residual(_ delta: Int) -> Int {
+        Self.count(uncovered, atOrBelow: paper - depth(delta))
+    }
+
+    /// Whether the range can be judged by ink at Δ: its depth is at least `minDepth`, and it has `minPixels` ink pixels.
+    func detectable(_ delta: Int) -> Bool {
+        depth(delta) >= EvalInk.minDepth && ink(delta) >= EvalInk.minPixels
+    }
+
+    /// Whether the cap of half the contrast holds the depth below Δ, so raising Δ would not count any more ink.
+    func capped(_ delta: Int) -> Bool {
+        depth(delta) < delta
+    }
+
+    /// The kind of the range at Δ when the masks do not cover every point of its box (the v1 cover is checked by the caller).
+    func kind(_ delta: Int) -> EvalRegionKind {
+        guard detectable(delta) else { return .leakUnverifiable }
+        if residual(delta) < EvalInk.minPixels { return .marginOnly }
+        return masked ? .leakPartial : .leakUnmasked
+    }
+
+    /// The nearest-rank level of a histogram: the first level at which the cumulative count reaches the rank.
+    static func level(_ histogram: [Int], _ fraction: Double) -> Int {
+        let total = histogram.reduce(0, +)
+        guard total > 0 else { return 0 }
+        let rank = max(1, Int((Double(total) * fraction).rounded(.up)))
+        var seen = 0
+        for (level, count) in histogram.enumerated() {
+            seen += count
+            if seen >= rank { return level }
+        }
+        return histogram.count - 1
+    }
+
+    static func count(_ histogram: [Int], atOrBelow level: Int) -> Int {
+        guard level >= 0 else { return 0 }
+        return histogram[0...min(level, histogram.count - 1)].reduce(0, +)
+    }
+}
+
 /// The input luminance with the pixels the masks cover, so that a region can be measured for the ink the masks leave uncovered.
 struct EvalInkMap {
     struct Stats: Equatable {
-        /// Ink pixels in the region.
+        /// Ink pixels in the range.
         var ink = 0
         /// Ink pixels under a mask.
         var covered = 0
-        /// Whether any pixel of the region (ink or not) is under a mask.
+        /// Whether any pixel of the range (ink or not) is under a mask.
         var masked = false
-        /// Whether a column of the region, half its height wide, has more than half of its ink covered.
+        /// Whether a column of the range, half its height wide, has more than half of its ink covered.
         var columnFailed = false
+        /// Whether the range can be judged by ink at Δ (see `EvalRegionInk.detectable`).
+        var detectable = false
 
         var residual: Int { ink - covered }
     }
@@ -79,7 +168,7 @@ struct EvalInkMap {
         self.luminance = luminance
         var masked = [Bool](repeating: false, count: luminance.width * luminance.height)
         for mask in masks {
-            guard let rect = Self.pixelRect(of: mask, in: luminance) else { continue }
+            guard let rect = Self.maskPixelRect(of: mask, in: luminance) else { continue }
             for y in rect.y0..<rect.y1 {
                 for x in rect.x0..<rect.x1 { masked[y * luminance.width + x] = true }
             }
@@ -87,10 +176,10 @@ struct EvalInkMap {
         self.masked = masked
     }
 
-    /// The pixels of a normalized box (origin at the bottom left), rounded outward the way the redactor rounds its masks.
+    /// The pixels a mask paints, rounded outward the way the redactor rounds its masks (design §1.1).
     /// The redactor rounds in its bottom-left space, so this does too, and only then counts the rows from the top.
     /// Flipping first would let float error move an edge that sits on a whole pixel by one row.
-    static func pixelRect(of box: CGRect, in luminance: EvalLuminance) -> EvalPixelRect? {
+    static func maskPixelRect(of box: CGRect, in luminance: EvalLuminance) -> EvalPixelRect? {
         let width = CGFloat(luminance.width)
         let height = CGFloat(luminance.height)
         let rect = CGRect(x: box.minX * width, y: box.minY * height, width: box.width * width, height: box.height * height)
@@ -101,9 +190,50 @@ struct EvalInkMap {
                              x1: Int(rect.maxX), y1: luminance.height - Int(rect.minY))
     }
 
-    /// The ink of a region, and how much of it the masks leave uncovered.
+    /// The pixels a range measures: those whose centres lie inside the box (design §1.1). The left and bottom edges are
+    /// included and the right and top edges are not, and nothing is rounded outward. Column `i` is inside when
+    /// `minX <= i + 0.5 < maxX`, and the rows are counted the same way in the bottom-left space before they are flipped.
+    static func rangePixelRect(of box: CGRect, in luminance: EvalLuminance) -> EvalPixelRect? {
+        let width = CGFloat(luminance.width)
+        let height = CGFloat(luminance.height)
+        guard let columns = centred(box.minX * width, box.maxX * width, luminance.width),
+              let rows = centred(box.minY * height, box.maxY * height, luminance.height) else { return nil }
+        return EvalPixelRect(x0: columns.lowerBound, y0: luminance.height - rows.upperBound,
+                             x1: columns.upperBound, y1: luminance.height - rows.lowerBound)
+    }
+
+    /// The whole pixels `i` in `0..<count` whose centres satisfy `low <= i + 0.5 < high`, clamped to the image.
+    private static func centred(_ low: CGFloat, _ high: CGFloat, _ count: Int) -> Range<Int>? {
+        let limit = CGFloat(count)
+        let first = Int(min(limit, max(0, (low - 0.5).rounded(.up))))
+        let end = Int(min(limit, max(0, (high - 0.5).rounded(.up))))
+        return first < end ? first..<end : nil
+    }
+
+    /// The luminance of a range, as counts by level, and how many of them the masks leave uncovered.
+    func profile(of rect: EvalPixelRect) -> EvalRegionInk {
+        var counts = [Int](repeating: 0, count: 256)
+        var uncovered = [Int](repeating: 0, count: 256)
+        var anyMasked = false
+        for y in rect.y0..<rect.y1 {
+            for x in rect.x0..<rect.x1 {
+                let index = y * luminance.width + x
+                let level = Int(luminance.values[index])
+                counts[level] += 1
+                if masked[index] {
+                    anyMasked = true
+                } else {
+                    uncovered[level] += 1
+                }
+            }
+        }
+        return EvalRegionInk(counts: counts, uncovered: uncovered, masked: anyMasked)
+    }
+
+    /// The ink of a range at the constant Δ, and how much of it the masks leave uncovered. Column counts serve retention.
     func stats(of rect: EvalPixelRect) -> Stats {
-        let threshold = paper(of: rect) - EvalInk.contrast
+        let profile = profile(of: rect)
+        let threshold = profile.paper - profile.depth(EvalInk.delta)
         let column = max(1, Int((Double(rect.height) * EvalInk.columnShare).rounded()))
         let columns = (rect.x1 - rect.x0 + column - 1) / column
         var inkByColumn = [Int](repeating: 0, count: columns)
@@ -113,7 +243,6 @@ struct EvalInkMap {
             for x in rect.x0..<rect.x1 {
                 let index = y * luminance.width + x
                 let isMasked = masked[index]
-                if isMasked { stats.masked = true }
                 guard Int(luminance.values[index]) <= threshold else { continue }
                 let slot = (x - rect.x0) / column
                 stats.ink += 1
@@ -124,28 +253,9 @@ struct EvalInkMap {
                 }
             }
         }
+        stats.masked = profile.masked
+        stats.detectable = profile.detectable(EvalInk.delta)
         stats.columnFailed = zip(inkByColumn, coveredByColumn).contains { ink, covered in covered * 2 > ink }
         return stats
-    }
-
-    /// The level of the paper around a region: a high percentile of the luminance in a window around it.
-    /// Ink is kept under 10% of the window, so the percentile is the paper, not the ink.
-    func paper(of rect: EvalPixelRect) -> Int {
-        let pad = max(rect.height, EvalInk.minPadding)
-        let x0 = max(0, rect.x0 - pad)
-        let y0 = max(0, rect.y0 - pad)
-        let x1 = min(luminance.width, rect.x1 + pad)
-        let y1 = min(luminance.height, rect.y1 + pad)
-        var histogram = [Int](repeating: 0, count: 256)
-        for y in y0..<y1 {
-            for x in x0..<x1 { histogram[Int(luminance.values[y * luminance.width + x])] += 1 }
-        }
-        let rank = Int((Double((x1 - x0) * (y1 - y0)) * EvalInk.paperPercentile).rounded(.up))
-        var seen = 0
-        for (level, count) in histogram.enumerated() {
-            seen += count
-            if seen >= rank { return level }
-        }
-        return 255
     }
 }

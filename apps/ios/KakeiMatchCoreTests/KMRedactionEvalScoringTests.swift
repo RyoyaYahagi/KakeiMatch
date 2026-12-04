@@ -31,6 +31,9 @@ struct KMRedactionEvalScoringTests {
     """#
     private static let baselineText = ["Market", "2026/11/24", "Apples", "1200"]
 
+    /// The ink constants of the current definition, as a report carries them.
+    private static let inkParametersJSON = #"{"delta": 16, "minDepth": 16, "depthShare": 0.5, "paperPercentile": 0.9, "inkPercentile": 0.05, "minPixels": 3}"#
+
     // MARK: Ground truth
 
     @Test
@@ -395,7 +398,7 @@ struct KMRedactionEvalScoringTests {
         #expect(wholly.leakKindsByClass["phone"] == ["covered": 1])
     }
 
-    /// Ink is detected from `paper - contrast` (16 levels): 213 is one level beyond that, 215 is one short of it.
+    /// Ink is detected from the paper minus Δ (16 levels here): 213 is one level beyond that, 215 is one short of it.
     @Test(arguments: [(UInt8(213), 1), (UInt8(215), 0)])
     func inkOneLevelAboveTheContrastIsDetected(level: UInt8, leaks: Int) throws {
         let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
@@ -424,7 +427,8 @@ struct KMRedactionEvalScoringTests {
     func coverOnBlankPaperInsideTheFieldKeepsIt() throws {
         let field = Self.box(10, 20, 110, 40)
         let sample = try Self.sample(fields: [(kind: "price", text: "1", box: field)])
-        let image = Self.image([Self.ink(62, 24, 64, 36), Self.ink(80, 24, 82, 36)])
+        // Thick enough that the ink is at least 5% of the field: the darkest 5% stands for the ink (design §1.1).
+        let image = Self.image([Self.ink(62, 24, 68, 36), Self.ink(80, 24, 86, 36)])
         let result = Self.scored(sample, Self.judged([Self.box(10, 20, 60, 40)], image))
         #expect(result.retention["price"] == EvalScore(total: 1, retained: 1, ranged: 1))
         #expect(result.retentionArea["price"] == EvalScore(total: 1, retained: 0, ranged: 1))
@@ -562,6 +566,204 @@ struct KMRedactionEvalScoringTests {
         #expect(result.retention["price"]?.retained == 0)
     }
 
+    // MARK: Ink definition v2: depth, edges and the calibration (design §1.1, §1.5)
+
+    /// Counts for a range from `(level, count, uncovered)` runs. The range is masked when any of its pixels is covered.
+    private static func range(_ levels: [(level: Int, count: Int, uncovered: Bool)]) -> EvalRegionInk {
+        var counts = [Int](repeating: 0, count: 256)
+        var uncovered = [Int](repeating: 0, count: 256)
+        for entry in levels {
+            counts[entry.level] += entry.count
+            if entry.uncovered { uncovered[entry.level] += entry.count }
+        }
+        return EvalRegionInk(counts: counts, uncovered: uncovered, masked: levels.contains { !$0.uncovered })
+    }
+
+    private static func calibrationRegion(_ file: String, _ index: Int, strict: Bool = false,
+                                          _ levels: [(level: Int, count: Int, uncovered: Bool)]) -> EvalInkCalibration.Region {
+        EvalInkCalibration.Region(id: EvalRegionID(file: file, index: index), strictlyCovered: strict, ink: range(levels))
+    }
+
+    /// The depth is Δ, capped at half the range's contrast. Paper 200 and darkest ink 150 give C = 50, so D = min(64, 25) = 25,
+    /// and a fragment 30 levels deep (170) is still ink at Δ = 64.
+    @Test
+    func depthIsCappedAtHalfTheContrastSoAFaintFragmentStaysInk() {
+        let region = Self.range([(200, 900, true), (150, 100, false), (170, 10, true)])
+        #expect(region.paper == 200)
+        #expect(region.floor == 150)
+        #expect(region.depth(64) == 25)
+        #expect(region.residual(64) == 10)
+        #expect(region.kind(64) == .leakPartial)
+    }
+
+    /// A range is measured by the pixels whose centres lie inside it. On a 10-pixel row, a right edge at 4.4 leaves column 4
+    /// (centre 4.5) out, and an edge at 4.6 takes it in. A left edge at 0.4 takes column 0 in, and one at 0.6 leaves it out.
+    @Test
+    func rangeEdgesDecideByThePixelCentre() {
+        let luminance = EvalLuminance(width: 10, height: 10, values: [UInt8](repeating: 255, count: 100))!
+        #expect(EvalInkMap.rangePixelRect(of: CGRect(x: 0, y: 0, width: 0.44, height: 1), in: luminance)?.x1 == 4)
+        #expect(EvalInkMap.rangePixelRect(of: CGRect(x: 0, y: 0, width: 0.46, height: 1), in: luminance)?.x1 == 5)
+        #expect(EvalInkMap.rangePixelRect(of: CGRect(x: 0.04, y: 0, width: 0.96, height: 1), in: luminance)?.x0 == 0)
+        #expect(EvalInkMap.rangePixelRect(of: CGRect(x: 0.06, y: 0, width: 0.94, height: 1), in: luminance)?.x0 == 1)
+    }
+
+    /// The bottom edge is counted in the bottom-left space: 0.06 leaves row 0 (centre 0.5) out, 0.04 takes it in.
+    /// The rows are then flipped, so row 0 of the bottom is row 9 from the top.
+    @Test
+    func rangeRowsAreCountedFromTheBottomBeforeTheFlip() {
+        let luminance = EvalLuminance(width: 10, height: 10, values: [UInt8](repeating: 255, count: 100))!
+        let taken = EvalInkMap.rangePixelRect(of: CGRect(x: 0, y: 0.04, width: 1, height: 0.96), in: luminance)
+        let left = EvalInkMap.rangePixelRect(of: CGRect(x: 0, y: 0.06, width: 1, height: 0.94), in: luminance)
+        #expect(taken == EvalPixelRect(x0: 0, y0: 0, x1: 10, y1: 10))
+        #expect(left == EvalPixelRect(x0: 0, y0: 0, x1: 10, y1: 9))
+    }
+
+    /// Edges exactly on a half pixel give the same number of rows when the image is flipped: the count is the edges' difference.
+    /// Eight rows, with the box running from 1.5 to 5.5 from the bottom (four rows) and from 2.5 to 6.5 after the flip (four rows).
+    @Test
+    func halfPixelEdgesGiveTheSameCountWhenFlipped() {
+        let luminance = EvalLuminance(width: 8, height: 8, values: [UInt8](repeating: 255, count: 64))!
+        let box = CGRect(x: 0, y: 1.5 / 8, width: 1, height: 4.0 / 8)
+        let flipped = CGRect(x: 0, y: 2.5 / 8, width: 1, height: 4.0 / 8)
+        let rows = EvalInkMap.rangePixelRect(of: box, in: luminance).map { $0.y1 - $0.y0 }
+        let mirrored = EvalInkMap.rangePixelRect(of: flipped, in: luminance).map { $0.y1 - $0.y0 }
+        #expect(rows == 4)
+        #expect(mirrored == 4)
+    }
+
+    /// The contrast of a range with paper 230 and darkest ink 210 is 20, so its depth is 10 and it cannot be judged by ink.
+    @Test
+    func contrastBelowThirtyTwoIsNotDetectableAtAnyDelta() {
+        let region = Self.range([(230, 740, true), (210, 60, false)])
+        #expect(region.contrast == 20)
+        for delta in EvalInkCalibration.deltas {
+            #expect(!region.detectable(delta))
+            #expect(region.kind(delta) == .leakUnverifiable)
+        }
+    }
+
+    /// Whatever the paper and the ink, the uncovered ink of a range never rises as Δ rises (design §1.5).
+    @Test
+    func uncoveredInkNeverRisesWithDelta() {
+        var random = SplitMix(state: 1548)
+        for _ in 0..<500 {
+            var levels: [(level: Int, count: Int, uncovered: Bool)] = []
+            for _ in 0..<random.int(1...12) {
+                levels.append((level: random.int(0...255), count: random.int(1...60), uncovered: random.unit() < 0.5))
+            }
+            let region = Self.range(levels)
+            var previousResidual = Int.max
+            var previousInk = Int.max
+            for delta in EvalInkCalibration.minDelta...EvalInkCalibration.maxDelta {
+                #expect(region.residual(delta) <= previousResidual)
+                #expect(region.ink(delta) <= previousInk)
+                previousResidual = region.residual(delta)
+                previousInk = region.ink(delta)
+            }
+        }
+    }
+
+    @Test
+    func calibrationPicksTheLeastDeltaThatSatisfiesNone() throws {
+        // The none region has 4 uncovered pixels 18 levels deep and C = 80: Δ = 16 counts them, Δ = 20 does not.
+        let none = Self.calibrationRegion("a.jpg", 0, [(230, 700, true), (150, 100, false), (212, 4, true)])
+        let ink = Self.calibrationRegion("a.jpg", 1, [(230, 700, true), (150, 100, false), (150, 10, true)])
+        let known = EvalKnownRegions(none: [EvalRegionID(file: "a.jpg", index: 0)], unresolved: [])
+        let report = try EvalInkCalibration.calibrate(known: known, knownSHA256: "abc", regions: [none, ink])
+        #expect(report.rows.first { $0.delta == 16 }?.noneUnsatisfied == [EvalRegionID(file: "a.jpg", index: 0)])
+        #expect(report.rows.first { $0.delta == 16 }?.noneUnsatisfiedMaxResidual == 4)
+        #expect(report.selectedDelta == 20)
+        #expect(report.stopReason == nil)
+        #expect(report.knownCounts == EvalKnownCounts(none: 1, unresolved: 0, ink: 1))
+        #expect(report.knownSHA256 == "abc")
+    }
+
+    /// A none region capped at half its contrast (here C = 20, so D = 10) is listed, but it does not keep Δ from being chosen.
+    @Test
+    func cappedNoneRegionIsListedAndNotUsedToChooseDelta() throws {
+        let none = Self.calibrationRegion("a.jpg", 0, [(230, 740, true), (210, 60, false), (200, 5, true)])
+        let ink = Self.calibrationRegion("a.jpg", 1, [(230, 700, true), (150, 100, false), (150, 10, true)])
+        let known = EvalKnownRegions(none: [EvalRegionID(file: "a.jpg", index: 0)], unresolved: [])
+        let report = try EvalInkCalibration.calibrate(known: known, knownSHA256: "abc", regions: [none, ink])
+        let first = try #require(report.rows.first)
+        #expect(first.noneUnsatisfied.isEmpty)
+        #expect(first.noneCappedLeaking == [EvalRegionID(file: "a.jpg", index: 0)])
+        #expect(report.selectedDelta == 16)
+    }
+
+    /// An ink region that does not leak as partial or unmasked at the candidate Δ blocks it: Δ* is null and the region is listed.
+    @Test
+    func inkRegionThatDoesNotLeakBlocksDelta() throws {
+        let ink = Self.calibrationRegion("a.jpg", 1, [(230, 700, true), (150, 100, false)])
+        let known = EvalKnownRegions(none: [], unresolved: [])
+        let report = try EvalInkCalibration.calibrate(known: known, knownSHA256: "abc", regions: [ink])
+        #expect(report.selectedDelta == nil)
+        #expect(report.stopReason == "ink_not_leaking_at_candidate")
+        #expect(report.blockingRegions == [EvalRegionID(file: "a.jpg", index: 1)])
+    }
+
+    /// A none region whose uncovered ink is deeper than Δ can ever be (70 levels, and Δ stops at 64) keeps Δ* null for all 13 Δ.
+    @Test
+    func noneRegionUnsatisfiedUpTo64GivesNull() throws {
+        let none = Self.calibrationRegion("a.jpg", 0, [(230, 700, true), (30, 100, false), (160, 5, true)])
+        let known = EvalKnownRegions(none: [EvalRegionID(file: "a.jpg", index: 0)], unresolved: [])
+        let report = try EvalInkCalibration.calibrate(known: known, knownSHA256: "abc", regions: [none])
+        #expect(EvalInkCalibration.deltas.count == 13)
+        #expect(report.rows.count == 13)
+        #expect(report.rows.allSatisfy { $0.noneUnsatisfied == [EvalRegionID(file: "a.jpg", index: 0)] })
+        #expect(report.selectedDelta == nil)
+        #expect(report.stopReason == "none_unsatisfied_up_to_64")
+    }
+
+    @Test
+    func knownRegionThatIsNotAV1LeakOfTheRunIsRefused() {
+        let covered = Self.calibrationRegion("a.jpg", 0, strict: true, [(230, 800, true)])
+        let known = EvalKnownRegions(none: [EvalRegionID(file: "a.jpg", index: 0)], unresolved: [])
+        #expect(throws: EvalCalibrationError.unknownRegion(EvalRegionID(file: "a.jpg", index: 0))) {
+            try EvalInkCalibration.calibrate(known: known, knownSHA256: "abc", regions: [covered])
+        }
+    }
+
+    @Test
+    func knownSetsDecodeFromTheDocumentedShape() throws {
+        let known = try JSONDecoder().decode(EvalKnownRegions.self, from: Data(#"""
+        {"none": [{"file": "a.jpg", "index": 0}], "unresolved": [{"file": "b.jpg", "index": 2}]}
+        """#.utf8))
+        #expect(known == EvalKnownRegions(none: [EvalRegionID(file: "a.jpg", index: 0)],
+                                          unresolved: [EvalRegionID(file: "b.jpg", index: 2)]))
+    }
+
+    // MARK: Baseline and report carry the ink parameters (design §1.4)
+
+    @Test
+    func reportCarriesTheInkParameters() throws {
+        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(EvalAccumulator().finish())) as? [String: Any])
+        let parameters = try #require(object["inkParameters"] as? [String: Any])
+        #expect(parameters["delta"] as? Int == 16)
+        #expect(parameters["minDepth"] as? Int == 16)
+        #expect(parameters["depthShare"] as? Double == 0.5)
+        #expect(parameters["paperPercentile"] as? Double == 0.9)
+        #expect(parameters["inkPercentile"] as? Double == 0.05)
+        #expect(parameters["minPixels"] as? Int == 3)
+    }
+
+    @Test
+    func baselineOfTheSameInkParametersIsAccepted() throws {
+        let report = EvalAccumulator().finish(includeSamples: true)
+        _ = try EvalBaseline.decode(JSONEncoder().encode(report))
+    }
+
+    @Test
+    func baselineWithOtherInkParametersIsRefused() {
+        let json = #"{"inkParameters": {"delta": 20, "minDepth": 16, "depthShare": 0.5, "paperPercentile": 0.9, "inkPercentile": 0.05, "minPixels": 3}, "perSample": []}"#
+        #expect(throws: (any Error).self) { try EvalBaseline.decode(Data(json.utf8)) }
+    }
+
+    @Test
+    func baselineWithoutInkParametersIsRefused() {
+        #expect(throws: (any Error).self) { try EvalBaseline.decode(Data(#"{"perSample": []}"#.utf8)) }
+    }
+
     // MARK: Report, baseline and ink self-check
 
     @Test
@@ -583,7 +785,7 @@ struct KMRedactionEvalScoringTests {
     @Test
     func newLeaksAreRegionsThatWereNotLeakingInTheBaseline() throws {
         let baseline = try EvalBaseline.decode(Data(#"""
-        {"perSample": [{"file": "a.jpg", "regions": [
+        {"inkParameters": \#(Self.inkParametersJSON), "perSample": [{"file": "a.jpg", "regions": [
           {"index": 0, "sensitiveClass": "pan", "kind": "covered"},
           {"index": 1, "sensitiveClass": "phone", "kind": "leak_unmasked"}]}]}
         """#.utf8))
@@ -679,7 +881,7 @@ struct KMRedactionEvalScoringTests {
             #expect(!kind.isLeak || !covered, "v2 leak without a v1 leak at \(iteration)")
             // Property 2: a v1 leak that v2 does not count has fewer than 3 uncovered ink pixels.
             if !covered {
-                if let rect = EvalInkMap.pixelRect(of: box, in: luminance) {
+                if let rect = EvalInkMap.rangePixelRect(of: box, in: luminance) {
                     let residual = map.stats(of: rect).residual
                     if kind.isLeak {
                         partial += 1
@@ -715,11 +917,11 @@ struct KMRedactionEvalScoringTests {
         // in binary, so the same mask also reached row 1.
         let luminance = EvalLuminance(width: 10, height: 10, values: [UInt8](repeating: 255, count: 100))!
         let mask = CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.6)
-        #expect(EvalInkMap.pixelRect(of: mask, in: luminance) == EvalPixelRect(x0: 2, y0: 2, x1: 7, y1: 8))
+        #expect(EvalInkMap.maskPixelRect(of: mask, in: luminance) == EvalPixelRect(x0: 2, y0: 2, x1: 7, y1: 8))
     }
 
     @Test
-    func pixelRectMatchesTheRedactorForEveryWholePixelEdge() {
+    func maskPixelRectMatchesTheRedactorForEveryWholePixelEdge() {
         // Edges on whole pixel lines are where float error can move a row, so every pair of such edges
         // is checked up to 40 rows high.
         var mismatches: [String] = []
@@ -730,7 +932,7 @@ struct KMRedactionEvalScoringTests {
                     let mask = CGRect(x: 0.1, y: Double(lower) / Double(height), width: 0.6,
                                       height: Double(upper - lower) / Double(height))
                     let expected = Self.redactorPixels(of: mask, width: 10, height: height)
-                    if EvalInkMap.pixelRect(of: mask, in: luminance) != expected {
+                    if EvalInkMap.maskPixelRect(of: mask, in: luminance) != expected {
                         mismatches.append("\(height) rows, edges \(lower)..<\(upper) from the bottom")
                     }
                 }

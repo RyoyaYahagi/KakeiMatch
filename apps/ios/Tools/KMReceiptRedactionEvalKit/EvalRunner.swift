@@ -11,6 +11,36 @@ public enum EvalRunner {
     /// With `diagnostics`, each image also records acceptance pass counts and goes through an OCR pass of its own (not timed) for confidences.
     public static func run(directory: URL, samples: [EvalSample], diagnostics: Bool) async throws -> EvalAccumulator {
         var accumulator = EvalAccumulator()
+        try await redact(directory: directory, samples: samples, diagnostics: diagnostics) { sample, outcome in
+            accumulator.add(sample, outcome)
+        }
+        return accumulator
+    }
+
+    /// Calibrates Δ on the sets of `known` (design §1.5). Only the luminance counts of each sensitive region are kept, never the images.
+    /// The result is a separate report from the scoring: it gates nothing.
+    public static func calibrate(directory: URL, samples: [EvalSample], known: EvalKnownRegions,
+                                 knownSHA256: String) async throws -> EvalCalibrationReport {
+        var regions: [EvalInkCalibration.Region] = []
+        try await redact(directory: directory, samples: samples, diagnostics: false) { sample, outcome in
+            // A stopped sample has no sensitive region that leaks, so it has nothing to calibrate.
+            guard outcome.stop == nil, let luminance = outcome.luminance else { return }
+            let map = EvalInkMap(luminance: luminance, masks: outcome.masks)
+            for (index, region) in sample.sensitive.enumerated() {
+                let range = EvalInkMap.rangePixelRect(of: region.box.rect, in: luminance)
+                regions.append(EvalInkCalibration.Region(
+                    id: EvalRegionID(file: sample.file, index: index),
+                    strictlyCovered: EvalGeometry.covered(region.box.rect, by: outcome.masks),
+                    ink: range.map { map.profile(of: $0) } ?? .empty
+                ))
+            }
+        }
+        return try EvalInkCalibration.calibrate(known: known, knownSHA256: knownSHA256, regions: regions)
+    }
+
+    /// Redacts each sample in order and hands its outcome to `consume`.
+    private static func redact(directory: URL, samples: [EvalSample], diagnostics: Bool,
+                               _ consume: (EvalSample, EvalOutcome) -> Void) async throws {
         let clock = ContinuousClock()
         for sample in samples {
             guard let file = URL(string: sample.file, relativeTo: directory),
@@ -31,7 +61,7 @@ public enum EvalRunner {
             if diagnostics {
                 lines = try await recognize(data)
             }
-            accumulator.add(
+            consume(
                 sample,
                 EvalOutcome(
                     stop: stop,
@@ -44,7 +74,6 @@ public enum EvalRunner {
                 )
             )
         }
-        return accumulator
     }
 
     private static func mapStopReason(_ reason: KMVisionRedactor.StopReason) -> EvalStopReason {
