@@ -218,7 +218,7 @@ public enum KMVisionRedactor {
             lastRendered = rendered1
             attemptRules = maskRules
             ocrPasses = 2
-            let pass1 = try await detect(rendered1, dropsCompleteDateTimes: true)
+            let pass1 = droppingCompleteDateTimes(try await detect(rendered1))
             if !pass1.readable {
                 let preview = try? encodeCleanJPEG(rendered1, width: rendered1.width, height: rendered1.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
@@ -246,7 +246,7 @@ public enum KMVisionRedactor {
             lastRendered = rendered2
             attemptRules = maskRules
             ocrPasses = 3
-            let pass2 = try await detect(rendered2, dropsCompleteDateTimes: true)
+            let pass2 = droppingCompleteDateTimes(try await detect(rendered2))
             if !pass2.readable {
                 let preview = try? encodeCleanJPEG(rendered2, width: rendered2.width, height: rendered2.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
@@ -283,7 +283,7 @@ public enum KMVisionRedactor {
             lastRendered = rendered3
             attemptRules = maskRules
             ocrPasses = 4
-            let pass3 = try await detect(rendered3, dropsCompleteDateTimes: true)
+            let pass3 = droppingCompleteDateTimes(try await detect(rendered3))
             if !pass3.readable {
                 let preview = try? encodeCleanJPEG(rendered3, width: rendered3.width, height: rendered3.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
@@ -418,6 +418,28 @@ public enum KMVisionRedactor {
         return true
     }
 
+    /// The detection of a residual pass without the regions that read as a complete date (and time). A residual that is only a date
+    /// is not sensitive: the same date, read again from the masked image, must not hide the line it sits on. The first detection
+    /// keeps every region, so only the passes that re-read a masked image use this.
+    private static func droppingCompleteDateTimes(_ detection: Detection) -> Detection {
+        let count = detection.regions.count
+        guard detection.regionTexts.count == count,
+              detection.regionObservationLines.count == count,
+              detection.regionRules.count == count else { return detection }
+        let keep = detection.regions.indices.filter { !KMRedactionRules.isCompleteDateTime(detection.regionTexts[$0]) }
+        return Detection(
+            regions: keep.map { detection.regions[$0] },
+            lines: detection.lines,
+            text: detection.text,
+            readable: detection.readable,
+            protectedRegions: detection.protectedRegions,
+            regionObservationLines: keep.map { detection.regionObservationLines[$0] },
+            medianCharHeight: detection.medianCharHeight,
+            regionRules: keep.map { detection.regionRules[$0] },
+            regionTexts: keep.map { detection.regionTexts[$0] }
+        )
+    }
+
     /// Adds each residual region as its own mask (padded as usual). A residual that an existing mask already covers adds nothing.
     /// The union with a nearby mask is not taken: a bounding box of two masks also covers what lies between them.
     private static func expandMasksLocally(
@@ -445,7 +467,7 @@ public enum KMVisionRedactor {
         }
     }
 
-    private static func detect(_ image: CGImage, dropsCompleteDateTimes: Bool = false) async throws -> Detection {
+    private static func detect(_ image: CGImage) async throws -> Detection {
         var textRequest = RecognizeTextRequest()
         textRequest.recognitionLevel = .accurate
         textRequest.recognitionLanguages = [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "en-US")]
@@ -487,15 +509,6 @@ public enum KMVisionRedactor {
             regionTexts.append("")
         }
 
-        // A residual that reads as a complete date (and time) is not sensitive: the same date, read again from the masked image,
-        // must not hide the line it sits on. Only residual passes drop it; the first detection keeps every region.
-        if dropsCompleteDateTimes {
-            let keep = regions.indices.filter { !KMRedactionRules.isCompleteDateTime(regionTexts[$0]) }
-            regionObservationLines = keep.map { regionObservationLines[$0] }
-            regionRules = keep.map { regionRules[$0] }
-            regionTexts = keep.map { regionTexts[$0] }
-            regions = keep.map { regions[$0] }
-        }
 
         let protectedRegions = detected.protectedRegions.filter { rect in
             !maskedPanPrefixes.contains { $0.region.intersects(rect) }
