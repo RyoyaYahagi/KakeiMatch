@@ -42,6 +42,35 @@ struct KMRedactionDetection: Sendable {
     let unmaskedDigitCandidates: [KMUnmaskedDigitCandidate]
     let medianCharHeight: CGFloat?
     let lineTexts: [String]
+    /// The rule behind each entry of `regions`, in the same order.
+    let regionRules: [KMRedactionRule]
+}
+
+/// The rule that made a mask. Its raw value is the stable identifier written to diagnostics, so it never carries receipt text.
+public enum KMRedactionRule: String, CaseIterable, Sendable {
+    case labelInline = "label_inline"
+    case labelSameLine = "label_same_line"
+    case labelSameLineFar = "label_same_line_far"
+    case labelBelow = "label_below"
+    case labelAbove = "label_above"
+    case cardFormat = "card_format"
+    case cardSplitTwoLines = "card_split_two_lines"
+    case maskedPanTokens = "masked_pan_tokens"
+    case maskedPanText = "masked_pan_text"
+    case brandLast4 = "brand_last4"
+    case brandInline = "brand_inline"
+    case url = "url"
+    case email = "email"
+    case phone = "phone"
+    case postal = "postal"
+    case postalSymbol = "postal_symbol"
+    case personName = "person_name"
+    case observationUnnormalized = "observation_unnormalized"
+    case digitsGe12 = "digits_ge12"
+    case digitsLeadingZero10To11 = "digits_leading_zero_10_11"
+    case digits8To11 = "digits_8_11"
+    case barcode = "barcode"
+    case maskedPanInkPrefix = "masked_pan_ink_prefix"
 }
 
 enum KMRedactionRules {
@@ -158,7 +187,7 @@ enum KMRedactionRules {
             }
         }
 
-        found += priorityOneRanges(in: text, normalized: norm, tokens: tokens, includeTokenSpans: true)
+        found += priorityOneRanges(in: text, normalized: norm, tokens: tokens, includeTokenSpans: true).map(\.range)
 
         // 3. Priority 2: Registration number (T + 13 digits on raw normalized text)
         let regRanges = matches(registrationPattern, in: norm).compactMap { Range($0, in: text) }
@@ -215,7 +244,8 @@ enum KMRedactionRules {
                 protectedRegions: [],
                 unmaskedDigitCandidates: [],
                 medianCharHeight: nil,
-                lineTexts: []
+                lineTexts: [],
+                regionRules: []
             )
         }
 
@@ -229,6 +259,7 @@ enum KMRedactionRules {
 
         var regions: [CGRect] = []
         var regionObservationLines: [CGRect] = []
+        var regionRules: [KMRedactionRule] = []
         var maskedLineIndices = Set<Int>()
         var maskedTokenIndices = Set<TokenID>()
 
@@ -240,17 +271,19 @@ enum KMRedactionRules {
             return box.isNull ? CGRect.zero : box
         }
 
-        func maskToken(_ lineIdx: Int, _ tokenIdx: Int) {
+        func maskToken(_ lineIdx: Int, _ tokenIdx: Int, rule: KMRedactionRule) {
             let tok = visualLines[lineIdx].tokens[tokenIdx]
             regions.append(tok.rect)
             regionObservationLines.append(observations[tok.obsIndex].boundingBox)
+            regionRules.append(rule)
             maskedLineIndices.insert(lineIdx)
             maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
         }
 
-        func maskRect(_ lineIdx: Int, _ rect: CGRect, observationLine: CGRect) {
+        func maskRect(_ lineIdx: Int, _ rect: CGRect, observationLine: CGRect, rule: KMRedactionRule) {
             regions.append(rect)
             regionObservationLines.append(observationLine)
+            regionRules.append(rule)
             maskedLineIndices.insert(lineIdx)
         }
 
@@ -272,7 +305,7 @@ enum KMRedactionRules {
                             let rect = line.tokens[(lm.labelTokenEnd + 1)..<(end + 1)]
                                 .reduce(obs.boxForRange(inlineRange) ?? tok.rect) { $0.union($1.rect) }
                             let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...end))
-                            maskRect(lineIdx, lm.labelRect.union(rect), observationLine: obsLine)
+                            maskRect(lineIdx, lm.labelRect.union(rect), observationLine: obsLine, rule: .labelInline)
                             for idx in lm.labelTokenStart...end {
                                 maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
                             }
@@ -288,7 +321,7 @@ enum KMRedactionRules {
                     if gapPx <= 2.5 * charHeightPx {
                         let valueRect = line.tokens[rightIdx...end].reduce(CGRect.null) { $0.union($1.rect) }
                         let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...lm.labelTokenEnd) + Array(rightIdx...end))
-                        maskRect(lineIdx, lm.labelRect.union(valueRect), observationLine: obsLine)
+                        maskRect(lineIdx, lm.labelRect.union(valueRect), observationLine: obsLine, rule: .labelSameLine)
                         for idx in lm.labelTokenStart...lm.labelTokenEnd {
                             maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
                         }
@@ -296,7 +329,7 @@ enum KMRedactionRules {
                             maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
                         }
                     } else {
-                        for idx in rightIdx...end { maskToken(lineIdx, idx) }
+                        for idx in rightIdx...end { maskToken(lineIdx, idx, rule: .labelSameLineFar) }
                     }
                     continue
                 }
@@ -308,7 +341,7 @@ enum KMRedactionRules {
                     if verticalGap <= 1.6 * max(line.height, below.height),
                        let belowIdx = overlappingFirstValueTokenIndex(in: below, labelRect: lm.labelRect, isExpiry: lm.isExpiry) {
                         for idx in belowIdx...valueEnd(in: below.tokens, after: belowIdx, isExpiry: lm.isExpiry) {
-                            maskToken(lineIdx + 1, idx)
+                            maskToken(lineIdx + 1, idx, rule: .labelBelow)
                         }
                         continue
                     }
@@ -321,7 +354,7 @@ enum KMRedactionRules {
                     if verticalGap <= 1.6 * max(line.height, above.height),
                        let aboveIdx = overlappingFirstValueTokenIndex(in: above, labelRect: lm.labelRect, isExpiry: lm.isExpiry) {
                         for idx in aboveIdx...valueEnd(in: above.tokens, after: aboveIdx, isExpiry: lm.isExpiry) {
-                            maskToken(lineIdx - 1, idx)
+                            maskToken(lineIdx - 1, idx, rule: .labelAbove)
                         }
                     }
                 }
@@ -334,7 +367,7 @@ enum KMRedactionRules {
             for span in cardFormatSpans(in: tokens, imageWidth: width, imageHeight: height) {
                 let unionRect = span.reduce(CGRect.null) { $0.union(tokens[$1].rect) }
                 if !unionRect.isNull {
-                    maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span))
+                    maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span), rule: .cardFormat)
                 }
                 for tIdx in span { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
             }
@@ -343,8 +376,8 @@ enum KMRedactionRules {
                 let verticalGap = visualLines[lineIdx].minY - nextLine.maxY
                 if verticalGap <= 2.2 * max(visualLines[lineIdx].height, nextLine.height),
                    let splitMatch = twoLineSplitCardSpan(top: tokens, bottom: nextLine.tokens) {
-                    for tIdx in splitMatch.top { maskToken(lineIdx, tIdx) }
-                    for tIdx in splitMatch.bottom { maskToken(lineIdx + 1, tIdx) }
+                    for tIdx in splitMatch.top { maskToken(lineIdx, tIdx, rule: .cardSplitTwoLines) }
+                    for tIdx in splitMatch.bottom { maskToken(lineIdx + 1, tIdx, rule: .cardSplitTwoLines) }
                 }
             }
         }
@@ -355,26 +388,26 @@ enum KMRedactionRules {
             for span in maskedPanTokenSpans(in: line.tokens) {
                 let unionRect = span.reduce(CGRect.null) { $0.union(line.tokens[$1].rect) }
                 if !unionRect.isNull {
-                    maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span))
+                    maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span), rule: .maskedPanTokens)
                 }
                 for tIdx in span { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
             }
             for tIdx in brandLast4TokenIndices(in: line.tokens) {
-                maskToken(lineIdx, tIdx)
+                maskToken(lineIdx, tIdx, rule: .brandLast4)
             }
             let lineObsIndices = Set(line.tokens.map(\.obsIndex))
             for obsIdx in lineObsIndices {
                 let obs = observations[obsIdx]
                 let norm = normalized(obs.text)
                 guard norm.utf16.count == obs.text.utf16.count else {
-                    maskRect(lineIdx, obs.boundingBox, observationLine: obs.boundingBox)
+                    maskRect(lineIdx, obs.boundingBox, observationLine: obs.boundingBox, rule: .observationUnnormalized)
                     continue
                 }
                 let obsRanges = priorityOneRanges(in: obs.text, normalized: norm, tokens: [], includeTokenSpans: false)
-                for range in obsRanges {
-                    let rect = obs.boxForRange(range) ?? obs.boundingBox
-                    maskRect(lineIdx, rect, observationLine: obs.boundingBox)
-                    for (tIdx, tok) in line.tokens.enumerated() where tok.obsIndex == obsIdx && overlaps(tok.rawRange, range) {
+                for match in obsRanges {
+                    let rect = obs.boxForRange(match.range) ?? obs.boundingBox
+                    maskRect(lineIdx, rect, observationLine: obs.boundingBox, rule: match.rule)
+                    for (tIdx, tok) in line.tokens.enumerated() where tok.obsIndex == obsIdx && overlaps(tok.rawRange, match.range) {
                         maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx))
                     }
                 }
@@ -407,7 +440,7 @@ enum KMRedactionRules {
                 let substituted = applyLookalikesIfNumericHeavy(token.normalizedText)
                 let digits = substituted.compactMap(\.wholeNumberValue)
                 if digits.count >= 12 {
-                    maskToken(lineIdx, tIdx)
+                    maskToken(lineIdx, tIdx, rule: .digitsGe12)
                     continue
                 }
 
@@ -415,11 +448,11 @@ enum KMRedactionRules {
 
                 if (8...11).contains(digits.count) {
                     if digits.first == 0 && (10...11).contains(digits.count) {
-                        maskToken(lineIdx, tIdx)
+                        maskToken(lineIdx, tIdx, rule: .digitsLeadingZero10To11)
                     } else if isItem && tIdx != rightmostPriceIdx {
                         continue
                     } else {
-                        maskToken(lineIdx, tIdx)
+                        maskToken(lineIdx, tIdx, rule: .digits8To11)
                     }
                 }
             }
@@ -470,7 +503,8 @@ enum KMRedactionRules {
             protectedRegions: protectedRegions,
             unmaskedDigitCandidates: unmaskedDigitCandidates,
             medianCharHeight: medianCharHeight,
-            lineTexts: lineTexts
+            lineTexts: lineTexts,
+            regionRules: regionRules
         )
     }
 
@@ -709,29 +743,42 @@ enum KMRedactionRules {
         return patterns.contains { text.range(of: $0, options: .regularExpression) != nil }
     }
 
+    /// A match from `priorityOneRanges`, with the rule that found it.
+    private struct RuleMatch {
+        let rule: KMRedactionRule
+        let range: Range<String.Index>
+    }
+
     private static func priorityOneRanges(
         in raw: String,
         normalized norm: String,
         tokens: [Token],
         includeTokenSpans: Bool
-    ) -> [Range<String.Index>] {
-        var result: [Range<String.Index>] = []
+    ) -> [RuleMatch] {
+        var result: [RuleMatch] = []
 
-        for pattern in [urlPattern, emailPattern, phonePattern, postalPattern, maskedPanSinglePattern] {
+        let textPatterns: [(KMRedactionRule, String)] = [
+            (.url, urlPattern),
+            (.email, emailPattern),
+            (.phone, phonePattern),
+            (.postal, postalPattern),
+            (.maskedPanText, maskedPanSinglePattern),
+        ]
+        for (rule, pattern) in textPatterns {
             for r in matches(pattern, in: norm) {
-                if let sr = Range(r, in: raw) { result.append(sr) }
+                if let sr = Range(r, in: raw) { result.append(RuleMatch(rule: rule, range: sr)) }
             }
         }
 
         if let regex = try? NSRegularExpression(pattern: postalSymbolPattern) {
             for m in regex.matches(in: norm, range: NSRange(norm.startIndex..., in: norm)) {
-                if let sr = Range(m.range(at: 1), in: raw) { result.append(sr) }
+                if let sr = Range(m.range(at: 1), in: raw) { result.append(RuleMatch(rule: .postalSymbol, range: sr)) }
             }
         }
 
         if let regex = try? NSRegularExpression(pattern: brandInlinePattern, options: [.caseInsensitive]) {
             for m in regex.matches(in: norm, range: NSRange(norm.startIndex..., in: norm)) {
-                if let sr = Range(m.range(at: 1), in: raw) { result.append(sr) }
+                if let sr = Range(m.range(at: 1), in: raw) { result.append(RuleMatch(rule: .brandInline, range: sr)) }
             }
         }
 
@@ -744,22 +791,22 @@ enum KMRedactionRules {
                 let lastWord = nameText.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? nameText
                 let combined = lastWord + String(norm[honorificRangeNorm])
                 if excludedHonorifics.contains(combined) { continue }
-                result.append(nameRangeRaw)
+                result.append(RuleMatch(rule: .personName, range: nameRangeRaw))
             }
         }
 
         if includeTokenSpans {
             for span in maskedPanTokenSpans(in: tokens) {
                 if let first = span.first, let last = span.last {
-                    result.append(tokens[first].rawRange.lowerBound..<tokens[last].rawRange.upperBound)
+                    result.append(RuleMatch(rule: .maskedPanTokens, range: tokens[first].rawRange.lowerBound..<tokens[last].rawRange.upperBound))
                 }
             }
             for tIdx in brandLast4TokenIndices(in: tokens) {
-                result.append(tokens[tIdx].rawRange)
+                result.append(RuleMatch(rule: .brandLast4, range: tokens[tIdx].rawRange))
             }
             for span in cardFormatSpans(in: tokens, imageWidth: 1000, imageHeight: 40) {
                 if let first = span.first, let last = span.last {
-                    result.append(tokens[first].rawRange.lowerBound..<tokens[last].rawRange.upperBound)
+                    result.append(RuleMatch(rule: .cardFormat, range: tokens[first].rawRange.lowerBound..<tokens[last].rawRange.upperBound))
                 }
             }
         }

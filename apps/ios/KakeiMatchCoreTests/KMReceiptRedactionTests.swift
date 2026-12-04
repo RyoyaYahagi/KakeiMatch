@@ -225,17 +225,19 @@ struct KMReceiptRedactionTests {
             calls += 1
             switch calls {
             case 1:
-                return .init(regions: [initialRegion], lines: [initialLine], text: ["Synthetic Market 2026/11/24"], readable: true, regionObservationLines: [initialLine])
+                return .init(regions: [initialRegion], lines: [initialLine], text: ["Synthetic Market 2026/11/24"], readable: true, regionObservationLines: [initialLine], regionRules: [.labelSameLine])
             case 2:
-                return .init(regions: [residualNearby, residualFar], lines: [initialLine, residualFarObsLine], text: ["Synthetic Market 2026/11/24"], readable: true, regionObservationLines: [initialLine, residualFarObsLine])
+                return .init(regions: [residualNearby, residualFar], lines: [initialLine, residualFarObsLine], text: ["Synthetic Market 2026/11/24"], readable: true, regionObservationLines: [initialLine, residualFarObsLine], regionRules: [.digitsGe12, .email])
             case 3:
-                return .init(regions: [residualFar], lines: [residualFarObsLine], text: ["Synthetic Market 2026/11/24"], readable: true, regionObservationLines: [residualFarObsLine])
+                return .init(regions: [residualFar], lines: [residualFarObsLine], text: ["Synthetic Market 2026/11/24"], readable: true, regionObservationLines: [residualFarObsLine], regionRules: [.email])
             default:
                 return .init(regions: [], lines: [], text: ["Synthetic Market 2026/11/24"], readable: true)
             }
         }
         #expect(calls == 4)
-        #expect(outcome.diagnostics == .init(acceptedPass: 3, ocrPasses: 4, stopReason: nil))
+        // The nearby residual merges into the first mask; the far one becomes its own mask and then its observation line does.
+        #expect(outcome.diagnostics == .init(acceptedPass: 3, ocrPasses: 4, stopReason: nil,
+                                             maskRules: [[.labelSameLine, .digitsGe12], [.email], [.email]]))
         let result = try #require(outcome.result)
         // Right side of initialLine (x >= 0.6) was never masked because Pass 3 only masked Pass 2's residual observation line.
         let untouchedRight = CGRect(x: 0.6, y: 0.6, width: 0.3, height: 0.04)
@@ -266,10 +268,64 @@ struct KMReceiptRedactionTests {
 
         let region = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1)
         let residual = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
-            .init(regions: [region], lines: [region], text: [], readable: true)
+            .init(regions: [region], lines: [region], text: [], readable: true, regionRules: [.email])
         }
-        #expect(residual.diagnostics == .init(acceptedPass: nil, ocrPasses: 4, stopReason: .residualSensitive))
+        #expect(residual.diagnostics == .init(acceptedPass: nil, ocrPasses: 4, stopReason: .residualSensitive,
+                                              maskRules: [[.email], [.email]]))
         #expect(residual.preview != nil)
+    }
+
+    /// The identifiers are written into reports, so they must not change when a rule is renamed.
+    @Test
+    func ruleIdentifiersAreStable() {
+        #expect(KMRedactionRule.labelInline.rawValue == "label_inline")
+        #expect(KMRedactionRule.digitsGe12.rawValue == "digits_ge12")
+        #expect(KMRedactionRule.digits8To11.rawValue == "digits_8_11")
+        #expect(Set(KMRedactionRule.allCases.map(\.rawValue)).count == KMRedactionRule.allCases.count)
+    }
+
+    /// Each region records the rule that made it. Each case is one OCR line with a single rule that fires on it.
+    @Test
+    func detectedRegionsCarryTheRuleThatMadeThem() {
+        let cases: [(text: String, rules: [KMRedactionRule])] = [
+            ("会員番号:1234", [.labelInline]),
+            ("receipt@example.com", [.email]),
+            ("12345678901234", [.digitsGe12]),
+            ("0123456789", [.digitsLeadingZero10To11]),
+            ("49012345", [.digits8To11]),
+        ]
+        for entry in cases {
+            let observation = KMOCRLineObservation(
+                text: entry.text,
+                confidence: 0.98,
+                boundingBox: CGRect(x: 0.02, y: 0.5, width: CGFloat(entry.text.count) * 0.02, height: 0.04)
+            )
+            let detection = KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000))
+            #expect(detection.regionRules == entry.rules, "\(entry.text)")
+            #expect(detection.regions.count == detection.regionRules.count, "\(entry.text)")
+        }
+    }
+
+    /// The rule record is bookkeeping: the same regions with and without rules give the same masks and the same output.
+    @Test
+    func ruleRecordDoesNotChangeMasksOrOutput() async throws {
+        let data = try Self.receipt(degraded: false).data
+        let region = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1)
+        func redact(_ rules: [KMRedactionRule]) async throws -> KMVisionRedactor.Result {
+            var calls = 0
+            return try await KMVisionRedactor.redact(data) { _ in
+                calls += 1
+                if calls == 1 {
+                    return .init(regions: [region], lines: [region], text: ["Synthetic Market 2026/11/24"], readable: true, regionRules: rules)
+                }
+                return .init(regions: [], lines: [], text: ["Synthetic Market 2026/11/24"], readable: true)
+            }
+        }
+        let withRules = try await redact([.email])
+        let withoutRules = try await redact([])
+        #expect(withRules.masks == withoutRules.masks)
+        #expect(withRules.finalText == withoutRules.finalText)
+        #expect(withRules.data == withoutRules.data)
     }
 
     private static func offsets(of part: String, in text: String) -> Range<Int> {
