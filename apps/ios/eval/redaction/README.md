@@ -31,8 +31,9 @@
 ## 実行
 
 - macOS: `swift run --package-path apps/ios -c release km-receipt-redaction-eval apps/ios/eval/redaction/c-attack/images apps/ios/eval/redaction/c-attack/gt.json --diagnostics --per-sample`（D は `d-synthetic` に替える）。終了コードは合格判定どおり（不合格で 1）。
-- CI: `swift test --package-path .` の中で E が走り、C と D は `KMRedactionEvalBaselineTests` が実際の検出に通して報告を標準出力に `REDACTION-EVAL-BASELINE` つきで出す。基準値が不合格なのは設計どおりなので、このテストはまだ合否を断言しない。規則が合格基準を満たしたら断言に変える。
-- Linux: Foundation だけの部分（GT の読み込み、採点、E、合成セットの整合）は Swift の Linux ツールチェーンでも通る。Vision を使う部分は macOS だけ。
+- 新しい漏れの数え方: `--baseline 旧レポート.json` を足すと、旧レポートで漏れていなかった GT の領域が今漏れた件数（`newLeaks`）と、その領域（ファイル名・領域番号・種類）を出す。旧レポートは `--per-sample` 付きで出したものが要る。指標の定義は [API_LAYER.md の「レシートのマスキング評価」](../../docs/API_LAYER.md)。
+- CI: `swift test --package-path .` の中で E が走り、C と D は `KMRedactionEvalBaselineTests` が実際の検出に通して報告を標準出力に `REDACTION-EVAL-BASELINE` つきで出す。基準値が不合格なのは設計どおりなので、この報告はまだ合否を断言しない。ただしインクの自己点検は断言する（C の `sensitive` が 72/72、D が 4/4 でインクを検出すること）。規則が合格基準を満たしたら、報告の断言も足す。
+- Linux: GT の読み込み・採点・インクの計算（`EvalKit` の Foundation と CoreGraphics の矩形だけの部分）は Swift 6.2.1 の Linux ツールチェーンでビルドでき、採点のテストが通ることを 2026-12-04 に確認した。E と合成セットの整合は `KakeiMatchCore` を読むため、この確認の対象外。画像の復号（ImageIO）と Vision を使う部分は macOS だけ。
 
 ## IngCrowd（A・B）
 
@@ -43,5 +44,5 @@
 
 ## 既知の限界
 
-- 停止理由は `input_rejected`・`unreadable`・`verification_failed` の3つ。`KMVisionRedactor` が理由を返さないため、残差の検出・アップロード上限超え・検出の失敗は `verification_failed` に混ざる。収束パスの分布も同じ理由で取れない。内側の理由を出す口は、再検証の本体に触れるため S1 では足していない。
+- 停止理由は `KMVisionRedactor.StopReason` の6つ（`input_rejected`・`unreadable`・`residual_sensitive`・`pixel_gate_failed`・`oversize`・`detection_error`）を `EvalRunner` がそのまま写す。`verification_failed` は旧いレポートとの互換のために残っているが、いまは出ない。`--diagnostics` は、評価独自の OCR による信頼度（`ocrConfidence`）と、受け入れたパスの分布（`acceptedPassDistribution`）を足すだけで、停止理由には影響しない。
 - 登録番号（`T`＋13桁）と明細行の中の 13 桁の JAN は、GT の基準の「13〜19桁は隠す」と「明細行の品目コード・登録番号は残す」の両方に当たる。登録番号は残す側に決めてあり（C・D・E）、明細行の JAN は E の `undecided` に置いて断言していない。

@@ -290,4 +290,339 @@ struct KMRedactionEvalScoringTests {
         #expect(total["total"] as? Int == 1)
         #expect(total["retained"] as? Int == 1)
     }
+
+    // MARK: Ink (v2): leaks, retention, item codes, self-check, baseline, properties
+
+    /// A 128-pixel square: each pixel edge is an exact fraction of the unit square, so the expected numbers are exact.
+    private static let side = 128
+    private static let paper: UInt8 = 230
+
+    /// A rectangle in pixel coordinates (top-left origin, `x1` and `y1` exclusive), as the normalized box the GT uses.
+    private static func box(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> CGRect {
+        let size = Double(side)
+        return CGRect(x: Double(x0) / size, y: Double(side - y1) / size,
+                      width: Double(x1 - x0) / size, height: Double(y1 - y0) / size)
+    }
+
+    /// Ink painted over the paper: each stroke is (x0, y0, x1, y1, level) in pixels.
+    private static func image(_ strokes: [(x0: Int, y0: Int, x1: Int, y1: Int, level: UInt8)] = []) -> EvalLuminance {
+        var values = [UInt8](repeating: paper, count: side * side)
+        for stroke in strokes {
+            for y in stroke.y0..<stroke.y1 {
+                for x in stroke.x0..<stroke.x1 { values[y * side + x] = stroke.level }
+            }
+        }
+        return EvalLuminance(width: side, height: side, values: values)!
+    }
+
+    private static func ink(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, level: UInt8 = 40) -> (x0: Int, y0: Int, x1: Int, y1: Int, level: UInt8) {
+        (x0, y0, x1, y1, level)
+    }
+
+    private static func json(_ box: CGRect) -> String {
+        "[[\(box.minX), \(box.minY)], [\(box.width), \(box.height)]]"
+    }
+
+    /// A one-image GT with the given sensitive regions and fields (field text is plain ASCII or Japanese, never escaped).
+    private static func sample(sensitive: [(box: CGRect, cls: String)] = [],
+                               fields: [(kind: String, text: String, box: CGRect?)] = []) throws -> EvalSample {
+        let regions = sensitive.map { #"{"box": \#(json($0.box)), "class": "\#($0.cls)"}"# }.joined(separator: ", ")
+        let items = fields.map { field -> String in
+            let box = field.box.map { #", "box": \#(json($0))"# } ?? ""
+            return #"{"kind": "\#(field.kind)", "text": "\#(field.text)"\#(box)}"#
+        }.joined(separator: ", ")
+        let text = #"[{"file": "a.jpg", "fields": [\#(items)], "sensitive": [\#(regions)]}]"#
+        return try EvalGroundTruth.decode(Data(text.utf8))[0]
+    }
+
+    private static func judged(_ masks: [CGRect], _ luminance: EvalLuminance?, text: [String] = []) -> EvalOutcome {
+        EvalOutcome(stop: nil, masks: masks, finalText: text, seconds: 1, luminance: luminance)
+    }
+
+    private static func scored(_ sample: EvalSample, _ outcome: EvalOutcome) -> EvalReport {
+        var accumulator = EvalAccumulator()
+        accumulator.add(sample, outcome)
+        return accumulator.finish()
+    }
+
+    // MARK: Leaks (v2)
+
+    @Test
+    func marginOnlyUncoveredPaperIsNotALeak() throws {
+        // The ink ends under the mask; the rest of the box is paper, which holds no information.
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 20, 40)], Self.image([Self.ink(10, 24, 20, 36)])))
+        #expect(result.leaks == 0)
+        #expect(result.leaksStrict == 1)
+        #expect(result.leakKindsByClass["pan"] == ["margin_only": 1])
+    }
+
+    @Test
+    func oneColumnOfInkOutsideTheMaskLeaks() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 49, 40)],
+                                                   Self.image([Self.ink(10, 24, 20, 36), Self.ink(49, 20, 50, 40)])))
+        #expect(result.leaks == 1)
+        #expect(result.leakKindsByClass["pan"] == ["leak_partial": 1])
+    }
+
+    @Test
+    func twoRowsOfACharacterLeak() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 50, 28), Self.box(10, 30, 50, 40)],
+                                                   Self.image([Self.ink(10, 24, 20, 36), Self.ink(20, 28, 25, 30)])))
+        #expect(result.leaks == 1)
+        #expect(result.leakKindsByClass["pan"] == ["leak_partial": 1])
+    }
+
+    @Test
+    func horizontalBandOfInkLeaks() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 50, 30), Self.box(10, 33, 50, 40)],
+                                                   Self.image([Self.ink(10, 24, 20, 36), Self.ink(10, 30, 50, 33)])))
+        #expect(result.leaks == 1)
+        #expect(result.leakKindsByClass["pan"] == ["leak_partial": 1])
+    }
+
+    @Test
+    func regionWithoutInkIsJudgedByArea() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "phone")])
+        let partly = Self.scored(sample, Self.judged([Self.box(10, 20, 30, 40)], Self.image()))
+        #expect(partly.leaks == 1)
+        #expect(partly.leakKindsByClass["phone"] == ["leak_unverifiable": 1])
+        let wholly = Self.scored(sample, Self.judged([Self.box(10, 20, 50, 40)], Self.image()))
+        #expect(wholly.leaks == 0)
+        #expect(wholly.leakKindsByClass["phone"] == ["covered": 1])
+    }
+
+    /// Ink is detected from `paper - contrast` (16 levels): 213 is one level beyond that, 215 is one short of it.
+    @Test(arguments: [(UInt8(213), 1), (UInt8(215), 0)])
+    func inkOneLevelAboveTheContrastIsDetected(level: UInt8, leaks: Int) throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 49, 40)],
+                                                   Self.image([Self.ink(10, 24, 20, 36), Self.ink(49, 20, 50, 40, level: level)])))
+        #expect(result.leaks == leaks)
+    }
+
+    @Test
+    func stoppedSampleLeaksNothing() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")],
+                                     fields: [(kind: "price", text: "1", box: Self.box(10, 20, 50, 40))])
+        let stopped = EvalOutcome(stop: .verificationFailed, masks: [], finalText: [], seconds: 1,
+                                  luminance: Self.image([Self.ink(10, 24, 20, 36)]))
+        let result = Self.scored(sample, stopped)
+        #expect(result.leaks == 0)
+        #expect(result.leaksStrict == 0)
+        #expect(result.leaksByClass["pan"] == EvalLeakScore(total: 1, leaked: 0))
+        #expect(result.retention["price"]?.retained == 0)
+        #expect(result.retentionArea["price"]?.retained == 0)
+    }
+
+    // MARK: Retention (v2)
+
+    @Test
+    func coverOnBlankPaperInsideTheFieldKeepsIt() throws {
+        let field = Self.box(10, 20, 110, 40)
+        let sample = try Self.sample(fields: [(kind: "price", text: "1", box: field)])
+        let image = Self.image([Self.ink(62, 24, 64, 36), Self.ink(80, 24, 82, 36)])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 60, 40)], image))
+        #expect(result.retention["price"] == EvalScore(total: 1, retained: 1, ranged: 1))
+        #expect(result.retentionArea["price"] == EvalScore(total: 1, retained: 0, ranged: 1))
+    }
+
+    /// Ten strokes, one per character-width column (half the field's height). Covering one column covers exactly 10% of the ink,
+    /// so the share rule passes, and the column rule is what fails the field.
+    @Test
+    func coveringOneCharacterColumnLosesTheField() throws {
+        let field = Self.box(10, 20, 110, 40)
+        let sample = try Self.sample(fields: [(kind: "price", text: "1", box: field)])
+        let strokes = (0..<10).map { Self.ink(15 + 10 * $0, 23, 17 + 10 * $0, 37) }
+        let result = Self.scored(sample, Self.judged([Self.box(20, 20, 30, 40)], Self.image(strokes)))
+        #expect(result.retention["price"]?.retained == 0)
+    }
+
+    @Test
+    func itemCodeIsCutOffTheItemRange() throws {
+        // The text has 15 characters, the first 13 of them the code, so the name starts at 13 / 15 of the box (x 96.67).
+        let sample = try Self.sample(fields: [(kind: "item", text: "4901234567890 茶", box: Self.box(10, 20, 110, 40))])
+        let image = Self.image([Self.ink(105, 23, 107, 37)])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 97, 40)], image))
+        #expect(result.retention["item"]?.retained == 1)
+        #expect(result.retentionArea["item"]?.retained == 0)
+        #expect(result.itemCodes == EvalCodeSummary(long: 1, longCovered: 1, short: 0, shortCovered: 0))
+    }
+
+    @Test
+    func trailingItemCodeIsCutOffTheItemRangeToo() throws {
+        // The name is "茶 " (weight 3 of 16); the 13-digit code after it is cut off the right end.
+        let sample = try Self.sample(fields: [(kind: "item", text: "茶 4901234567890", box: Self.box(10, 20, 110, 40))])
+        let result = Self.scored(sample, Self.judged([Self.box(29, 20, 110, 40)], Self.image([Self.ink(15, 23, 17, 37)])))
+        #expect(result.retention["item"]?.retained == 1)
+        #expect(result.retentionArea["item"]?.retained == 0)
+        #expect(result.itemCodes == EvalCodeSummary(long: 1, longCovered: 1, short: 0, shortCovered: 0))
+    }
+
+    /// The GT cuts an item's box by character count, not by width: `ingcrowd_to_gt.py` gives the name the span `(0, len(name))`
+    /// of `len(text)`. With a full-width character in the line, a width rule would start the name at 13 / 20 of the box instead of
+    /// 13 / 17. The stroke at x 78 lies in the name under the width rule and in the code under the character rule.
+    @Test
+    func itemRangeIsCutByCharacterCountAsTheGroundTruthIs() throws {
+        let sample = try Self.sample(fields: [(kind: "item", text: "4901234567890 茶茶茶", box: Self.box(10, 20, 110, 40))])
+        let image = Self.image([Self.ink(78, 23, 80, 37), Self.ink(95, 23, 97, 37), Self.ink(105, 23, 107, 37)])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 80, 40)], image))
+        #expect(result.retention["item"]?.retained == 1)
+    }
+
+    @Test
+    func itemCodeCutFollowsTheCharacterCount() {
+        let box = Self.box(10, 20, 110, 40)
+        let cut = EvalItemCut(text: "4901234567890 茶茶茶", box: box)
+        // Seventeen characters, of which the first 13 are the code: the name starts at 13 / 17 of the box.
+        #expect(abs(cut.name.minX - (box.minX + box.width * 13 / 17)) < 1e-12)
+        #expect(cut.codes.map(\.digits) == [13])
+    }
+
+    @Test(arguments: [("12345678 茶", 1, 0), ("1234567 茶", 0, 0)])
+    func eightDigitsMakeACodeAndSevenDoNot(text: String, short: Int, long: Int) throws {
+        let sample = try Self.sample(fields: [(kind: "item", text: text, box: Self.box(10, 20, 110, 40))])
+        let result = Self.scored(sample, Self.judged([], Self.image([Self.ink(95, 23, 97, 37)])))
+        #expect(result.itemCodes.short == short)
+        #expect(result.itemCodes.long == long)
+        #expect(result.itemCodes.shortCovered == 0)
+    }
+
+    // MARK: Report, baseline and ink self-check
+
+    @Test
+    func inkSelfCheckCountsSensitiveRegionsAndBoxedFieldsWithInk() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan"), (Self.box(60, 20, 100, 40), "phone")],
+                                     fields: [(kind: "price", text: "1", box: Self.box(10, 20, 50, 40))])
+        let result = Self.scored(sample, Self.judged([], Self.image([Self.ink(10, 24, 20, 36)])))
+        let check = try #require(result.inkSelfCheck)
+        #expect(check.sensitive == EvalInkCount(total: 2, detected: 1))
+        #expect(check.fields["price"] == EvalInkCount(total: 1, detected: 1))
+    }
+
+    @Test
+    func inkSelfCheckIsAbsentWithoutLuminance() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        #expect(Self.scored(sample, Self.judged([], nil)).inkSelfCheck == nil)
+    }
+
+    @Test
+    func newLeaksAreRegionsThatWereNotLeakingInTheBaseline() throws {
+        let baseline = try EvalBaseline.decode(Data(#"""
+        {"perSample": [{"file": "a.jpg", "regions": [
+          {"index": 0, "sensitiveClass": "pan", "kind": "covered"},
+          {"index": 1, "sensitiveClass": "phone", "kind": "leak_unmasked"}]}]}
+        """#.utf8))
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan"), (Self.box(60, 20, 100, 40), "phone")])
+        var accumulator = EvalAccumulator()
+        accumulator.add(sample, Self.judged([], nil))
+        let result = accumulator.finish(baseline: baseline)
+        #expect(result.leaks == 2)
+        #expect(result.newLeaks == 1)
+        #expect(result.newLeakRegions == [EvalNewLeak(file: "a.jpg", index: 0, sensitiveClass: "pan")])
+        #expect(result.gates["newLeaks"] == false)
+        #expect(result.failedGates.contains("newLeaks"))
+    }
+
+    @Test
+    func newLeaksAreAbsentWithoutABaseline() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")])
+        let result = Self.scored(sample, Self.judged([], nil))
+        #expect(result.newLeaks == nil)
+        #expect(result.gates["newLeaks"] == nil)
+    }
+
+    @Test
+    func baselineWithoutPerSampleRecordsIsRefused() {
+        #expect(throws: (any Error).self) { try EvalBaseline.decode(Data(#"{"leaks": 0}"#.utf8)) }
+    }
+
+    @Test
+    func perSampleRecordsCarryClassesAndKindsButNoCoordinatesOrText() throws {
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan")],
+                                     fields: [(kind: "total", text: "SECRETTOTAL", box: nil)])
+        var accumulator = EvalAccumulator()
+        accumulator.add(sample, Self.judged([], nil, text: ["SECRETTOTAL"]))
+        let encoded = try JSONEncoder().encode(accumulator.finish(includeSamples: true))
+        let text = try #require(String(data: encoded, encoding: .utf8))
+        #expect(text.contains(#""regions""#))
+        #expect(text.contains(#""kind":"leak_unverifiable""#))
+        #expect(!text.contains("SECRETTOTAL"))
+        #expect(!text.contains(#""box""#))
+    }
+
+    // MARK: Safety properties over random boxes, masks and pixels
+
+    private struct SplitMix {
+        var state: UInt64
+
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+
+        mutating func unit() -> Double {
+            Double(next() >> 11) / Double(1 << 53)
+        }
+
+        mutating func int(_ range: ClosedRange<Int>) -> Int {
+            range.lowerBound + Int(next() % UInt64(range.count))
+        }
+    }
+
+    private static func randomRect(_ random: inout SplitMix) -> CGRect {
+        let x = random.unit() * 0.9
+        let y = random.unit() * 0.9
+        let width = 0.02 + random.unit() * 0.5
+        let height = 0.02 + random.unit() * 0.5
+        return CGRect(x: x, y: y, width: min(width, 1 - x), height: min(height, 1 - y))
+    }
+
+    @Test
+    func safetyPropertiesHoldForRandomBoxesMasksAndPixels() {
+        var random = SplitMix(state: 548)
+        var marginOnly = 0
+        var partial = 0
+        for iteration in 0..<2000 {
+            let width = random.int(16...48)
+            let height = random.int(16...48)
+            let paper = random.int(190...250)
+            var values = [UInt8](repeating: UInt8(paper), count: width * height)
+            for index in values.indices where random.unit() < 0.05 {
+                values[index] = UInt8(max(0, paper - random.int(0...80)))
+            }
+            let luminance = EvalLuminance(width: width, height: height, values: values)!
+            let box = Self.randomRect(&random)
+            let masks = (0..<random.int(0...3)).map { _ in Self.randomRect(&random) }
+
+            let covered = EvalGeometry.covered(box, by: masks)
+            let map = EvalInkMap(luminance: luminance, masks: masks)
+            let kind = EvalAccumulator.classify(box, strictlyCovered: covered, map)
+            // Property 1: a v2 leak is always a v1 leak.
+            #expect(!kind.isLeak || !covered, "v2 leak without a v1 leak at \(iteration)")
+            // Property 2: a v1 leak that v2 does not count has fewer than 3 uncovered ink pixels.
+            if !covered {
+                if let rect = EvalInkMap.pixelRect(of: box, in: luminance) {
+                    let residual = map.stats(of: rect).residual
+                    if kind.isLeak {
+                        partial += 1
+                    } else {
+                        marginOnly += 1
+                        #expect(residual < EvalInk.minPixels, "margin-only with \(residual) ink pixels at \(iteration)")
+                    }
+                }
+            } else {
+                #expect(kind == .covered, "covered by v1 but classified as \(kind) at \(iteration)")
+            }
+        }
+        // The properties must have been exercised, not passed vacuously.
+        #expect(marginOnly > 0)
+        #expect(partial > 0)
+    }
 }
