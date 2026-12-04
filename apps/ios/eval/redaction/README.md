@@ -32,8 +32,10 @@
 
 - macOS: `swift run --package-path apps/ios -c release km-receipt-redaction-eval apps/ios/eval/redaction/c-attack/images apps/ios/eval/redaction/c-attack/gt.json --diagnostics --per-sample`（D は `d-synthetic` に替える）。終了コードは合格判定どおり（不合格で 1）。
 - 新しい漏れの数え方: `--baseline 旧レポート.json` を足すと、旧レポートで漏れていなかった GT の領域が今漏れた件数（`newLeaks`）と、その領域（ファイル名・領域番号・種類）を出す。旧レポートは `--per-sample` 付きで出したものが要る。指標の定義は [API_LAYER.md の「レシートのマスキング評価」](../../docs/API_LAYER.md)。
+- Δ の校正（A で一度だけ、Mac で）: `swift run --package-path apps/ios -c release km-receipt-redaction-eval <A の画像> <A の gt.json> --calibrate-ink KNOWN.json`。`KNOWN.json` は `{"none": [{"file": "...", "index": 0}], "unresolved": [...]}` の形で、Mac の中だけに置く（リポジトリに入れない）。出力は採点レポートとは別の JSON で、ゲートは判定しない。Δ* の決め方と出力の項目は [API_LAYER.md の「Δ の校正」](../../docs/API_LAYER.md)。Δ* が決まったら `EvalInk.delta` を変える別の PR を出し、そのコミット・日付・`knownSHA256` をコメントに書く。
+- 基準値の取り直し: 基準値（`--per-sample` 付きの報告）は `inkParameters` が一致するものだけ `--baseline` に渡せる。定数を変えたら、A・B を測り直す。
 - CI: `swift test --package-path .` の中で E が走り、C と D は `KMRedactionEvalBaselineTests` が実際の検出に通して報告を標準出力に `REDACTION-EVAL-BASELINE` つきで出す。基準値が不合格なのは設計どおりなので、この報告はまだ合否を断言しない。ただしインクの自己点検は断言する（C の `sensitive` が 72/72、D が 4/4 でインクを検出すること）。規則が合格基準を満たしたら、報告の断言も足す。
-- Linux: GT の読み込み・採点・インクの計算（`EvalKit` の Foundation と CoreGraphics の矩形だけの部分）は Swift 6.2.1 の Linux ツールチェーンでビルドでき、採点のテストが通ることを 2026-12-04 に確認した。E と合成セットの整合は `KakeiMatchCore` を読むため、この確認の対象外。画像の復号（ImageIO）と Vision を使う部分は macOS だけ。
+- Linux: GT の読み込み・採点・インクの計算・校正の計算（`EvalKit` の Foundation と CoreGraphics の矩形だけの部分）は Swift 6.2.1 の Linux ツールチェーンでビルドでき、採点・校正のテストが通ることを 2026-12-04 に確認した。E と合成セットの整合は `KakeiMatchCore` を読むため、この確認の対象外。画像の復号（ImageIO）と Vision を使う部分は macOS だけ。
 
 ## IngCrowd（A・B）
 

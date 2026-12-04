@@ -67,6 +67,25 @@ public struct EvalLeakScore: Codable, Equatable, Sendable {
     public var leaked = 0
 }
 
+/// The constants the ink measurement ran with. A baseline report is only comparable when these match (design §1.4).
+public struct EvalInkParameters: Codable, Equatable, Sendable {
+    public let delta: Int
+    public let minDepth: Int
+    public let depthShare: Double
+    public let paperPercentile: Double
+    public let inkPercentile: Double
+    public let minPixels: Int
+
+    public init(delta: Int, minDepth: Int, depthShare: Double, paperPercentile: Double, inkPercentile: Double, minPixels: Int) {
+        self.delta = delta
+        self.minDepth = minDepth
+        self.depthShare = depthShare
+        self.paperPercentile = paperPercentile
+        self.inkPercentile = inkPercentile
+        self.minPixels = minPixels
+    }
+}
+
 /// How many regions the ink measurement looked at, and how many of them showed ink.
 public struct EvalInkCount: Codable, Equatable, Sendable {
     public var total = 0
@@ -196,6 +215,8 @@ public struct EvalReport: Codable, Equatable, Sendable {
     public var itemCodes = EvalCodeSummary()
     /// Whether the ink measurement finds ink in the sensitive regions and boxed fields; nil without the images' luminance.
     public var inkSelfCheck: EvalInkSelfCheck?
+    /// The ink constants this report was measured with (design §1.4). A baseline must carry the same ones.
+    public var inkParameters = EvalInk.parameters
     /// Leaking regions that were not leaking in the baseline report; nil without `--baseline`.
     public var newLeaks: Int?
     public var newLeakRegions: [EvalNewLeak]?
@@ -219,9 +240,11 @@ public struct EvalBaseline: Sendable {
 
     private let leaking: Set<Key>
 
-    /// Throws when the report has no per-sample records (it must come from a run with `--per-sample`).
+    /// Throws when the report has no per-sample records (it must come from a run with `--per-sample`), or when it was measured
+    /// with other ink constants or without them: its leaks would then mean something else.
     public static func decode(_ data: Data) throws -> EvalBaseline {
         let report = try JSONDecoder().decode(Report.self, from: data)
+        guard report.inkParameters == EvalInk.parameters else { throw CocoaError(.fileReadCorruptFile) }
         var leaking = Set<Key>()
         for sample in report.perSample {
             for region in sample.regions where EvalRegionKind(rawValue: region.kind)?.isLeak == true {
@@ -237,6 +260,7 @@ public struct EvalBaseline: Sendable {
     }
 
     private struct Report: Decodable {
+        let inkParameters: EvalInkParameters
         let perSample: [Sample]
 
         struct Sample: Decodable {
@@ -402,14 +426,11 @@ public struct EvalAccumulator: Sendable {
     }
 
     /// The kind of a sensitive region (design §1.2). `strictlyCovered` is the v1 answer: no point of the box is uncovered.
-    /// Without ink (no luminance, or too little ink in the box) the v1 answer stands, so a region is never passed on no evidence.
+    /// Where the range cannot be judged by ink (§1.1), the v1 answer stands, so a region is never passed on no evidence.
     static func classify(_ box: CGRect, strictlyCovered: Bool, _ map: EvalInkMap?) -> EvalRegionKind {
         if strictlyCovered { return .covered }
-        guard let map, let rect = EvalInkMap.pixelRect(of: box, in: map.luminance) else { return .leakUnverifiable }
-        let stats = map.stats(of: rect)
-        if stats.ink < EvalInk.minPixels { return .leakUnverifiable }
-        if stats.residual < EvalInk.minPixels { return .marginOnly }
-        return stats.masked ? .leakPartial : .leakUnmasked
+        guard let map, let rect = EvalInkMap.rangePixelRect(of: box, in: map.luminance) else { return .leakUnverifiable }
+        return map.profile(of: rect).kind(EvalInk.delta)
     }
 
     /// Whether a boxed field is kept (design §1.3). An item is judged by its name: the codes at either end are cut off and reported apart.
@@ -431,11 +452,11 @@ public struct EvalAccumulator: Sendable {
     }
 
     /// Whether the masks leave a range kept: at most 10% of its ink covered, and no column (half the range's height wide) more than half covered.
-    /// A range with too little ink is judged by the area rule (v1) instead, and counted as such.
+    /// A range that cannot be judged by ink is judged by the area rule (v1) instead, and counted as such.
     private mutating func judgePiece(_ piece: CGRect, kind: String, _ map: EvalInkMap?, _ masks: [CGRect]) -> Bool {
-        if let map, let rect = EvalInkMap.pixelRect(of: piece, in: map.luminance) {
+        if let map, let rect = EvalInkMap.rangePixelRect(of: piece, in: map.luminance) {
             let stats = map.stats(of: rect)
-            if stats.ink >= EvalInk.minPixels {
+            if stats.detectable {
                 return stats.covered * 100 <= EvalInk.maxCoveredPercent * stats.ink && !stats.columnFailed
             }
         }
@@ -446,8 +467,8 @@ public struct EvalAccumulator: Sendable {
     private mutating func recordSelfCheck(_ sample: EvalSample, _ map: EvalInkMap) {
         sawInk = true
         func detected(_ box: EvalBox) -> Bool {
-            guard let rect = EvalInkMap.pixelRect(of: box.rect, in: map.luminance) else { return false }
-            return map.stats(of: rect).ink >= EvalInk.minPixels
+            guard let rect = EvalInkMap.rangePixelRect(of: box.rect, in: map.luminance) else { return false }
+            return map.profile(of: rect).detectable(EvalInk.delta)
         }
         for region in sample.sensitive {
             selfCheck.sensitive.total += 1
