@@ -3570,6 +3570,680 @@
       "status": "decided",
       "note": "明細行に含まれる長い管理番号（IngCrowd にも実在）",
       "baseline": "pass"
+    },
+    {
+      "id": "a-01",
+      "group": "a_date_order",
+      "text": "2026/12/01(火)12:34",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "2026/12/01(火)12:34"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "日付・時刻が1語にくっつくと12桁に数えられていた（日付の誤隠し）"
+    },
+    {
+      "id": "a-02",
+      "group": "a_date_order",
+      "text": "2026/12/01(火)12:34:56",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "2026/12/01(火)12:34:56"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "秒つきの時刻"
+    },
+    {
+      "id": "a-03",
+      "group": "a_date_order",
+      "text": "2026/12/01(火)4111111111111111",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4111111111111111",
+          "class": "pan"
+        }
+      ],
+      "keep": [
+        "2026/12/01(火)"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "日付の後ろにくっついた 16 桁。16 桁だけを隠し、日付は残す"
+    },
+    {
+      "id": "a-04",
+      "group": "a_date_order",
+      "text": "2026/12/014111111111111111",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4111111111111111",
+          "class": "pan"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "日付の後ろに曜日がなく 16 桁がくっつく。完全な日付にならないので、語全体で 12 桁以上として隠す（安全側）"
+    },
+    {
+      "id": "a-05",
+      "group": "a_date_order",
+      "text": "12:34(火)12345678901234",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "12345678901234",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [
+        "12:34"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "時刻の後ろに曜日と 14 桁。時刻は残し、数字だけを隠す"
+    },
+    {
+      "id": "a-06",
+      "group": "a_date_order",
+      "text": "2026/13/01(火)4111111111111111",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4111111111111111",
+          "class": "pan"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "月が 13 で完全な日付にならない。語全体で判定し、16 桁を隠す（範囲外の値を日付として除かない）"
+    },
+    {
+      "id": "a-07",
+      "group": "a_date_order",
+      "text": "2026/11/24(火)0312345678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "0312345678",
+          "class": "phone"
+        }
+      ],
+      "keep": [
+        "2026/11/24(火)"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "日付の後ろの 10 桁（0 で始まる）だけを 8〜11 桁の規則で隠す"
+    },
+    {
+      "id": "a-08",
+      "group": "a_date_order",
+      "text": "2026/12/01(火)12:34 03-1234-5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "03-1234-5678",
+          "class": "phone"
+        }
+      ],
+      "keep": [
+        "2026/12/01(火)12:34"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "日付・時刻と電話が別の語。日付は残し、電話だけを隠す"
+    },
+    {
+      "id": "b-01",
+      "group": "b_mixed_token",
+      "text": "ORGANIC4111111111111111",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4111111111111111",
+          "class": "pan"
+        }
+      ],
+      "keep": [
+        "ORGANIC"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "英字の品目名にくっついた 16 桁。数字だけを隠し、品目名は残す"
+    },
+    {
+      "id": "b-02",
+      "group": "b_mixed_token",
+      "text": "りんご1234567890123",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234567890123",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [
+        "りんご"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "日本語の品目名にくっついた 13 桁。数字だけを隠す"
+    },
+    {
+      "id": "b-03",
+      "group": "b_mixed_token",
+      "text": "JAN4904043807922",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4904043807922",
+          "class": "barcode"
+        }
+      ],
+      "keep": [
+        "JAN"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "JAN の接頭辞つき 13 桁。数字だけを隠す"
+    },
+    {
+      "id": "b-04",
+      "group": "b_mixed_token",
+      "text": "店舗A12345678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "12345678",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [
+        "店舗A"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "8 桁の数字が英字・仮名の語にくっつく。数字だけを隠す"
+    },
+    {
+      "id": "b-05",
+      "group": "b_mixed_token",
+      "text": "会員番号ABC1234567890",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "ABC1234567890",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "会員番号のラベルの値は、混ざった語でも値全体を隠す（安全側の否定ケース）"
+    },
+    {
+      "id": "c-01",
+      "group": "c_phone_label",
+      "text": "電話:1234",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234",
+          "class": "phone"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "電話のラベルの後ろの短い番号"
+    },
+    {
+      "id": "c-02",
+      "group": "c_phone_label",
+      "text": "電話：5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "5678",
+          "class": "phone"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "全角コロンの電話ラベル"
+    },
+    {
+      "id": "c-03",
+      "group": "c_phone_label",
+      "text": "℡ 1234",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234",
+          "class": "phone"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "℡ のラベルと値"
+    },
+    {
+      "id": "c-04",
+      "group": "c_phone_label",
+      "text": "電話注文 1234",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "電話注文"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "電話で始まる別の語（区切りがない）はラベルにしない"
+    },
+    {
+      "id": "c-05",
+      "group": "c_phone_label",
+      "text": "TELEVISION 1234",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "TELEVISION"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "TEL で始まる品目名はラベルにしない（既存の TEL と同じ）"
+    },
+    {
+      "id": "d-01",
+      "group": "d_phone_extent",
+      "text": "¥03-1234-5678-9",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "03-1234-5678-9",
+          "class": "phone"
+        }
+      ],
+      "keep": [
+        "¥"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "電話の一致の後ろに「-9」が続く。連続の端まで隠す"
+    },
+    {
+      "id": "d-02",
+      "group": "d_phone_extent",
+      "text": "@03-1234-5678-9",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "03-1234-5678-9",
+          "class": "phone"
+        }
+      ],
+      "keep": [
+        "@"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "@ の後ろの電話と、続く「-9」"
+    },
+    {
+      "id": "d-03",
+      "group": "d_phone_extent",
+      "text": "123-4567-8円",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "123-4567-8",
+          "class": "postal"
+        }
+      ],
+      "keep": [
+        "円"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "郵便番号の一致の後ろに「-8」が続く。連続の端まで隠し、円は残す"
+    },
+    {
+      "id": "d-04",
+      "group": "d_phone_extent",
+      "text": "〒123-4567-8 東京",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "123-4567-8",
+          "class": "postal"
+        }
+      ],
+      "keep": [
+        "東京"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "連続が空白で切れるので、後ろの語は延ばさない"
+    },
+    {
+      "id": "e-01",
+      "group": "e_phone_date",
+      "text": "2026/11/09 03-1234-5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "03-1234-5678",
+          "class": "phone"
+        }
+      ],
+      "keep": [
+        "2026/11/09"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "日付の日（09）と電話の市外局番が空白をまたいで1つの電話に見えていた"
+    },
+    {
+      "id": "e-02",
+      "group": "e_phone_date",
+      "text": "R8.11.09 090-1234-5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "090-1234-5678",
+          "class": "phone"
+        }
+      ],
+      "keep": [
+        "R8.11.09"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "和暦の日付の後ろの携帯番号"
+    },
+    {
+      "id": "e-03",
+      "group": "e_phone_date",
+      "text": "2026/11/09 TEL 03-1234-5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "03-1234-5678",
+          "class": "phone"
+        }
+      ],
+      "keep": [
+        "2026/11/09"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "TEL のラベルがあり、日付の後ろに続く電話"
+    },
+    {
+      "id": "f-01",
+      "group": "f_reg_format",
+      "text": "登録番号 T1234-5678-9012-3",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "T1234-5678-9012-3"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "ハイフン区切りの登録番号。ラベルのある行では残す"
+    },
+    {
+      "id": "f-02",
+      "group": "f_reg_format",
+      "text": "登録番号 T 1234-5678-9012-3",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "T 1234-5678-9012-3"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "T の後の空白つき登録番号"
+    },
+    {
+      "id": "f-03",
+      "group": "f_reg_format",
+      "text": "事業者登録番号 T1234-5678-9012-3",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "T1234-5678-9012-3"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "「事業者登録番号」も登録番号のラベルとして扱う"
+    },
+    {
+      "id": "f-04",
+      "group": "f_reg_format",
+      "text": "登録番号 T1234-5678-9012-34",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "T1234-5678-9012-34",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "14 桁は登録番号の形ではない。ラベルがあっても隠す（安全側）"
+    },
+    {
+      "id": "g-01",
+      "group": "g_reg_label",
+      "text": "登録番号 71234567890123",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "71234567890123"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "OCR で T が 7 に読まれた登録番号（ラベルあり）"
+    },
+    {
+      "id": "g-02",
+      "group": "g_reg_label",
+      "text": "登録番号 I1234567890123",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "I1234567890123"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "OCR で T が I に読まれた登録番号（ラベルあり）"
+    },
+    {
+      "id": "g-03",
+      "group": "g_reg_label",
+      "text": "登録番号 1234567890123",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "1234567890123"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "接頭辞のない 13 桁もラベルがあれば登録番号として残す"
+    },
+    {
+      "id": "g-04",
+      "group": "g_reg_label",
+      "text": "71234567890123",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "71234567890123",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "ラベルのない 7＋13 桁は登録番号と認めず隠す（安全側の否定ケース）"
+    },
+    {
+      "id": "g-05",
+      "group": "g_reg_label",
+      "text": "会員番号 T1234 5678 9012 3",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "T1234 5678 9012 3",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "会員番号のラベルの値が空白で区切られた T＋13 桁。値全体を隠す（安全側の否定ケース）"
+    },
+    {
+      "id": "g-06",
+      "group": "g_reg_label",
+      "text": "会員番号:T1234567890123",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "T1234567890123",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "会員番号のラベルの値の T＋13 桁（安全側の否定ケース）"
+    },
+    {
+      "id": "safe-01",
+      "group": "safety_negative",
+      "text": "7 03-1234-5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "03-1234-5678",
+          "class": "phone"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "前に 1 桁の雑音がある電話の形は、電話だけを隠す"
+    },
+    {
+      "id": "g-07",
+      "group": "g_reg_label",
+      "text": "1234567890123",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234567890123",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "接頭辞のない 13 桁で、ラベルのない行は隠す（登録番号と認めない）"
+    },
+    {
+      "id": "g-08",
+      "group": "g_reg_label",
+      "text": "I1234567890123",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234567890123",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "OCR で T が I に読まれた 13 桁で、ラベルのない行は隠す（安全側の否定ケース）"
+    },
+    {
+      "id": "g-09",
+      "group": "g_reg_label",
+      "text": "登録番号 l1234567890123",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "l1234567890123"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "OCR で T が l に読まれた登録番号（ラベルあり）は残す"
+    },
+    {
+      "id": "f-05",
+      "group": "f_reg_format",
+      "text": "T1234-5678-9012-3",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "T1234-5678-9012-3"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "ラベルのない T＋13 桁（ハイフン区切り）は、きれいな登録番号の形として残す（reg-02 と同じ扱い）"
     }
   ]
 }

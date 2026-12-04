@@ -100,7 +100,7 @@ enum KMRedactionRules {
         let labelRect: CGRect
     }
 
-    private static let singleTokenSensitiveLabelPattern = #"(?:会員(?:番号|No\.?|ID)|お客様(?:番号|No\.?|ID)|顧客(?:番号|No\.?|ID)|承認(?:番号|No\.?)|レシート(?:番号|No\.?)|端末(?:番号|No\.?|ID)|取引(?:番号|No\.?)|伝票(?:番号|No\.?)|口座(?:番号|No\.?)|カード番号|下4桁|電話番号|郵便番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])Card\s*(?:No\.?|Number|ID)|(?<![A-Z])TEL(?![A-Z]))"#
+    private static let singleTokenSensitiveLabelPattern = #"(?:会員(?:番号|No\.?|ID)|お客様(?:番号|No\.?|ID)|顧客(?:番号|No\.?|ID)|承認(?:番号|No\.?)|レシート(?:番号|No\.?)|端末(?:番号|No\.?|ID)|取引(?:番号|No\.?)|伝票(?:番号|No\.?)|口座(?:番号|No\.?)|カード番号|下4桁|電話番号|電話(?=[:：#-])|℡|郵便番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])Card\s*(?:No\.?|Number|ID)|(?<![A-Z])TEL(?![A-Z]))"#
     private static let singleTokenExpiryLabelPattern = #"(?:有効期限|(?<![A-Z])EXP\.?(?![A-Z])|(?<![A-Z])VALID\s*THRU(?![A-Z])|期限)"#
     private static let anyLabelBodyPattern = "(?:" + singleTokenSensitiveLabelPattern + "|" + singleTokenExpiryLabelPattern + ")"
     private static let labelSeparator = #"[\h:：#-]*"#
@@ -122,9 +122,21 @@ enum KMRedactionRules {
     private static let namePattern = #"((?:[^\s:：]+[ 　])?[^\s:：]+)[ 　]*([様殿])(?=\s|$)"#
     private static let maskedPanSinglePattern = #"(?:[*＊Xx●•・·○◎■□◦°※+=~_.]{4,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_.]+)*|[*＊Xx●•・·○◎■□◦°※+=~_.]{2,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_.]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
 
-    private static let registrationPattern = #"(?<![A-Z0-9])T[ -]?\d{13}(?!\d)"#
+    /// A registration number: `T` followed by exactly 13 digits, with optional spaces or hyphens between the digits.
+    private static let registrationPattern = #"(?<![A-Z0-9])T[ -]?\d(?:[ -]?\d){12}(?![ -]?\d)"#
+    /// On a line with a registration label, an OCR-broken `T` (7, I, 1, l or D) or no prefix at all also counts.
+    private static let labelledRegistrationPattern = #"(?<![A-Z0-9])[T7I1lD]?[ -]?\d(?:[ -]?\d){12}(?![ -]?\d)"#
+    private static let registrationLabels = ["登録番号", "適格請求書"]
 
-    private static let fullDateTimePattern = #"(?i)^(?:(?<!\d)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)|\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日)(?:\s*[\(（][月火水木金土日][\)）])?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?$"#
+    /// Full dates and times, with the value ranges that make them real: a pattern's checked groups must be in range.
+    private static let dateTimeSources: [(pattern: String, checks: [(group: Int, values: ClosedRange<Int>)])] = [
+        (#"(?<!\d)(\d{2,4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
+        (#"(\d{2,4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
+        (#"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{2,4})(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...12), (2, 1...31)]),
+        (#"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)"#, [(1, 0...29), (2, 0...59), (3, 0...59)]),
+        (#"(?i)(?<![A-Za-z])(?:令和|平成|昭和|R|H|S)\s*(\d{1,2})\s*[./年]\s*(\d{1,2})\s*[./月]\s*(\d{1,2})日?(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...99), (2, 1...12), (3, 1...31)]),
+        (#"(?<!\d)(\d{1,2})時(\d{1,2})分"#, [(1, 0...29), (2, 0...59)]),
+    ]
     private static let protectedPatterns = [
         #"(?i)(?<!\d)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?i)(?<!\d)\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
@@ -189,8 +201,10 @@ enum KMRedactionRules {
 
         found += priorityOneRanges(in: text, normalized: norm, tokens: tokens, includeTokenSpans: true).map(\.range)
 
-        // 3. Priority 2: Registration number (T + 13 digits on raw normalized text)
-        let regRanges = matches(registrationPattern, in: norm).compactMap { Range($0, in: text) }
+        // 3. Priority 2: Registration number (recognized only on a line with a registration label)
+        let regRanges = registrationRanges(
+            in: norm, labelled: hasRegistrationLabel(norm), sensitiveLabelled: !labelMatches.isEmpty
+        ).compactMap { Range($0, in: text) }
 
         // 4. Priority 3: Protected ranges (dates, times, prices, quantities)
         let protectedRanges = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: text) }
@@ -203,24 +217,24 @@ enum KMRedactionRules {
             if found.contains(where: { overlaps($0, token.rawRange) }) { continue }
             if regRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
 
-            if token.normalizedText.range(of: fullDateTimePattern, options: .regularExpression) != nil { continue }
-
-            let substituted = applyLookalikesIfNumericHeavy(token.normalizedText)
-            let digits = substituted.compactMap(\.wholeNumberValue)
-            if digits.count >= 12 {
-                found.append(token.rawRange)
-                continue
-            }
-
-            if protectedRanges.contains(where: { overlaps($0, token.rawRange) }) { continue }
-
-            if (8...11).contains(digits.count) {
-                if digits.first == 0 && (10...11).contains(digits.count) {
-                    found.append(token.rawRange)
-                } else if isItem && idx != rightmostPriceIdx {
+            for part in digitParts(in: token.normalizedText) {
+                let cover = coverRange(of: part, in: token, owner: text)
+                let isProtected = protectedRanges.contains(where: { overlaps($0, cover) })
+                if part.digits.count >= 12 {
+                    found.append(cover)
                     continue
-                } else {
-                    found.append(token.rawRange)
+                }
+
+                if isProtected { continue }
+
+                if (8...11).contains(part.digits.count) {
+                    if part.digits.first == 0 && (10...11).contains(part.digits.count) {
+                        found.append(cover)
+                    } else if isItem && idx != rightmostPriceIdx {
+                        continue
+                    } else {
+                        found.append(cover)
+                    }
                 }
             }
         }
@@ -285,6 +299,19 @@ enum KMRedactionRules {
             regionObservationLines.append(observationLine)
             regionRules.append(rule)
             maskedLineIndices.insert(lineIdx)
+        }
+
+        /// Masks a digit part: its own characters when the box of them is known, otherwise the whole token.
+        func maskDigits(_ lineIdx: Int, _ tokenIdx: Int, _ part: DigitPart, rule: KMRedactionRule) {
+            let tok = visualLines[lineIdx].tokens[tokenIdx]
+            if part.isWholeToken {
+                maskToken(lineIdx, tokenIdx, rule: rule)
+                return
+            }
+            let obs = observations[tok.obsIndex]
+            let box = obs.boxForRange(coverRange(of: part, in: tok, owner: obs.text)) ?? tok.rect
+            maskRect(lineIdx, box, observationLine: obs.boundingBox, rule: rule)
+            maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
         }
 
         // Priority 1A: Positional label binding (same-line right -> below -> above fallback)
@@ -422,12 +449,15 @@ enum KMRedactionRules {
             let isAboveFooter = footerStartIndex.map { lineIdx < $0 } ?? false
             let isItem = isAboveFooter && isItemLine(line, labelMatches: lineLabels[lineIdx])
             let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
+            let lineIsLabelled = hasRegistrationLabel(line.fullNormalizedText)
 
             for obsIdx in Set(line.tokens.map(\.obsIndex)) where allObsRegRanges[obsIdx] == nil {
                 let obs = observations[obsIdx]
                 let norm = normalized(obs.text)
                 guard norm.utf16.count == obs.text.utf16.count else { continue }
-                allObsRegRanges[obsIdx] = matches(registrationPattern, in: norm).compactMap { Range($0, in: obs.text) }
+                allObsRegRanges[obsIdx] = registrationRanges(
+                    in: norm, labelled: lineIsLabelled, sensitiveLabelled: !lineLabels[lineIdx].isEmpty
+                ).compactMap { Range($0, in: obs.text) }
                 allObsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
             }
 
@@ -435,24 +465,25 @@ enum KMRedactionRules {
                 if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
                 if (allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
 
-                if token.normalizedText.range(of: fullDateTimePattern, options: .regularExpression) != nil { continue }
-
-                let substituted = applyLookalikesIfNumericHeavy(token.normalizedText)
-                let digits = substituted.compactMap(\.wholeNumberValue)
-                if digits.count >= 12 {
-                    maskToken(lineIdx, tIdx, rule: .digitsGe12)
-                    continue
-                }
-
-                if (allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
-
-                if (8...11).contains(digits.count) {
-                    if digits.first == 0 && (10...11).contains(digits.count) {
-                        maskToken(lineIdx, tIdx, rule: .digitsLeadingZero10To11)
-                    } else if isItem && tIdx != rightmostPriceIdx {
+                let obs = observations[token.obsIndex]
+                for part in digitParts(in: token.normalizedText) {
+                    let cover = coverRange(of: part, in: token, owner: obs.text)
+                    let isProtected = (allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, cover) })
+                    if part.digits.count >= 12 {
+                        maskDigits(lineIdx, tIdx, part, rule: .digitsGe12)
                         continue
-                    } else {
-                        maskToken(lineIdx, tIdx, rule: .digits8To11)
+                    }
+
+                    if isProtected { continue }
+
+                    if (8...11).contains(part.digits.count) {
+                        if part.digits.first == 0 && (10...11).contains(part.digits.count) {
+                            maskDigits(lineIdx, tIdx, part, rule: .digitsLeadingZero10To11)
+                        } else if isItem && tIdx != rightmostPriceIdx {
+                            continue
+                        } else {
+                            maskDigits(lineIdx, tIdx, part, rule: .digits8To11)
+                        }
                     }
                 }
             }
@@ -764,9 +795,13 @@ enum KMRedactionRules {
             (.postal, postalPattern),
             (.maskedPanText, maskedPanSinglePattern),
         ]
+        // A phone number is looked for where dates and times are blanked out, so a date cannot start or extend a match.
+        let numberSource = replacingDateTimes(in: norm)
         for (rule, pattern) in textPatterns {
-            for r in matches(pattern, in: norm) {
-                if let sr = Range(r, in: raw) { result.append(RuleMatch(rule: rule, range: sr)) }
+            let source = rule == .phone ? numberSource : norm
+            for r in matches(pattern, in: source) {
+                let widened = (rule == .phone || rule == .postal) ? digitLikeRun(r, in: source) : r
+                if let sr = Range(widened, in: raw) { result.append(RuleMatch(rule: rule, range: sr)) }
             }
         }
 
@@ -1020,6 +1055,143 @@ enum KMRedactionRules {
 
     private static func overlaps(_ a: Range<String.Index>, _ b: Range<String.Index>) -> Bool {
         a.lowerBound < b.upperBound && b.lowerBound < a.upperBound
+    }
+
+    /// The part of a token that the digit rules judge: a run of characters left after its valid dates and times are taken out.
+    /// Offsets are characters into the token's text (after `applyLookalikesIfNumericHeavy`).
+    private struct DigitPart {
+        let lowerOffset: Int
+        let upperOffset: Int
+        let digits: [Int]
+        /// True when the part is the whole token (digits, hyphens and separators only, no date taken out): its mask is the token's box.
+        let isWholeToken: Bool
+    }
+
+    private static let digitSeparators: Set<Character> = ["-", "/", ".", ":", ","]
+
+    private static func isDigitOrSeparator(_ char: Character) -> Bool {
+        char.wholeNumberValue != nil || digitSeparators.contains(char)
+    }
+
+    private static func digitParts(in token: String) -> [DigitPart] {
+        let text = applyLookalikesIfNumericHeavy(token)
+        let chars = Array(text)
+        var removed = Array(repeating: false, count: chars.count)
+        for span in dateTimeSpans(in: text) {
+            let lower = text.distance(from: text.startIndex, to: span.lowerBound)
+            let upper = text.distance(from: text.startIndex, to: span.upperBound)
+            for offset in lower..<upper { removed[offset] = true }
+        }
+        let isWhole = !removed.contains(true) && chars.allSatisfy(isDigitOrSeparator)
+        var parts: [DigitPart] = []
+        var start = 0
+        while start < chars.count {
+            if removed[start] || !isDigitOrSeparator(chars[start]) {
+                start += 1
+                continue
+            }
+            var end = start
+            while end < chars.count && !removed[end] && isDigitOrSeparator(chars[end]) { end += 1 }
+            let digitOffsets = (start..<end).filter { chars[$0].wholeNumberValue != nil }
+            if let first = digitOffsets.first, let last = digitOffsets.last {
+                parts.append(DigitPart(
+                    lowerOffset: isWhole ? 0 : first,
+                    upperOffset: isWhole ? chars.count : last + 1,
+                    digits: digitOffsets.compactMap { chars[$0].wholeNumberValue },
+                    isWholeToken: isWhole
+                ))
+            }
+            start = end
+        }
+        return parts
+    }
+
+    /// The characters a part covers in its owner text, which is the text the token's range indexes into.
+    private static func coverRange(of part: DigitPart, in token: Token, owner: String) -> Range<String.Index> {
+        if part.isWholeToken { return token.rawRange }
+        let lower = owner.index(token.rawRange.lowerBound, offsetBy: part.lowerOffset, limitedBy: token.rawRange.upperBound)
+            ?? token.rawRange.lowerBound
+        let upper = owner.index(token.rawRange.lowerBound, offsetBy: part.upperOffset, limitedBy: token.rawRange.upperBound)
+            ?? token.rawRange.upperBound
+        return lower..<upper
+    }
+
+    /// The ranges in `text` of the full dates and times whose values are in range. Overlaps keep the earlier one.
+    private static func dateTimeSpans(in text: String) -> [Range<String.Index>] {
+        var spans: [Range<String.Index>] = []
+        let whole = NSRange(text.startIndex..., in: text)
+        for source in dateTimeSources {
+            guard let expression = try? NSRegularExpression(pattern: source.pattern) else { continue }
+            for match in expression.matches(in: text, range: whole) {
+                if let range = Range(match.range, in: text), groupsInRange(match, source.checks, in: text) {
+                    spans.append(range)
+                }
+            }
+        }
+        spans.sort { $0.lowerBound < $1.lowerBound }
+        var result: [Range<String.Index>] = []
+        for span in spans where result.last.map({ $0.upperBound <= span.lowerBound }) ?? true {
+            result.append(span)
+        }
+        return result
+    }
+
+    private static func groupsInRange(
+        _ match: NSTextCheckingResult,
+        _ checks: [(group: Int, values: ClosedRange<Int>)],
+        in text: String
+    ) -> Bool {
+        checks.allSatisfy { check in
+            let groupRange = match.range(at: check.group)
+            guard groupRange.location != NSNotFound else { return true }
+            guard let range = Range(groupRange, in: text), let value = Int(text[range]) else { return false }
+            return check.values.contains(value)
+        }
+    }
+
+    /// `text` with each valid date and time replaced by "_" for each character, so a number pattern cannot start or run inside a date.
+    private static func replacingDateTimes(in text: String) -> String {
+        let spans = dateTimeSpans(in: text)
+        guard !spans.isEmpty else { return text }
+        var chars = Array(text)
+        for span in spans {
+            let lower = text.distance(from: text.startIndex, to: span.lowerBound)
+            let upper = text.distance(from: text.startIndex, to: span.upperBound)
+            for offset in lower..<upper { chars[offset] = "_" }
+        }
+        let replaced = String(chars)
+        return replaced.utf16.count == text.utf16.count ? replaced : text
+    }
+
+    /// `match` widened over the digits, hyphens and lookalike characters on each side, so a number that runs past a match is covered too.
+    private static func digitLikeRun(_ match: NSRange, in text: String) -> NSRange {
+        guard let range = Range(match, in: text) else { return match }
+        var lower = range.lowerBound
+        while lower > text.startIndex, isDigitLike(text[text.index(before: lower)]) {
+            lower = text.index(before: lower)
+        }
+        var upper = range.upperBound
+        while upper < text.endIndex, isDigitLike(text[upper]) {
+            upper = text.index(after: upper)
+        }
+        return NSRange(lower..<upper, in: text)
+    }
+
+    private static func isDigitLike(_ char: Character) -> Bool {
+        char.wholeNumberValue != nil || char == "-" || lookalikeMap[char] != nil
+    }
+
+    /// Whether a line has a registration label, which is what lets a T-number count as a registration number.
+    private static func hasRegistrationLabel(_ lineText: String) -> Bool {
+        let compact = lineText.filter { !$0.isWhitespace }
+        return registrationLabels.contains { compact.contains($0) }
+    }
+
+    /// Registration-number matches in `norm`. A line dominated by another sensitive label (会員番号 and the like) takes none, so
+    /// that label's value stays hidden. Otherwise a clean T-number always counts, and a labelled line also takes a broken prefix.
+    private static func registrationRanges(in norm: String, labelled: Bool, sensitiveLabelled: Bool) -> [NSRange] {
+        if labelled { return matches(labelledRegistrationPattern, in: norm) }
+        return sensitiveLabelled ? [] : matches(registrationPattern, in: norm)
     }
 
     private static func covers(_ outer: Range<String.Index>, _ inner: Range<String.Index>) -> Bool {
