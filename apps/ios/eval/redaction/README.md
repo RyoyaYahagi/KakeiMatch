@@ -11,7 +11,7 @@
 | C | 安全性の攻撃セット（合成）43枚 | `c-attack/` | CI（`KMRedactionEvalBaselineTests`）、macOS の CLI |
 | C' | 実画像の余白に偽の機密を描き込む | 手元だけ | 未作成（S1 の対象外） |
 | D | 回帰セット。合成 37枚はここ、Costco の実写真は手元だけ | `d-synthetic/` | C と同じ |
-| E | 規則単体（Vision なし）274件 | `rule-cases.json` | CI（`KMRedactionRuleCasesTests`）、Linux でも実行できる |
+| E | 規則単体（Vision なし）277件 | `rule-cases.json` | CI（`KMRedactionRuleCasesTests`）、Linux でも実行できる |
 
 実画像とその GT はコミットしない。合成の画像に写っている店名・氏名・番号・URL はすべて架空。
 
@@ -24,7 +24,7 @@
 
 ## 規則単体の集合 E
 
-`rule-cases.json` の1件は OCR の1行（文字列・信頼度・行の種類）と、隠すべき部分（`mask`、種類つき）・残すべき部分（`keep`）。正解は GT の基準から書いたもので、現行規則の挙動ではない。現行規則（基準コミット `459cb9f`）の結果は `baseline`（`pass`・`leak`・`over_mask`・`both`）に記録してあり、テストは規則の挙動がこの値と一致することを確かめる。規則を変えると `baseline` の更新が差分に出るので、レビューで良くなったか悪くなったかが見える。`status: undecided` の5＋1件は GT の基準が決めていないため結果を断言しない。
+`rule-cases.json` の1件は OCR の1行（文字列・信頼度・行の種類）と、隠すべき部分（`mask`、種類つき）・残すべき部分（`keep`）。正解は GT の基準から書いたもので、現行規則の挙動ではない。現行規則（基準コミット `459cb9f`）の結果は `baseline`（`pass`・`leak`・`over_mask`・`both`）に記録してあり、テストは規則の挙動がこの値と一致することを確かめる。規則を変えると `baseline` の更新が差分に出るので、レビューで良くなったか悪くなったかが見える。`status: undecided` は `pan-16` の1件だけで、GT の基準が決めていないため結果を断言しない（カード番号が行をまたぐ片側。単独の行では桁数が足りない）。group が `undecided` の `undecided-01`〜`05` は status が `decided` で、baseline どおり断言している（品目行の 13 桁 JAN は隠す、利用者の決定 2026-12-04）。
 
 `lineKind` のうち現行規則が使うのは `after_label`（`afterLabel`）だけ。他は記録で、行の種類を入力にする規則が入ったときに使う。
 
@@ -34,7 +34,7 @@
 - 新しい漏れの数え方: `--baseline 旧レポート.json` を足すと、旧レポートで漏れていなかった GT の領域が今漏れた件数（`newLeaks`）と、その領域（ファイル名・領域番号・種類）を出す。旧レポートは `--per-sample` 付きで出したものが要る。指標の定義は [API_LAYER.md の「レシートのマスキング評価」](../../docs/API_LAYER.md)。
 - Δ の校正（A で一度だけ、Mac で）: `swift run --package-path apps/ios -c release km-receipt-redaction-eval <A の画像> <A の gt.json> --calibrate-ink KNOWN.json`。`KNOWN.json` は `{"none": [{"file": "...", "index": 0}], "unresolved": [...]}` の形で、Mac の中だけに置く（リポジトリに入れない）。出力は採点レポートとは別の JSON で、ゲートは判定しない。Δ* の決め方と出力の項目は [API_LAYER.md の「Δ の校正」](../../docs/API_LAYER.md)。Δ* が決まったら `EvalInk.delta` を変える別の PR を出し、そのコミット・日付・`knownSHA256` をコメントに書く。現在の Δ* = 48 の記録は、実行コミット `4efb32a`、2026-12-04、`knownSHA256` `8b3e673589cb4907a71273535d00097d425271d4ba2c9c3f3f8ad4018205e5ef`（[API_LAYER.md の「Δ の校正」](../../docs/API_LAYER.md) に同じ記録がある）。
 - 基準値の取り直し: 基準値（`--per-sample` 付きの報告）は `inkParameters` が一致するものだけ `--baseline` に渡せる。定数を変えたら、A・B を測り直す。
-- CI: `swift test --package-path .` の中で E が走り、C と D は `KMRedactionEvalBaselineTests` が実際の検出に通して報告を標準出力に `REDACTION-EVAL-BASELINE` つきで出す。基準値が不合格なのは設計どおりなので、この報告はまだ合否を断言しない。ただしインクの自己点検は断言する（C の `sensitive` が 72/72、D が 4/4 でインクを検出すること）。規則が合格基準を満たしたら、報告の断言も足す。
+- CI: `swift test --package-path .` の中で E が走り、C と D は `KMRedactionEvalBaselineTests` が実際の検出に通して報告を標準出力に `REDACTION-EVAL-BASELINE` つきで出す。基準値が不合格なのは設計どおりなので、この報告はまだ合否を断言しない。ただしインクの自己点検は断言する（C の `sensitive` が 72/72、D が 11/11 でインクを検出すること）。規則が合格基準を満たしたら、報告の断言も足す。
 - Linux: GT の読み込み・採点・インクの計算・校正の計算（`EvalKit` の Foundation と CoreGraphics の矩形だけの部分）は Swift 6.2.1 の Linux ツールチェーンでビルドでき、採点・校正のテストが通ることを 2026-12-04 に確認した。E と合成セットの整合は `KakeiMatchCore` を読むため、この確認の対象外。画像の復号（ImageIO）と Vision を使う部分は macOS だけ。
 
 ## 規則の発火記録
@@ -55,4 +55,4 @@
 ## 既知の限界
 
 - 停止理由は `KMVisionRedactor.StopReason` の6つ（`input_rejected`・`unreadable`・`residual_sensitive`・`pixel_gate_failed`・`oversize`・`detection_error`）を `EvalRunner` がそのまま写す。`verification_failed` は旧いレポートとの互換のために残っているが、いまは出ない。`--diagnostics` は、評価独自の OCR による信頼度（`ocrConfidence`）と、受け入れたパスの分布（`acceptedPassDistribution`）を足すだけで、停止理由には影響しない。
-- 登録番号（`T`＋13桁）と明細行の中の 13 桁の JAN は、GT の基準の「13〜19桁は隠す」と「明細行の品目コード・登録番号は残す」の両方に当たる。登録番号は残す側に決めてあり（C・D・E）、明細行の JAN は E の `undecided` に置いて断言していない。PR-3（#548）の裁定: きれいな T＋13 桁は、ラベルの有無にかかわらず残す（会員番号などに支配された行を除く）。接頭辞が崩れた形（7・I・1・l・D）と接頭辞のない 13 桁は、同じ行に `登録番号`／`適格請求書` のラベルがあるときだけ残す。品目行の 13 桁 JAN は隠す（利用者の決定、2026-12-04）。
+- 登録番号（`T`＋13桁）と明細行の中の 13 桁の JAN は、GT の基準の「13〜19桁は隠す」と「明細行の品目コード・登録番号は残す」の両方に当たる。登録番号は残す側に決めてあり（C・D・E）、明細行の JAN は E の `undecided-01`・`02`・`05`（status は decided）で「隠す」と断言している。PR-3（#548）の裁定: きれいな T＋13 桁は、ラベルの有無にかかわらず残す（会員番号などに支配された行を除く）。接頭辞が崩れた形（7・I・1・l・D）と接頭辞のない 13 桁は、同じ行に `登録番号`／`適格請求書` のラベルがあるときだけ残す。品目行の 13 桁 JAN は隠す（利用者の決定、2026-12-04）。
