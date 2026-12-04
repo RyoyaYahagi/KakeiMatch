@@ -75,6 +75,8 @@ public enum KMVisionRedactor {
         let medianCharHeight: CGFloat?
         /// The rule behind each entry of `regions`. A detector that gives no rules leaves it empty.
         let regionRules: [KMRedactionRule]
+        /// The text each region covers, in the same order as `regions`; empty when the detector gave none.
+        let regionTexts: [String]
 
         init(
             regions: [CGRect],
@@ -84,8 +86,10 @@ public enum KMVisionRedactor {
             protectedRegions: [CGRect] = [],
             regionObservationLines: [CGRect] = [],
             medianCharHeight: CGFloat? = nil,
-            regionRules: [KMRedactionRule] = []
+            regionRules: [KMRedactionRule] = [],
+            regionTexts: [String] = []
         ) {
+            self.regionTexts = regionTexts
             self.regions = regions
             self.lines = lines
             self.text = text
@@ -214,7 +218,7 @@ public enum KMVisionRedactor {
             lastRendered = rendered1
             attemptRules = maskRules
             ocrPasses = 2
-            let pass1 = try await detect(rendered1)
+            let pass1 = try await detect(rendered1, dropsCompleteDateTimes: true)
             if !pass1.readable {
                 let preview = try? encodeCleanJPEG(rendered1, width: rendered1.width, height: rendered1.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
@@ -242,7 +246,7 @@ public enum KMVisionRedactor {
             lastRendered = rendered2
             attemptRules = maskRules
             ocrPasses = 3
-            let pass2 = try await detect(rendered2)
+            let pass2 = try await detect(rendered2, dropsCompleteDateTimes: true)
             if !pass2.readable {
                 let preview = try? encodeCleanJPEG(rendered2, width: rendered2.width, height: rendered2.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
@@ -279,7 +283,7 @@ public enum KMVisionRedactor {
             lastRendered = rendered3
             attemptRules = maskRules
             ocrPasses = 4
-            let pass3 = try await detect(rendered3)
+            let pass3 = try await detect(rendered3, dropsCompleteDateTimes: true)
             if !pass3.readable {
                 let preview = try? encodeCleanJPEG(rendered3, width: rendered3.width, height: rendered3.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
@@ -414,6 +418,8 @@ public enum KMVisionRedactor {
         return true
     }
 
+    /// Adds each residual region as its own mask (padded as usual). A residual that an existing mask already covers adds nothing.
+    /// The union with a nearby mask is not taken: a bounding box of two masks also covers what lies between them.
     private static func expandMasksLocally(
         _ masks: inout [CGRect],
         _ maskRules: inout [Set<KMRedactionRule>],
@@ -423,8 +429,6 @@ public enum KMVisionRedactor {
         protected: [CGRect],
         defaultCharHeightPx: CGFloat?
     ) throws {
-        let width = CGFloat(image.width)
-        let height = CGFloat(image.height)
         for (index, region) in residualRegions.enumerated() {
             let paddedRegion = try padded(
                 region,
@@ -432,38 +436,7 @@ public enum KMVisionRedactor {
                 protected: protected,
                 defaultCharHeightPx: defaultCharHeightPx
             )
-            let hPx = effectiveCharHeightPx(for: region, imageHeight: height, defaultCharHeightPx: defaultCharHeightPx)
-            let nearDx = max(8.0, 0.5 * hPx) / width
-            let nearDy = max(8.0, 0.3 * hPx) / height
-
-            var bestIndex: Int?
-            var bestDistance = CGFloat.infinity
-            for (idx, existing) in masks.enumerated() {
-                let probe = existing.insetBy(dx: -nearDx, dy: -nearDy)
-                if probe.intersects(region) || probe.intersects(paddedRegion) {
-                    let dx = existing.midX - region.midX
-                    let dy = existing.midY - region.midY
-                    let dist = dx * dx + dy * dy
-                    if dist < bestDistance {
-                        bestDistance = dist
-                        bestIndex = idx
-                    }
-                }
-            }
-
-            if let idx = bestIndex {
-                let existing = masks[idx]
-                let merged = existing.union(paddedRegion)
-                if merged.equalTo(existing) {
-                    masks[idx] = try padded(
-                        existing,
-                        for: image,
-                        protected: protected,
-                        defaultCharHeightPx: defaultCharHeightPx
-                    )
-                } else {
-                    masks[idx] = merged
-                }
+            if let idx = masks.firstIndex(where: { $0.contains(paddedRegion) }) {
                 maskRules[idx].formUnion(residualRules[index])
             } else {
                 masks.append(paddedRegion)
@@ -472,7 +445,7 @@ public enum KMVisionRedactor {
         }
     }
 
-    private static func detect(_ image: CGImage) async throws -> Detection {
+    private static func detect(_ image: CGImage, dropsCompleteDateTimes: Bool = false) async throws -> Detection {
         var textRequest = RecognizeTextRequest()
         textRequest.recognitionLevel = .accurate
         textRequest.recognitionLanguages = [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "en-US")]
@@ -483,6 +456,7 @@ public enum KMVisionRedactor {
         var regionObservationLines = regions
         var lines = regions
         var regionRules = barcodes.map { _ in KMRedactionRule.barcode }
+        var regionTexts = barcodes.map { _ in "" }
         let ocrLines = observations.compactMap { observation -> KMOCRLineObservation? in
             guard let candidate = observation.topCandidates(1).first else { return nil }
             return KMOCRLineObservation(
@@ -500,6 +474,7 @@ public enum KMVisionRedactor {
         regionObservationLines.append(contentsOf: detected.regionObservationLines)
         lines.append(contentsOf: detected.lines)
         regionRules.append(contentsOf: detected.regionRules)
+        regionTexts.append(contentsOf: detected.regionTexts)
 
         // Fallback for masked PANs whose leading mask symbols (e.g. ●●●● or low-contrast ****)
         // were dropped by Vision OCR, leaving only the trailing 4-6 digits.
@@ -509,6 +484,17 @@ public enum KMVisionRedactor {
             regionObservationLines.append(prefix.observationLine)
             lines.append(prefix.observationLine)
             regionRules.append(.maskedPanInkPrefix)
+            regionTexts.append("")
+        }
+
+        // A residual that reads as a complete date (and time) is not sensitive: the same date, read again from the masked image,
+        // must not hide the line it sits on. Only residual passes drop it; the first detection keeps every region.
+        if dropsCompleteDateTimes {
+            let keep = regions.indices.filter { !KMRedactionRules.isCompleteDateTime(regionTexts[$0]) }
+            regionObservationLines = keep.map { regionObservationLines[$0] }
+            regionRules = keep.map { regionRules[$0] }
+            regionTexts = keep.map { regionTexts[$0] }
+            regions = keep.map { regions[$0] }
         }
 
         let protectedRegions = detected.protectedRegions.filter { rect in
@@ -523,7 +509,8 @@ public enum KMVisionRedactor {
             protectedRegions: protectedRegions,
             regionObservationLines: regionObservationLines,
             medianCharHeight: detected.medianCharHeight,
-            regionRules: regionRules
+            regionRules: regionRules,
+            regionTexts: regionTexts
         )
     }
 

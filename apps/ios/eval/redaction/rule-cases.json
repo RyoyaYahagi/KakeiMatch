@@ -4286,6 +4286,113 @@
       "status": "decided",
       "baseline": "pass",
       "note": "「事業者登録番号」のラベルで、空白区切りの T＋13 桁を残す"
+    },
+    {
+      "id": "h-01",
+      "group": "h_glued_date",
+      "text": "2026-12-0118:02",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "2026-12-0118:02"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "区切りのある日付の直後に時刻が続く（OCR が空白を落とした形）。日付と時刻は残す"
+    },
+    {
+      "id": "h-02",
+      "group": "h_glued_date",
+      "text": "2026/12/0112:34",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "2026/12/0112:34"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "スラッシュ区切りの日付の直後に時刻が続く"
+    },
+    {
+      "id": "h-03",
+      "group": "h_glued_date",
+      "text": "2026.12.01(火)18:02",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "2026.12.01(火)18:02"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "ドット区切り・曜日つきの日付と時刻"
+    },
+    {
+      "id": "h-04",
+      "group": "h_glued_date",
+      "text": "2026-12-0118:02:45",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "2026-12-0118:02:45"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "秒つきの時刻が続く連結形"
+    },
+    {
+      "id": "h-05",
+      "group": "h_glued_date",
+      "text": "2026-13-0118:02",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "2026-13-0118:02",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "月が 13 で完全な日付にならない連結形は、語全体を隠す（安全側の否定ケース）"
+    },
+    {
+      "id": "h-06",
+      "group": "h_glued_date",
+      "text": "20261301",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "20261301",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "月が 13 の 8 桁は日付として残さず、8〜11 桁の規則で隠す（安全側の否定ケース）"
+    },
+    {
+      "id": "h-07",
+      "group": "h_glued_date",
+      "text": "202612321802",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "202612321802",
+          "class": "txn_id"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "日が 32 の 12 桁は日時として残さず、12 桁以上の規則で隠す（安全側の否定ケース）"
     }
   ]
 }

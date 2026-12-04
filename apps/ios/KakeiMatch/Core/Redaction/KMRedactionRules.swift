@@ -44,6 +44,8 @@ struct KMRedactionDetection: Sendable {
     let lineTexts: [String]
     /// The rule behind each entry of `regions`, in the same order.
     let regionRules: [KMRedactionRule]
+    /// The text each entry of `regions` covers, in the same order; empty when the rule did not cover a whole piece of text.
+    var regionTexts: [String] = []
 }
 
 /// The rule that made a mask. Its raw value is the stable identifier written to diagnostics, so it never carries receipt text.
@@ -134,6 +136,8 @@ enum KMRedactionRules {
         (#"(\d{2,4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
         (#"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{2,4})(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...12), (2, 1...31)]),
         (#"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)"#, [(1, 0...29), (2, 0...59), (3, 0...59)]),
+        // A date written right against its time ("2026-12-0118:02"): the date is taken out, the time has four digits left.
+        (#"(?<!\d)(\d{2,4})[/.-](\d{1,2})[/.-](\d{1,2})(?=\d{1,2}:\d{2})"#, [(2, 1...12), (3, 1...31)]),
         (#"(?i)(?<![A-Za-z])(?:令和|平成|昭和|R|H|S)\s*(\d{1,2})\s*[./年]\s*(\d{1,2})\s*[./月]\s*(\d{1,2})日?(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...99), (2, 1...12), (3, 1...31)]),
         (#"(?<!\d)(\d{1,2})時(\d{1,2})分"#, [(1, 0...29), (2, 0...59)]),
     ]
@@ -277,6 +281,7 @@ enum KMRedactionRules {
         var regions: [CGRect] = []
         var regionObservationLines: [CGRect] = []
         var regionRules: [KMRedactionRule] = []
+        var regionTexts: [String] = []
         /// The characters left beside a partial digit mask. They are protected, so the padding of the mask does not take them.
         var partialRemainders: [CGRect] = []
         var maskedLineIndices = Set<Int>()
@@ -295,14 +300,16 @@ enum KMRedactionRules {
             regions.append(tok.rect)
             regionObservationLines.append(observations[tok.obsIndex].boundingBox)
             regionRules.append(rule)
+            regionTexts.append(tok.rawText)
             maskedLineIndices.insert(lineIdx)
             maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
         }
 
-        func maskRect(_ lineIdx: Int, _ rect: CGRect, observationLine: CGRect, rule: KMRedactionRule) {
+        func maskRect(_ lineIdx: Int, _ rect: CGRect, observationLine: CGRect, rule: KMRedactionRule, text: String = "") {
             regions.append(rect)
             regionObservationLines.append(observationLine)
             regionRules.append(rule)
+            regionTexts.append(text)
             maskedLineIndices.insert(lineIdx)
         }
 
@@ -315,8 +322,9 @@ enum KMRedactionRules {
                 return
             }
             let obs = observations[tok.obsIndex]
-            let box = obs.boxForRange(coverRange(of: part, in: tok, owner: obs.text)) ?? tok.rect
-            maskRect(lineIdx, box, observationLine: obs.boundingBox, rule: rule)
+            let cover = coverRange(of: part, in: tok, owner: obs.text)
+            let box = obs.boxForRange(cover) ?? tok.rect
+            maskRect(lineIdx, box, observationLine: obs.boundingBox, rule: rule, text: String(obs.text[cover]))
             maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
             let count = tok.rawText.count
             for (lower, upper) in [(0, part.lowerOffset), (part.upperOffset, count)] where lower < upper {
@@ -555,7 +563,8 @@ enum KMRedactionRules {
             unmaskedDigitCandidates: unmaskedDigitCandidates,
             medianCharHeight: medianCharHeight,
             lineTexts: lineTexts,
-            regionRules: regionRules
+            regionRules: regionRules,
+            regionTexts: regionTexts
         )
     }
 
@@ -1170,6 +1179,31 @@ enum KMRedactionRules {
         let upper = owner.index(token.rawRange.lowerBound, offsetBy: part.upperOffset, limitedBy: token.rawRange.upperBound)
             ?? token.rawRange.upperBound
         return lower..<upper
+    }
+
+    /// Anchored forms of a complete date or date and time that is the whole of a text, with the values checked. A form that
+    /// has no separators (`needsNoSpace`) is only taken for a text without spaces, so a date and a number after it do not pass as one.
+    private static let completeDateTimeSources: [(pattern: String, checks: [(group: Int, values: ClosedRange<Int>)], needsNoSpace: Bool)] = [
+        (#"^(\d{2,4})[/.-](\d{1,2})[/.-](\d{1,2})(?:[\(（][月火水木金土日][\)）])?(?:(\d{1,2}):(\d{2})(?::(\d{2}))?)?$"#,
+         [(2, 1...12), (3, 1...31), (4, 0...29), (5, 0...59), (6, 0...59)], false),
+        (#"^(\d{2,4})年(\d{1,2})月(\d{1,2})日(?:[\(（][月火水木金土日][\)）])?(?:(\d{1,2})時(\d{1,2})分)?$"#,
+         [(2, 1...12), (3, 1...31), (4, 0...29), (5, 0...59)], false),
+        (#"^(\d{4})(\d{2})(\d{2})$"#, [(2, 1...12), (3, 1...31)], true),
+        (#"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$"#, [(2, 1...12), (3, 1...31), (4, 0...29), (5, 0...59)], true),
+    ]
+
+    /// Whether `text` is one complete date, or a date and a time, whose values are in range (month 1–12, day 1–31, hour 0–29,
+    /// minute and second 0–59). Used for a residual region of a re-read image, which may read a date and its time without a space.
+    static func isCompleteDateTime(_ text: String) -> Bool {
+        let hasSpace = normalized(text).contains(where: \.isWhitespace)
+        let compact = normalized(text).filter { !$0.isWhitespace }
+        let whole = NSRange(compact.startIndex..., in: compact)
+        return completeDateTimeSources.contains { source in
+            guard !(source.needsNoSpace && hasSpace),
+                  let expression = try? NSRegularExpression(pattern: source.pattern),
+                  let match = expression.firstMatch(in: compact, range: whole) else { return false }
+            return groupsInRange(match, source.checks, in: compact)
+        }
     }
 
     /// The ranges in `text` of the full dates and times whose values are in range. Overlaps keep the earlier one.
