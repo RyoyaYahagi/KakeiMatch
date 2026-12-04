@@ -17,10 +17,10 @@ public struct EvalLuminance: Sendable, Equatable {
     }
 }
 
-/// The constants of the ink measurement (design §1.1 and §1.4). `delta` is provisional until the calibration on A sets it (§1.5).
+/// The constants of the ink measurement (design §1.1 and §1.4). `delta` is the calibration's Δ* on A (§1.5).
 enum EvalInk {
-    /// Least depth below the paper that counts as ink: Δ. Provisional at 16; the calibration on A (`--calibrate-ink`) decides it.
-    static let delta = 16
+    /// Least depth below the paper that counts as ink: Δ. 48 is Δ* of the calibration on A (`--calibrate-ink`, §1.5).
+    static let delta = 48
     /// A range whose depth is under this cannot be judged by ink: the paper's noise and the JPEG's are as deep as the ink.
     static let minDepth = 16
     /// The depth never exceeds this share of the range's own contrast, so faint print is still counted as ink.
