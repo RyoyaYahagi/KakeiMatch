@@ -443,10 +443,10 @@ struct KMRedactionEvalScoringTests {
 
     @Test
     func itemCodeIsCutOffTheItemRange() throws {
-        // The code is 13 digits of weight 1 each, the space is 1, the name is one full-width character of weight 2: the name starts at 13 / 16.
+        // The text has 15 characters, the first 13 of them the code, so the name starts at 13 / 15 of the box (x 96.67).
         let sample = try Self.sample(fields: [(kind: "item", text: "4901234567890 茶", box: Self.box(10, 20, 110, 40))])
-        let image = Self.image([Self.ink(95, 23, 97, 37), Self.ink(105, 23, 107, 37)])
-        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 92, 40)], image))
+        let image = Self.image([Self.ink(105, 23, 107, 37)])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 97, 40)], image))
         #expect(result.retention["item"]?.retained == 1)
         #expect(result.retentionArea["item"]?.retained == 0)
         #expect(result.itemCodes == EvalCodeSummary(long: 1, longCovered: 1, short: 0, shortCovered: 0))
@@ -460,6 +460,26 @@ struct KMRedactionEvalScoringTests {
         #expect(result.retention["item"]?.retained == 1)
         #expect(result.retentionArea["item"]?.retained == 0)
         #expect(result.itemCodes == EvalCodeSummary(long: 1, longCovered: 1, short: 0, shortCovered: 0))
+    }
+
+    /// The GT cuts an item's box by character count, not by width: `ingcrowd_to_gt.py` gives the name the span `(0, len(name))`
+    /// of `len(text)`. With a full-width character in the line, a width rule would start the name at 13 / 20 of the box instead of
+    /// 13 / 17. The stroke at x 78 lies in the name under the width rule and in the code under the character rule.
+    @Test
+    func itemRangeIsCutByCharacterCountAsTheGroundTruthIs() throws {
+        let sample = try Self.sample(fields: [(kind: "item", text: "4901234567890 茶茶茶", box: Self.box(10, 20, 110, 40))])
+        let image = Self.image([Self.ink(78, 23, 80, 37), Self.ink(95, 23, 97, 37), Self.ink(105, 23, 107, 37)])
+        let result = Self.scored(sample, Self.judged([Self.box(10, 20, 80, 40)], image))
+        #expect(result.retention["item"]?.retained == 1)
+    }
+
+    @Test
+    func itemCodeCutFollowsTheCharacterCount() {
+        let box = Self.box(10, 20, 110, 40)
+        let cut = EvalItemCut(text: "4901234567890 茶茶茶", box: box)
+        // Seventeen characters, of which the first 13 are the code: the name starts at 13 / 17 of the box.
+        #expect(abs(cut.name.minX - (box.minX + box.width * 13 / 17)) < 1e-12)
+        #expect(cut.codes.map(\.digits) == [13])
     }
 
     @Test(arguments: [("12345678 茶", 1, 0), ("1234567 茶", 0, 0)])
