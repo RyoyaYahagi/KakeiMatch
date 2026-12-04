@@ -88,14 +88,17 @@ struct EvalInkMap {
     }
 
     /// The pixels of a normalized box (origin at the bottom left), rounded outward the way the redactor rounds its masks.
+    /// The redactor rounds in its bottom-left space, so this does too, and only then counts the rows from the top.
+    /// Flipping first would let float error move an edge that sits on a whole pixel by one row.
     static func pixelRect(of box: CGRect, in luminance: EvalLuminance) -> EvalPixelRect? {
         let width = CGFloat(luminance.width)
         let height = CGFloat(luminance.height)
-        let rect = CGRect(x: box.minX * width, y: (1 - box.maxY) * height, width: box.width * width, height: box.height * height)
+        let rect = CGRect(x: box.minX * width, y: box.minY * height, width: box.width * width, height: box.height * height)
             .integral
             .intersection(CGRect(x: 0, y: 0, width: width, height: height))
         guard !rect.isEmpty else { return nil }
-        return EvalPixelRect(x0: Int(rect.minX), y0: Int(rect.minY), x1: Int(rect.maxX), y1: Int(rect.maxY))
+        return EvalPixelRect(x0: Int(rect.minX), y0: luminance.height - Int(rect.maxY),
+                             x1: Int(rect.maxX), y1: luminance.height - Int(rect.minY))
     }
 
     /// The ink of a region, and how much of it the masks leave uncovered.

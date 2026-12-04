@@ -625,4 +625,46 @@ struct KMRedactionEvalScoringTests {
         #expect(marginOnly > 0)
         #expect(partial > 0)
     }
+
+    /// The rows a mask paints, as `KMVisionRedactor.renderImage` paints them: it rounds the mask in a bottom-left context,
+    /// and only then are the rows counted from the top.
+    private static func redactorPixels(of mask: CGRect, width: Int, height: Int) -> EvalPixelRect {
+        let w = CGFloat(width)
+        let h = CGFloat(height)
+        let pixels = CGRect(x: mask.minX * w, y: mask.minY * h, width: mask.width * w, height: mask.height * h)
+        let filled = pixels.integral.intersection(CGRect(x: 0, y: 0, width: w, height: h))
+        return EvalPixelRect(x0: Int(filled.minX), y0: height - Int(filled.maxY),
+                             x1: Int(filled.maxX), y1: height - Int(filled.minY))
+    }
+
+    @Test
+    func maskEdgeOnWholePixelRoundsOutwardAsTheRedactorDoes() {
+        // Ten rows, and the mask runs from 0.2 to 0.8 of the height from the bottom: both edges are whole pixel lines.
+        // The redactor paints rows 2..<8 from the top. Converting the top edge first, 1 - (0.2 + 0.6) is a little under 0.2
+        // in binary, so the same mask also reached row 1.
+        let luminance = EvalLuminance(width: 10, height: 10, values: [UInt8](repeating: 255, count: 100))!
+        let mask = CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.6)
+        #expect(EvalInkMap.pixelRect(of: mask, in: luminance) == EvalPixelRect(x0: 2, y0: 2, x1: 7, y1: 8))
+    }
+
+    @Test
+    func pixelRectMatchesTheRedactorForEveryWholePixelEdge() {
+        // Edges on whole pixel lines are where float error can move a row, so every pair of such edges
+        // is checked up to 40 rows high.
+        var mismatches: [String] = []
+        for height in 1...40 {
+            let luminance = EvalLuminance(width: 10, height: height, values: [UInt8](repeating: 255, count: 10 * height))!
+            for lower in 0..<height {
+                for upper in (lower + 1)...height {
+                    let mask = CGRect(x: 0.1, y: Double(lower) / Double(height), width: 0.6,
+                                      height: Double(upper - lower) / Double(height))
+                    let expected = Self.redactorPixels(of: mask, width: 10, height: height)
+                    if EvalInkMap.pixelRect(of: mask, in: luminance) != expected {
+                        mismatches.append("\(height) rows, edges \(lower)..<\(upper) from the bottom")
+                    }
+                }
+            }
+        }
+        #expect(mismatches.isEmpty, "\(mismatches.count) edge pairs differ from the redactor, first: \(mismatches.first ?? "")")
+    }
 }
