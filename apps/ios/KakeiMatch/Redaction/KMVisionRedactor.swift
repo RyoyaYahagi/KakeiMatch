@@ -451,7 +451,6 @@ public enum KMVisionRedactor {
                 }
             }
 
-            print("PROBE3 residual region=\(region) padded=\(paddedRegion) rules=\(residualRules[index]) merge=\(String(describing: bestIndex)) masksBefore=\(masks)")
             if let idx = bestIndex {
                 let existing = masks[idx]
                 let merged = existing.union(paddedRegion)

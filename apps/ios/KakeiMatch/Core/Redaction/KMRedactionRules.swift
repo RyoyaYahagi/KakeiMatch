@@ -277,6 +277,8 @@ enum KMRedactionRules {
         var regions: [CGRect] = []
         var regionObservationLines: [CGRect] = []
         var regionRules: [KMRedactionRule] = []
+        /// The characters left beside a partial digit mask. They are protected, so the padding of the mask does not take them.
+        var partialRemainders: [CGRect] = []
         var maskedLineIndices = Set<Int>()
         var maskedTokenIndices = Set<TokenID>()
 
@@ -304,7 +306,8 @@ enum KMRedactionRules {
             maskedLineIndices.insert(lineIdx)
         }
 
-        /// Masks a digit part: its own characters when the box of them is known, otherwise the whole token.
+        /// Masks a digit part: its own characters when the box of them is known, otherwise the whole token. The characters of
+        /// the token on either side of the part stay unmasked, so their boxes are protected from the mask's padding.
         func maskDigits(_ lineIdx: Int, _ tokenIdx: Int, _ part: DigitPart, rule: KMRedactionRule) {
             let tok = visualLines[lineIdx].tokens[tokenIdx]
             if part.isWholeToken {
@@ -315,6 +318,11 @@ enum KMRedactionRules {
             let box = obs.boxForRange(coverRange(of: part, in: tok, owner: obs.text)) ?? tok.rect
             maskRect(lineIdx, box, observationLine: obs.boundingBox, rule: rule)
             maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
+            let count = tok.rawText.count
+            for (lower, upper) in [(0, part.lowerOffset), (part.upperOffset, count)] where lower < upper {
+                let range = offsetRange(lower, upper, of: tok, owner: obs.text)
+                partialRemainders.append(obs.boxForRange(range) ?? characterBox(lower, upper, of: tok))
+            }
         }
 
         // Priority 1A: Positional label binding (same-line right -> below -> above fallback)
@@ -543,7 +551,7 @@ enum KMRedactionRules {
             regions: regions,
             regionObservationLines: regionObservationLines,
             lines: lines,
-            protectedRegions: protectedRegions,
+            protectedRegions: protectedRegions + partialRemainders,
             unmaskedDigitCandidates: unmaskedDigitCandidates,
             medianCharHeight: medianCharHeight,
             lineTexts: lineTexts,
@@ -1131,6 +1139,27 @@ enum KMRedactionRules {
     private static func loneLetter(_ index: Int, neighbour: Int, in letters: [Character], removed: [Bool]) -> Bool {
         guard letters.indices.contains(index), !removed[index], letters[index].isLetter else { return false }
         return !(letters.indices.contains(neighbour) && letters[neighbour].isLetter)
+    }
+
+    /// The characters from `lower` to `upper` of a token (offsets into its text) in its owner text.
+    private static func offsetRange(_ lower: Int, _ upper: Int, of token: Token, owner: String) -> Range<String.Index> {
+        let start = owner.index(token.rawRange.lowerBound, offsetBy: lower, limitedBy: token.rawRange.upperBound)
+            ?? token.rawRange.lowerBound
+        let end = owner.index(token.rawRange.lowerBound, offsetBy: upper, limitedBy: token.rawRange.upperBound)
+            ?? token.rawRange.upperBound
+        return start..<end
+    }
+
+    /// The box of characters from `lower` to `upper` of a token, as a share of the token's box (used when Vision gives no box).
+    private static func characterBox(_ lower: Int, _ upper: Int, of token: Token) -> CGRect {
+        let total = CGFloat(max(1, token.rawText.count))
+        let rect = token.rect
+        return CGRect(
+            x: rect.minX + rect.width * CGFloat(lower) / total,
+            y: rect.minY,
+            width: rect.width * CGFloat(upper - lower) / total,
+            height: rect.height
+        )
     }
 
     /// The characters a part covers in its owner text, which is the text the token's range indexes into.
