@@ -204,9 +204,7 @@ enum KMRedactionRules {
         }
 
         // 3. Priority 2: Registration number (recognized only on a line with a registration label)
-        let regRanges = registrationRanges(
-            in: norm, labelled: hasRegistrationLabel(norm), sensitiveLabelled: !labelMatches.isEmpty
-        ).compactMap { Range($0, in: text) }
+        let regRanges = registrationRanges(in: norm).compactMap { Range($0, in: text) }
 
         // A card-format run inside a registration number is that number, not a PAN.
         found += priorityOneRanges(in: text, normalized: norm, tokens: tokens, includeTokenSpans: true).filter { match in
@@ -412,15 +410,20 @@ enum KMRedactionRules {
         var allObsProtectedRanges: [Int: [Range<String.Index>]] = [:]
         for lineIdx in visualLines.indices {
             let line = visualLines[lineIdx]
-            let lineIsLabelled = hasRegistrationLabel(line.fullNormalizedText)
-            for obsIdx in Set(line.tokens.map(\.obsIndex)) where allObsRegRanges[obsIdx] == nil {
+            // The observations of a line in reading order, each judged with the text read before it on the line.
+            var preceding = ""
+            var seenObservations = Set<Int>()
+            for token in line.tokens where !seenObservations.contains(token.obsIndex) {
+                let obsIdx = token.obsIndex
+                seenObservations.insert(obsIdx)
                 let obs = observations[obsIdx]
                 let norm = normalized(obs.text)
                 guard norm.utf16.count == obs.text.utf16.count else { continue }
-                allObsRegRanges[obsIdx] = registrationRanges(
-                    in: norm, labelled: lineIsLabelled, sensitiveLabelled: !lineLabels[lineIdx].isEmpty
-                ).compactMap { Range($0, in: obs.text) }
-                allObsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
+                if allObsRegRanges[obsIdx] == nil {
+                    allObsRegRanges[obsIdx] = registrationRanges(in: norm, preceding: preceding).compactMap { Range($0, in: obs.text) }
+                    allObsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
+                }
+                preceding = preceding.isEmpty ? norm : preceding + " " + norm
             }
         }
 
@@ -1271,17 +1274,42 @@ enum KMRedactionRules {
         char.wholeNumberValue != nil || char == "-" || lookalikeMap[char] != nil
     }
 
-    /// Whether a line has a registration label, which is what lets a T-number count as a registration number.
-    private static func hasRegistrationLabel(_ lineText: String) -> Bool {
-        let compact = lineText.filter { !$0.isWhitespace }
-        return registrationLabels.contains { compact.contains($0) }
+    /// The ends of the registration labels in `text` (UTF-16 offsets).
+    private static func registrationLabelEnds(in text: String) -> [Int] {
+        registrationLabels.flatMap { label in
+            matches(NSRegularExpression.escapedPattern(for: label), in: text).map { $0.location + $0.length }
+        }
     }
 
-    /// Registration-number matches in `norm`. A line dominated by another sensitive label (会員番号 and the like) takes none, so
-    /// that label's value stays hidden. Otherwise a clean T-number always counts, and a labelled line also takes a broken prefix.
-    private static func registrationRanges(in norm: String, labelled: Bool, sensitiveLabelled: Bool) -> [NSRange] {
-        if labelled { return matches(labelledRegistrationPattern, in: norm) }
-        return sensitiveLabelled ? [] : matches(registrationPattern, in: norm)
+    /// The registration-number matches in `norm` that are kept. The label that governs a number is the nearest label before it
+    /// on the line: a registration label keeps it (a broken prefix included), any other sensitive label (会員番号 and the like)
+    /// hides it. With no label before it, only a clean T-number is kept, and only on a line with no sensitive label at all.
+    /// `preceding` is the text read earlier on the same line; its labels count too.
+    private static func registrationRanges(in norm: String, preceding: String = "") -> [NSRange] {
+        let prefix = preceding.isEmpty ? "" : preceding + " "
+        let full = prefix + norm
+        let offset = prefix.utf16.count
+        let sensitiveMatches = matches(anyLabelBodyPattern, in: full)
+        let lineHasSensitiveLabel = !sensitiveMatches.isEmpty
+        let sensitiveEnds = sensitiveMatches.map { $0.location + $0.length }
+        let registrationEnds = registrationLabelEnds(in: full)
+        return matches(labelledRegistrationPattern, in: full).compactMap { match -> NSRange? in
+            guard match.location >= offset else { return nil }
+            let start = match.location
+            let nearestRegistration = registrationEnds.filter { $0 <= start }.max()
+            let nearestSensitive = sensitiveEnds.filter { $0 <= start }.max()
+            let keep: Bool
+            if let sensitive = nearestSensitive, sensitive > (nearestRegistration ?? -1) {
+                keep = false
+            } else if nearestRegistration != nil {
+                keep = true
+            } else {
+                let number = Range(match, in: full).map { String(full[$0]) } ?? ""
+                let isClean = number.trimmingCharacters(in: CharacterSet(charactersIn: " -")).first == "T"
+                keep = isClean && !lineHasSensitiveLabel
+            }
+            return keep ? NSRange(location: start - offset, length: match.length) : nil
+        }
     }
 
     private static func covers(_ outer: Range<String.Index>, _ inner: Range<String.Index>) -> Bool {

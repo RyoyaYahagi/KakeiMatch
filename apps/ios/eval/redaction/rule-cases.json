@@ -4393,6 +4393,76 @@
       "status": "decided",
       "baseline": "pass",
       "note": "日が 32 の 12 桁は日時として残さず、12 桁以上の規則で隠す（安全側の否定ケース）"
+    },
+    {
+      "id": "k-01",
+      "group": "k_label_dominance",
+      "text": "会員番号 氏名 1234567890123 登録番号",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "1234567890123",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "会員番号の直後の数字（会員番号の値ではない）は、同じ行に登録番号ラベルがあっても会員番号が支配するので隠す（安全側）"
+    },
+    {
+      "id": "k-02",
+      "group": "k_label_dominance",
+      "text": "会員番号 氏名 T1234567890123 登録番号",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "T1234567890123",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "会員番号が直前にある T＋13 桁は、後ろの登録番号ラベルで残さない（安全側）"
+    },
+    {
+      "id": "k-03",
+      "group": "k_label_dominance",
+      "text": "登録番号 T1234-5678-9012-3 会員番号 4455",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4455",
+          "class": "member"
+        }
+      ],
+      "keep": [
+        "T1234-5678-9012-3"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "登録番号が支配する T＋13 桁は残し、同じ行の会員番号の値（4455）だけ隠す（部分文字列は最初の出現で照合するため、値は一意な数字にした）"
+    },
+    {
+      "id": "k-04",
+      "group": "k_label_dominance",
+      "text": "T1234567890123 会員番号 氏名",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "T1234567890123",
+          "class": "member"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "ラベルのない T＋13 桁でも、同じ行に会員番号ラベルがあれば隠す（既存の方針）"
     }
   ]
 }
