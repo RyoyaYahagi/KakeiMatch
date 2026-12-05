@@ -548,6 +548,84 @@ struct KMReceiptRedactionTests {
         #expect(try Self.darkFraction(rendered, region: bottomFragment) >= 0.95)
     }
 
+    @Test
+    func textHorizontalInkExpansionStopsAtProtectedTokenOnVerticallyExpandedRow() async throws {
+        let width = 600
+        let height = 400
+        let detectedBox = CGRect(x: 200, y: 184, width: 100, height: 32)
+        // Ink extends upward into y=[216, 234], where ink also continues right into x=[300, 350].
+        let verticalInk = CGRect(x: 200, y: 184, width: 100, height: 50)
+        let upperRowInk = CGRect(x: 300, y: 220, width: 50, height: 14)
+        // Protected token sits only on the newly reached upper row (does not overlap detectedBox's y=[184, 216]).
+        let protectedOnExpandedRow = CGRect(x: 310, y: 220, width: 70, height: 20)
+
+        let data = try Self.makeSyntheticJPEG(width: width, height: height) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(verticalInk)
+            context.fill(upperRowInk)
+        }
+        let norm: (CGRect) -> CGRect = { r in
+            CGRect(x: r.minX / CGFloat(width), y: r.minY / CGFloat(height),
+                   width: r.width / CGFloat(width), height: r.height / CGFloat(height))
+        }
+        let target = norm(detectedBox)
+        let protectedNorm = norm(protectedOnExpandedRow)
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            calls += 1
+            if calls == 1 {
+                return .init(
+                    regions: [target],
+                    lines: [target],
+                    text: ["Synthetic Market 2026/12/05"],
+                    readable: true,
+                    protectedRegions: [protectedNorm],
+                    regionObservationLines: [target],
+                    regionRules: [.phone],
+                    regionKinds: [.text]
+                )
+            }
+            return .init(regions: [], lines: [], text: ["Synthetic Market 2026/12/05"], readable: true)
+        }
+        let result = try #require(outcome.result)
+        let mask = try #require(result.masks.first)
+        #expect(mask.maxY * CGFloat(height) >= verticalInk.maxY)
+        #expect(mask.maxX * CGFloat(width) <= protectedOnExpandedRow.minX + 0.01)
+        #expect(mask.intersection(protectedNorm).isEmpty)
+    }
+
+    @Test
+    func barcodeInkExpansionStopsAtAdjacentProtectedToken() throws {
+        let width = 600
+        let height = 400
+        let barcodePx = CGRect(x: 200, y: 150, width: 200, height: 60)
+        // Bars protrude 40px above (into protectedAbove) and 30px below (unobstructed).
+        let fullBars = CGRect(x: 200, y: 120, width: 200, height: 130)
+        let protectedAbove = CGRect(x: 200, y: 210, width: 200, height: 30)
+
+        let data = try Self.makeSyntheticJPEG(width: width, height: height) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            for x in stride(from: Int(fullBars.minX), to: Int(fullBars.maxX), by: 8) {
+                context.fill(CGRect(x: x, y: Int(fullBars.minY), width: 4, height: Int(fullBars.height)))
+            }
+        }
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let norm: (CGRect) -> CGRect = { r in
+            CGRect(x: r.minX / CGFloat(width), y: r.minY / CGFloat(height),
+                   width: r.width / CGFloat(width), height: r.height / CGFloat(height))
+        }
+        let expanded = KMVisionRedactor.expandToInk(
+            norm(barcodePx),
+            for: image,
+            protected: [norm(protectedAbove)],
+            kind: .barcode1D
+        )
+        #expect(expanded.maxY * CGFloat(height) <= protectedAbove.minY + 0.01)
+        #expect(expanded.intersection(norm(protectedAbove)).isEmpty)
+        #expect(expanded.minY * CGFloat(height) <= fullBars.minY + 0.01)
+    }
+
     private static func makeSyntheticJPEG(width: Int, height: Int, draw: (CGContext) -> Void) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try #require(CGContext(

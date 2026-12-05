@@ -906,9 +906,9 @@ public enum KMVisionRedactor {
         return paddedBase.union(paddedExpanded)
     }
 
-    /// Expands `mask` outward while ink continues around its edges. Never shrinks `mask`.
-    /// - Text: stops vertically on a blank row and horizontally on a gap >= 0.3h (up to 1h), clamped to protected regions.
-    /// - Barcodes: ignores protected regions; 1D expands up to symbol height along bars and stops at quiet space along width.
+    /// Expands `mask` outward while ink continues around its edges. Never shrinks `mask`, and stops before protected regions.
+    /// - Text: stops vertically on a blank row and horizontally on a gap >= 0.3h (up to 1h).
+    /// - Barcodes: 1D expands up to symbol height along bars and stops at quiet space along width.
     static func expandToInk(
         _ mask: CGRect,
         for image: CGImage,
@@ -988,50 +988,45 @@ public enum KMVisionRedactor {
         var limitMinY = max(0, baseMinY - maxDown)
         var limitMaxY = min(imgH, baseMaxY + maxUp)
 
-        let protectedPx: [CGRect]
-        if kind.isBarcode {
-            protectedPx = []
-        } else {
-            protectedPx = protected.compactMap { rect -> CGRect? in
-                guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return nil }
-                let px = CGRect(
-                    x: rect.minX * width,
-                    y: rect.minY * height,
-                    width: rect.width * width,
-                    height: rect.height * height
-                ).intersection(bounds)
-                guard !px.isEmpty, !basePx.contains(px) else { return nil }
-                return px
-            }
-            for p in protectedPx where p.maxY > CGFloat(baseMinY) && p.minY < CGFloat(baseMaxY) {
-                if p.maxX <= CGFloat(baseMinX) {
-                    limitMinX = max(limitMinX, Int(ceil(p.maxX)))
-                } else if p.minX < CGFloat(baseMinX) && p.maxX > CGFloat(baseMinX) {
-                    limitMinX = baseMinX
-                }
-                if p.minX >= CGFloat(baseMaxX) {
-                    limitMaxX = min(limitMaxX, Int(floor(p.minX)))
-                } else if p.minX < CGFloat(baseMaxX) && p.maxX > CGFloat(baseMaxX) {
-                    limitMaxX = baseMaxX
-                }
-            }
-            for p in protectedPx where p.maxX > CGFloat(baseMinX) && p.minX < CGFloat(baseMaxX) {
-                if p.maxY <= CGFloat(baseMinY) {
-                    limitMinY = max(limitMinY, Int(ceil(p.maxY)))
-                } else if p.minY < CGFloat(baseMinY) && p.maxY > CGFloat(baseMinY) {
-                    limitMinY = baseMinY
-                }
-                if p.minY >= CGFloat(baseMaxY) {
-                    limitMaxY = min(limitMaxY, Int(floor(p.minY)))
-                } else if p.minY < CGFloat(baseMaxY) && p.maxY > CGFloat(baseMaxY) {
-                    limitMaxY = baseMaxY
-                }
-            }
-            limitMinX = min(limitMinX, baseMinX)
-            limitMaxX = max(limitMaxX, baseMaxX)
-            limitMinY = min(limitMinY, baseMinY)
-            limitMaxY = max(limitMaxY, baseMaxY)
+        let protectedPx = protected.compactMap { rect -> CGRect? in
+            guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return nil }
+            let px = CGRect(
+                x: rect.minX * width,
+                y: rect.minY * height,
+                width: rect.width * width,
+                height: rect.height * height
+            ).intersection(bounds)
+            guard !px.isEmpty, !basePx.contains(px) else { return nil }
+            return px
         }
+        for p in protectedPx where p.maxY > CGFloat(baseMinY) && p.minY < CGFloat(baseMaxY) {
+            if p.maxX <= CGFloat(baseMinX) {
+                limitMinX = max(limitMinX, Int(ceil(p.maxX)))
+            } else if p.minX < CGFloat(baseMinX) && p.maxX > CGFloat(baseMinX) {
+                limitMinX = baseMinX
+            }
+            if p.minX >= CGFloat(baseMaxX) {
+                limitMaxX = min(limitMaxX, Int(floor(p.minX)))
+            } else if p.minX < CGFloat(baseMaxX) && p.maxX > CGFloat(baseMaxX) {
+                limitMaxX = baseMaxX
+            }
+        }
+        for p in protectedPx where p.maxX > CGFloat(baseMinX) && p.minX < CGFloat(baseMaxX) {
+            if p.maxY <= CGFloat(baseMinY) {
+                limitMinY = max(limitMinY, Int(ceil(p.maxY)))
+            } else if p.minY < CGFloat(baseMinY) && p.maxY > CGFloat(baseMinY) {
+                limitMinY = baseMinY
+            }
+            if p.minY >= CGFloat(baseMaxY) {
+                limitMaxY = min(limitMaxY, Int(floor(p.minY)))
+            } else if p.minY < CGFloat(baseMaxY) && p.maxY > CGFloat(baseMaxY) {
+                limitMaxY = baseMaxY
+            }
+        }
+        limitMinX = min(limitMinX, baseMinX)
+        limitMaxX = max(limitMaxX, baseMaxX)
+        limitMinY = min(limitMinY, baseMinY)
+        limitMaxY = max(limitMaxY, baseMaxY)
 
         let winMinX = max(0, limitMinX - 4)
         let winMaxX = min(imgW, limitMaxX + 4)
@@ -1146,10 +1141,27 @@ public enum KMVisionRedactor {
             }
         }
 
-        // 2. Horizontal expansion over the vertically-expanded span
-        if baseMinX > limitMinX {
+        // 2. Horizontal expansion over the vertically-expanded span, clamped to any protected region overlapping it
+        var horizLimitMinX = limitMinX
+        var horizLimitMaxX = limitMaxX
+        for p in protectedPx where p.maxY > CGFloat(inkMinY) && p.minY < CGFloat(inkMaxY) {
+            if p.maxX <= CGFloat(baseMinX) {
+                horizLimitMinX = max(horizLimitMinX, Int(ceil(p.maxX)))
+            } else if p.minX < CGFloat(baseMinX) && p.maxX > CGFloat(baseMinX) {
+                horizLimitMinX = baseMinX
+            }
+            if p.minX >= CGFloat(baseMaxX) {
+                horizLimitMaxX = min(horizLimitMaxX, Int(floor(p.minX)))
+            } else if p.minX < CGFloat(baseMaxX) && p.maxX > CGFloat(baseMaxX) {
+                horizLimitMaxX = baseMaxX
+            }
+        }
+        horizLimitMinX = min(horizLimitMinX, baseMinX)
+        horizLimitMaxX = max(horizLimitMaxX, baseMaxX)
+
+        if baseMinX > horizLimitMinX {
             var blankRun = 0
-            for x in stride(from: baseMinX - 1, through: limitMinX, by: -1) {
+            for x in stride(from: baseMinX - 1, through: horizLimitMinX, by: -1) {
                 if colHasInk(x, yRange: inkMinY..<inkMaxY) {
                     inkMinX = x
                     blankRun = 0
@@ -1159,9 +1171,9 @@ public enum KMVisionRedactor {
                 }
             }
         }
-        if baseMaxX < limitMaxX {
+        if baseMaxX < horizLimitMaxX {
             var blankRun = 0
-            for x in baseMaxX..<limitMaxX {
+            for x in baseMaxX..<horizLimitMaxX {
                 if colHasInk(x, yRange: inkMinY..<inkMaxY) {
                     inkMaxX = x + 1
                     blankRun = 0
@@ -1188,6 +1200,8 @@ public enum KMVisionRedactor {
                     wideLimitMaxY = inkMaxY
                 }
             }
+            wideLimitMinY = min(wideLimitMinY, inkMinY)
+            wideLimitMaxY = max(wideLimitMaxY, inkMaxY)
             if inkMaxY < wideLimitMaxY {
                 var blankRun = 0
                 for y in inkMaxY..<wideLimitMaxY {
