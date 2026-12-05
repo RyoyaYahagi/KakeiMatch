@@ -336,6 +336,240 @@ struct KMReceiptRedactionTests {
         #expect(withRules.data == withoutRules.data)
     }
 
+    @Test
+    func barcodePaddingIsNotShrunkByProtectedNeighbors() async throws {
+        let width = 600
+        let height = 400
+        let barcodePx = CGRect(x: 200, y: 150, width: 200, height: 80)
+        let data = try Self.makeSyntheticJPEG(width: width, height: height) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            for x in stride(from: Int(barcodePx.minX), to: Int(barcodePx.maxX), by: 8) {
+                context.fill(CGRect(x: x, y: Int(barcodePx.minY), width: 4, height: Int(barcodePx.height)))
+            }
+        }
+        let norm: (CGRect) -> CGRect = { r in
+            CGRect(x: r.minX / CGFloat(width), y: r.minY / CGFloat(height),
+                   width: r.width / CGFloat(width), height: r.height / CGFloat(height))
+        }
+        let barcode = norm(barcodePx)
+        let protectedNeighbors = [
+            norm(CGRect(x: 140, y: 150, width: 59, height: 80)), // left, 1px gap
+            norm(CGRect(x: 401, y: 150, width: 59, height: 80)), // right, 1px gap
+            norm(CGRect(x: 200, y: 110, width: 200, height: 39)), // bottom, 1px gap
+            norm(CGRect(x: 200, y: 231, width: 200, height: 39)), // top, 1px gap
+        ]
+        let charHeightPx: CGFloat = 32
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            calls += 1
+            if calls == 1 {
+                return .init(
+                    regions: [barcode],
+                    lines: [barcode],
+                    text: ["Synthetic Market 2026/12/05"],
+                    readable: true,
+                    protectedRegions: protectedNeighbors,
+                    regionObservationLines: [barcode],
+                    medianCharHeight: charHeightPx / CGFloat(height),
+                    regionRules: [.barcode],
+                    regionKinds: [.barcode1D]
+                )
+            }
+            return .init(regions: [], lines: [], text: ["Synthetic Market 2026/12/05"], readable: true)
+        }
+        let result = try #require(outcome.result)
+        let mask = try #require(result.masks.first)
+        let minHorizPad = max(2.0, 0.25 * charHeightPx)
+        let minVertPad = max(2.0, 0.15 * charHeightPx)
+        #expect(barcodePx.minX - mask.minX * CGFloat(width) >= minHorizPad - 0.01)
+        #expect(mask.maxX * CGFloat(width) - barcodePx.maxX >= minHorizPad - 0.01)
+        #expect(barcodePx.minY - mask.minY * CGFloat(height) >= minVertPad - 0.01)
+        #expect(mask.maxY * CGFloat(height) - barcodePx.maxY >= minVertPad - 0.01)
+    }
+
+    @Test
+    func tallBarcodeExpandsToInkLeavingNoBarPixelsOutsideMask() async throws {
+        let width = 600
+        let height = 400
+        let actualBars = CGRect(x: 150, y: 100, width: 300, height: 160)
+        // Detection box only covers the middle half (height 80), with 40px of bars protruding top and bottom.
+        let detectedBox = CGRect(x: 150, y: 140, width: 300, height: 80)
+        let data = try Self.makeSyntheticJPEG(width: width, height: height) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            for x in stride(from: Int(actualBars.minX), to: Int(actualBars.maxX), by: 8) {
+                context.fill(CGRect(x: x, y: Int(actualBars.minY), width: 4, height: Int(actualBars.height)))
+            }
+        }
+        let normalizedBox = CGRect(
+            x: detectedBox.minX / CGFloat(width),
+            y: detectedBox.minY / CGFloat(height),
+            width: detectedBox.width / CGFloat(width),
+            height: detectedBox.height / CGFloat(height)
+        )
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            calls += 1
+            if calls == 1 {
+                return .init(
+                    regions: [normalizedBox],
+                    lines: [normalizedBox],
+                    text: ["Synthetic Market 2026/12/05"],
+                    readable: true,
+                    regionObservationLines: [normalizedBox],
+                    regionRules: [.barcode],
+                    regionKinds: [.barcode1D]
+                )
+            }
+            return .init(regions: [], lines: [], text: ["Synthetic Market 2026/12/05"], readable: true)
+        }
+        let result = try #require(outcome.result)
+        let mask = try #require(result.masks.first)
+        #expect(mask.minY * CGFloat(height) <= actualBars.minY)
+        #expect(mask.maxY * CGFloat(height) >= actualBars.maxY)
+        let source = try #require(CGImageSourceCreateWithData(result.data as CFData, nil))
+        let rendered = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let topProtrusion = CGRect(x: actualBars.minX, y: detectedBox.maxY, width: actualBars.width, height: actualBars.maxY - detectedBox.maxY)
+        let bottomProtrusion = CGRect(x: actualBars.minX, y: actualBars.minY, width: actualBars.width, height: detectedBox.minY - actualBars.minY)
+        #expect(try Self.darkFraction(rendered, region: topProtrusion) >= 0.95)
+        #expect(try Self.darkFraction(rendered, region: bottomProtrusion) >= 0.95)
+    }
+
+    @Test
+    func linearBarcodeCoversPrintedDigitsBelowSymbol() async throws {
+        let width = 600
+        let height = 400
+        let norm: (CGRect) -> CGRect = { r in
+            CGRect(x: r.minX / CGFloat(width), y: r.minY / CGFloat(height),
+                   width: r.width / CGFloat(width), height: r.height / CGFloat(height))
+        }
+        let barcodePx = CGRect(x: 150, y: 200, width: 300, height: 80)
+        let digit1Px = CGRect(x: 210, y: 165, width: 24, height: 24)
+        let digit2Px = CGRect(x: 250, y: 165, width: 80, height: 24)
+        let digit3Px = CGRect(x: 350, y: 165, width: 80, height: 24)
+        let farDigitPx = CGRect(x: 240, y: 60, width: 80, height: 24)
+        let sideDigitPx = CGRect(x: 500, y: 165, width: 60, height: 24)
+        let nonDigitPx = CGRect(x: 150, y: 165, width: 30, height: 24)
+
+        let data = try Self.makeSyntheticJPEG(width: width, height: height) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            for rect in [barcodePx, digit1Px, digit2Px, digit3Px, farDigitPx, sideDigitPx, nonDigitPx] {
+                context.fill(rect)
+            }
+        }
+        let barcode = norm(barcodePx)
+        let observations = [
+            KMOCRLineObservation(text: "合計", confidence: 0.99, boundingBox: norm(nonDigitPx)),
+            KMOCRLineObservation(text: "4", confidence: 0.99, boundingBox: norm(digit1Px)),
+            KMOCRLineObservation(text: "901234", confidence: 0.99, boundingBox: norm(digit2Px)),
+            KMOCRLineObservation(text: "567890", confidence: 0.99, boundingBox: norm(digit3Px)),
+            KMOCRLineObservation(text: "300", confidence: 0.99, boundingBox: norm(sideDigitPx)),
+            KMOCRLineObservation(text: "1200", confidence: 0.99, boundingBox: norm(farDigitPx)),
+        ]
+
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { image in
+            calls += 1
+            if calls == 1 {
+                let detected = KMRedactionRules.detectRegions(
+                    in: observations,
+                    imageSize: CGSize(width: image.width, height: image.height),
+                    linearBarcodes: [barcode]
+                )
+                return .init(
+                    regions: [barcode] + detected.regions,
+                    lines: [barcode] + detected.lines,
+                    text: ["Synthetic Market 2026/12/05"] + detected.lineTexts,
+                    readable: true,
+                    protectedRegions: detected.protectedRegions,
+                    regionObservationLines: [barcode] + detected.regionObservationLines,
+                    medianCharHeight: detected.medianCharHeight,
+                    regionRules: [.barcode] + detected.regionRules,
+                    regionTexts: [""] + detected.regionTexts,
+                    regionKinds: [.barcode1D] + Array(repeating: .text, count: detected.regions.count)
+                )
+            }
+            return .init(regions: [], lines: [], text: ["Synthetic Market 2026/12/05"], readable: true)
+        }
+        let result = try #require(outcome.result)
+        #expect(outcome.diagnostics.maskRules.contains { $0.contains(.barcodeDigits) })
+        for covered in [digit1Px, digit2Px, digit3Px].map(norm) {
+            #expect(result.masks.contains { $0.contains(covered) })
+        }
+        for kept in [farDigitPx, sideDigitPx, nonDigitPx].map(norm) {
+            #expect(result.masks.allSatisfy { $0.intersection(kept).isEmpty })
+        }
+    }
+
+    @Test
+    func textInkExpansionCoversTopAndBottomGlyphFragments() async throws {
+        let width = 600
+        let height = 400
+        // Ink spans y=[170, 230], while the detection box only covers y=[184, 216] (h=32, 14px fragments top/bottom).
+        let fullInk = CGRect(x: 180, y: 170, width: 180, height: 60)
+        let detectedBox = CGRect(x: 180, y: 184, width: 180, height: 32)
+        // Neighboring word separated by 20px (> 0.3 * 32 = 9.6px) must not be absorbed.
+        let neighborWord = CGRect(x: 380, y: 184, width: 70, height: 32)
+        let data = try Self.makeSyntheticJPEG(width: width, height: height) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(fullInk)
+            context.fill(neighborWord)
+        }
+        let norm: (CGRect) -> CGRect = { r in
+            CGRect(x: r.minX / CGFloat(width), y: r.minY / CGFloat(height),
+                   width: r.width / CGFloat(width), height: r.height / CGFloat(height))
+        }
+        let target = norm(detectedBox)
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            calls += 1
+            if calls == 1 {
+                return .init(
+                    regions: [target],
+                    lines: [target],
+                    text: ["Synthetic Market 2026/12/05"],
+                    readable: true,
+                    regionObservationLines: [target],
+                    regionRules: [.phone],
+                    regionKinds: [.text]
+                )
+            }
+            return .init(regions: [], lines: [], text: ["Synthetic Market 2026/12/05"], readable: true)
+        }
+        let result = try #require(outcome.result)
+        let mask = try #require(result.masks.first)
+        #expect(mask.minY * CGFloat(height) <= fullInk.minY)
+        #expect(mask.maxY * CGFloat(height) >= fullInk.maxY)
+        #expect(mask.intersection(norm(neighborWord)).isEmpty)
+        let source = try #require(CGImageSourceCreateWithData(result.data as CFData, nil))
+        let rendered = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let topFragment = CGRect(x: fullInk.minX, y: detectedBox.maxY, width: fullInk.width, height: fullInk.maxY - detectedBox.maxY)
+        let bottomFragment = CGRect(x: fullInk.minX, y: fullInk.minY, width: fullInk.width, height: detectedBox.minY - fullInk.minY)
+        #expect(try Self.darkFraction(rendered, region: topFragment) >= 0.95)
+        #expect(try Self.darkFraction(rendered, region: bottomFragment) >= 0.95)
+    }
+
+    private static func makeSyntheticJPEG(width: Int, height: Int, draw: (CGContext) -> Void) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        draw(context)
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()),
+                                   [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        try #require(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
     private static func offsets(of part: String, in text: String) -> Range<Int> {
         guard let range = text.range(of: part) else { return 0..<0 }
         let start = text.distance(from: text.startIndex, to: range.lowerBound)

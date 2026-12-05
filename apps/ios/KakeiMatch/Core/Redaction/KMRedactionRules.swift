@@ -72,6 +72,7 @@ public enum KMRedactionRule: String, CaseIterable, Sendable {
     case digitsLeadingZero10To11 = "digits_leading_zero_10_11"
     case digits8To11 = "digits_8_11"
     case barcode = "barcode"
+    case barcodeDigits = "barcode_digits"
     case maskedPanInkPrefix = "masked_pan_ink_prefix"
 }
 
@@ -250,7 +251,8 @@ enum KMRedactionRules {
     /// Full-page Vision OCR detection using visual lines, column breaks, footer/item classification, and positional label binding.
     static func detectRegions(
         in observations: [KMOCRLineObservation],
-        imageSize: CGSize
+        imageSize: CGSize,
+        linearBarcodes: [CGRect] = []
     ) -> KMRedactionDetection {
         let width = max(1, imageSize.width)
         let height = max(1, imageSize.height)
@@ -515,6 +517,30 @@ enum KMRedactionRules {
                         } else {
                             maskDigits(lineIdx, tIdx, part, rule: .digits8To11)
                         }
+                    }
+                }
+            }
+        }
+
+        // 1D barcode HRI digits: cover digit-only tokens within 1.5 lines above/below a 1D barcode
+        // whose horizontal span overlaps the symbol, regardless of digit count.
+        if !linearBarcodes.isEmpty {
+            for lineIdx in visualLines.indices {
+                let line = visualLines[lineIdx]
+                for (tIdx, token) in line.tokens.enumerated() {
+                    if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
+                    if (allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
+                    guard !token.normalizedText.isEmpty,
+                          token.normalizedText.allSatisfy({ $0.isASCII && $0.isNumber }) else { continue }
+                    let lineHeight = max(line.height, token.rect.height)
+                    let nearBarcode = linearBarcodes.contains { barcode in
+                        let horizOverlap = min(barcode.maxX, token.rect.maxX) - max(barcode.minX, token.rect.minX)
+                        guard horizOverlap > 0 else { return false }
+                        let verticalGap = max(0, max(barcode.minY - token.rect.maxY, token.rect.minY - barcode.maxY))
+                        return verticalGap <= 1.5 * lineHeight
+                    }
+                    if nearBarcode {
+                        maskToken(lineIdx, tIdx, rule: .barcodeDigits)
                     }
                 }
             }
