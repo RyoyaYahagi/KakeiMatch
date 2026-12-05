@@ -723,6 +723,56 @@ struct KMReceiptRedactionTests {
         #expect(mask.maxY * CGFloat(height) - barcodePx.maxY >= 9.0 - 0.01)
     }
 
+    @Test
+    func barcodePaddingStopsWhenProtectedTokenFallsBetweenRawAndCeiledMargin() async throws {
+        let width = 600
+        let height = 400
+        let barcodePx = CGRect(x: 200, y: 150, width: 200, height: 80)
+        // charH=33 -> rawHoriz=8.25 (ceil=9.0), rawVert=4.95 (ceil=5.0).
+        // Gap on right is 8.5 (raw < 8.5 < ceil(raw)): rounded padding must stop before the protected token.
+        let charHeightPx: CGFloat = 33
+        let protectedRight = CGRect(x: 408.5, y: 150, width: 50, height: 80)
+
+        let data = try Self.makeSyntheticJPEG(width: width, height: height) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            for x in stride(from: Int(barcodePx.minX), to: Int(barcodePx.maxX), by: 8) {
+                context.fill(CGRect(x: x, y: Int(barcodePx.minY), width: 4, height: Int(barcodePx.height)))
+            }
+        }
+        let norm: (CGRect) -> CGRect = { r in
+            CGRect(x: r.minX / CGFloat(width), y: r.minY / CGFloat(height),
+                   width: r.width / CGFloat(width), height: r.height / CGFloat(height))
+        }
+        let barcode = norm(barcodePx)
+        let protectedRightNorm = norm(protectedRight)
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            calls += 1
+            if calls == 1 {
+                return .init(
+                    regions: [barcode],
+                    lines: [barcode],
+                    text: ["Synthetic Market 2026/12/05"],
+                    readable: true,
+                    protectedRegions: [protectedRightNorm],
+                    regionObservationLines: [barcode],
+                    medianCharHeight: charHeightPx / CGFloat(height),
+                    regionRules: [.barcode],
+                    regionKinds: [.barcode1D]
+                )
+            }
+            return .init(regions: [], lines: [], text: ["Synthetic Market 2026/12/05"], readable: true)
+        }
+        let result = try #require(outcome.result)
+        let mask = try #require(result.masks.first)
+        #expect(result.masks.allSatisfy { $0.intersection(protectedRightNorm).isEmpty })
+        #expect(mask.maxX * CGFloat(width) <= protectedRight.minX + 0.01)
+        // Other three edges keep their full barcode padding (left >= 8.25, bottom/top >= 4.95).
+        #expect(barcodePx.minX - mask.minX * CGFloat(width) >= 0.25 * charHeightPx - 0.01)
+        #expect(barcodePx.minY - mask.minY * CGFloat(height) >= 0.15 * charHeightPx - 0.01)
+        #expect(mask.maxY * CGFloat(height) - barcodePx.maxY >= 0.15 * charHeightPx - 0.01)
+    }
+
     private static func makeSyntheticJPEG(width: Int, height: Int, draw: (CGContext) -> Void) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try #require(CGContext(
