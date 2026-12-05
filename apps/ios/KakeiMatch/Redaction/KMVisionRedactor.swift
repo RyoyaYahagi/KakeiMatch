@@ -845,16 +845,17 @@ public enum KMVisionRedactor {
         let finalMaxX: CGFloat
         let finalMinY: CGFloat
         let finalMaxY: CGFloat
+        let eps: CGFloat = 1e-6
         if kind.isBarcode {
-            finalMinX = max(0, floor(basePx.minX - padLeft))
-            finalMaxX = min(width, ceil(basePx.maxX + padRight))
-            finalMinY = max(0, floor(basePx.minY - padBottom))
-            finalMaxY = min(height, ceil(basePx.maxY + padTop))
+            finalMinX = max(0, floor(basePx.minX - padLeft + eps))
+            finalMaxX = min(width, ceil(basePx.maxX + padRight - eps))
+            finalMinY = max(0, floor(basePx.minY - padBottom + eps))
+            finalMaxY = min(height, ceil(basePx.maxY + padTop - eps))
         } else {
-            finalMinX = max(0, min(floor(basePx.minX), ceil(basePx.minX - padLeft)))
-            finalMaxX = min(width, max(ceil(basePx.maxX), floor(basePx.maxX + padRight)))
-            finalMinY = max(0, min(floor(basePx.minY), ceil(basePx.minY - padBottom)))
-            finalMaxY = min(height, max(ceil(basePx.maxY), floor(basePx.maxY + padTop)))
+            finalMinX = max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
+            finalMaxX = min(width, max(ceil(basePx.maxX - eps), floor(basePx.maxX + padRight + eps)))
+            finalMinY = max(0, min(floor(basePx.minY + eps), ceil(basePx.minY - padBottom - eps)))
+            finalMaxY = min(height, max(ceil(basePx.maxY - eps), floor(basePx.maxY + padTop + eps)))
         }
         let rect = CGRect(
             x: finalMinX,
@@ -931,10 +932,11 @@ public enum KMVisionRedactor {
         ).intersection(bounds)
         guard !basePx.isEmpty, !basePx.isNull else { return mask }
 
-        let baseMinX = max(0, min(imgW - 1, Int(floor(basePx.minX))))
-        let baseMaxX = max(baseMinX + 1, min(imgW, Int(ceil(basePx.maxX))))
-        let baseMinY = max(0, min(imgH - 1, Int(floor(basePx.minY))))
-        let baseMaxY = max(baseMinY + 1, min(imgH, Int(ceil(basePx.maxY))))
+        let eps: CGFloat = 1e-6
+        let baseMinX = max(0, min(imgW - 1, Int(floor(basePx.minX + eps))))
+        let baseMaxX = max(baseMinX + 1, min(imgW, Int(ceil(basePx.maxX - eps))))
+        let baseMinY = max(0, min(imgH - 1, Int(floor(basePx.minY + eps))))
+        let baseMaxY = max(baseMinY + 1, min(imgH, Int(ceil(basePx.maxY - eps))))
 
         let maxLeft: Int
         let maxRight: Int
