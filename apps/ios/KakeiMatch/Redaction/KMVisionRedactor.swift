@@ -855,10 +855,10 @@ public enum KMVisionRedactor {
 
         // Preserve the target box itself (never shrink inside basePx), while clamping padded edges to integer pixels.
         let eps: CGFloat = 1e-6
-        let finalMinX: CGFloat
-        let finalMaxX: CGFloat
-        let finalMinY: CGFloat
-        let finalMaxY: CGFloat
+        var finalMinX: CGFloat
+        var finalMaxX: CGFloat
+        var finalMinY: CGFloat
+        var finalMaxY: CGFloat
         if kind.isBarcode {
             finalMinX = padLeft < rawPadLeft
                 ? max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
@@ -872,6 +872,28 @@ public enum KMVisionRedactor {
             finalMaxY = padTop < rawPadTop
                 ? min(height, max(ceil(basePx.maxY - eps), floor(basePx.maxY + padTop + eps)))
                 : min(height, ceil(basePx.maxY + padTop - eps))
+
+            // Clamp outward-rounded barcode edges so rounding never crosses into a protected region.
+            let baseMinXFloor = floor(basePx.minX + eps)
+            let baseMaxXCeil = ceil(basePx.maxX - eps)
+            let baseMinYFloor = floor(basePx.minY + eps)
+            let baseMaxYCeil = ceil(basePx.maxY - eps)
+            for p in protectedPx where p.maxY > basePx.minY && p.minY < basePx.maxY {
+                if p.maxX <= basePx.minX && finalMinX < p.maxX - eps {
+                    finalMinX = min(baseMinXFloor, ceil(p.maxX - eps))
+                }
+                if p.minX >= basePx.maxX && finalMaxX > p.minX + eps {
+                    finalMaxX = max(baseMaxXCeil, floor(p.minX + eps))
+                }
+            }
+            for p in protectedPx where p.maxX > finalMinX + eps && p.minX < finalMaxX - eps {
+                if p.maxY <= basePx.minY && finalMinY < p.maxY - eps {
+                    finalMinY = min(baseMinYFloor, ceil(p.maxY - eps))
+                }
+                if p.minY >= basePx.maxY && finalMaxY > p.minY + eps {
+                    finalMaxY = max(baseMaxYCeil, floor(p.minY + eps))
+                }
+            }
         } else {
             finalMinX = max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
             finalMaxX = min(width, max(ceil(basePx.maxX - eps), floor(basePx.maxX + padRight + eps)))
