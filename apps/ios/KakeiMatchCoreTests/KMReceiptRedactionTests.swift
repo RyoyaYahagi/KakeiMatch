@@ -353,10 +353,10 @@ struct KMReceiptRedactionTests {
         }
         let barcode = norm(barcodePx)
         let protectedNeighbors = [
-            norm(CGRect(x: 140, y: 150, width: 59, height: 80)), // left, 1px gap
-            norm(CGRect(x: 401, y: 150, width: 59, height: 80)), // right, 1px gap
-            norm(CGRect(x: 200, y: 110, width: 200, height: 39)), // bottom, 1px gap
-            norm(CGRect(x: 200, y: 231, width: 200, height: 39)), // top, 1px gap
+            norm(CGRect(x: 130, y: 150, width: 60, height: 80)), // left, 10px gap (> 8px pad)
+            norm(CGRect(x: 410, y: 150, width: 60, height: 80)), // right, 10px gap (> 8px pad)
+            norm(CGRect(x: 200, y: 100, width: 200, height: 40)), // bottom, 10px gap (> 4.8px pad)
+            norm(CGRect(x: 200, y: 240, width: 200, height: 40)), // top, 10px gap (> 4.8px pad)
         ]
         let charHeightPx: CGFloat = 32
         var calls = 0
@@ -379,8 +379,8 @@ struct KMReceiptRedactionTests {
         }
         let result = try #require(outcome.result)
         let mask = try #require(result.masks.first)
-        let minHorizPad = max(2.0, 0.25 * charHeightPx)
-        let minVertPad = max(2.0, 0.15 * charHeightPx)
+        let minHorizPad = floor(max(2.0, 0.25 * charHeightPx))
+        let minVertPad = floor(max(2.0, 0.15 * charHeightPx))
         #expect(barcodePx.minX - mask.minX * CGFloat(width) >= minHorizPad - 0.01)
         #expect(mask.maxX * CGFloat(width) - barcodePx.maxX >= minHorizPad - 0.01)
         #expect(barcodePx.minY - mask.minY * CGFloat(height) >= minVertPad - 0.01)

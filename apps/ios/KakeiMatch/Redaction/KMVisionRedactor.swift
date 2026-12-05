@@ -234,16 +234,22 @@ public enum KMVisionRedactor {
 
             let protected = initial.protectedRegions
             let defaultCharHeightPx = initial.medianCharHeight.map { $0 * CGFloat(original.height) }
-            var masks = try initial.regions.indices.map { index in
-                try shapeMask(
+            var masks: [CGRect] = []
+            var maskRules: [Set<KMRedactionRule>] = []
+            for index in initial.regions.indices {
+                let shaped = try shapeMasks(
                     initial.regions[index],
                     for: original,
                     protected: protected,
                     defaultCharHeightPx: defaultCharHeightPx,
                     kind: initial.kind(at: index)
                 )
+                let rules = initial.attribution(at: index)
+                for rect in shaped {
+                    masks.append(rect)
+                    maskRules.append(rules)
+                }
             }
-            var maskRules = initial.regions.indices.map { initial.attribution(at: $0) }
 
             // Pass 1: verify masked in-memory CGImage
             try Task.checkCancellation()
@@ -305,15 +311,18 @@ public enum KMVisionRedactor {
                 observationLines = pass2.regions
             }
             for (index, lineRect) in observationLines.enumerated() {
-                let paddedLine = try shapeMask(
+                let shaped = try shapeMasks(
                     lineRect,
                     for: original,
                     protected: protected,
                     defaultCharHeightPx: defaultCharHeightPx,
                     kind: pass2.kind(at: index)
                 )
-                masks.append(paddedLine)
-                maskRules.append(pass2.attribution(at: index))
+                let rules = pass2.attribution(at: index)
+                for rect in shaped {
+                    masks.append(rect)
+                    maskRules.append(rules)
+                }
             }
             try Task.checkCancellation()
             let rendered3 = try renderImage(original, masks: masks)
@@ -493,18 +502,20 @@ public enum KMVisionRedactor {
     ) throws {
         for (index, region) in residualRegions.enumerated() {
             let kind = residualKinds.indices.contains(index) ? residualKinds[index] : .text
-            let paddedRegion = try shapeMask(
+            let shaped = try shapeMasks(
                 region,
                 for: image,
                 protected: protected,
                 defaultCharHeightPx: defaultCharHeightPx,
                 kind: kind
             )
-            if let idx = masks.firstIndex(where: { $0.contains(paddedRegion) }) {
-                maskRules[idx].formUnion(residualRules[index])
-            } else {
-                masks.append(paddedRegion)
-                maskRules.append(residualRules[index])
+            for paddedRegion in shaped {
+                if let idx = masks.firstIndex(where: { $0.contains(paddedRegion) }) {
+                    maskRules[idx].formUnion(residualRules[index])
+                } else {
+                    masks.append(paddedRegion)
+                    maskRules.append(residualRules[index])
+                }
             }
         }
     }
@@ -796,67 +807,55 @@ public enum KMVisionRedactor {
         var padBottom = max(2.0, 0.15 * h)
         var padTop = max(2.0, 0.15 * h)
 
-        if !kind.isBarcode {
-            let protectedPx = protected.compactMap { rect -> CGRect? in
-                guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return nil }
-                let px = CGRect(
-                    x: rect.minX * width,
-                    y: rect.minY * height,
-                    width: rect.width * width,
-                    height: rect.height * height
-                ).intersection(bounds)
-                guard !px.isEmpty, !basePx.contains(px) else { return nil }
-                return px
-            }
+        _ = kind
+        let protectedPx = protected.compactMap { rect -> CGRect? in
+            guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return nil }
+            let px = CGRect(
+                x: rect.minX * width,
+                y: rect.minY * height,
+                width: rect.width * width,
+                height: rect.height * height
+            ).intersection(bounds)
+            guard !px.isEmpty, !basePx.contains(px) else { return nil }
+            return px
+        }
 
-            // Shrink horizontal padding where expansion would overlap a neighboring protected region.
-            for p in protectedPx where p.maxY > basePx.minY && p.minY < basePx.maxY {
-                if p.maxX <= basePx.minX {
-                    padLeft = min(padLeft, max(0, basePx.minX - p.maxX))
-                } else if p.minX < basePx.minX && p.maxX > basePx.minX {
-                    padLeft = 0
-                }
-                if p.minX >= basePx.maxX {
-                    padRight = min(padRight, max(0, p.minX - basePx.maxX))
-                } else if p.minX < basePx.maxX && p.maxX > basePx.maxX {
-                    padRight = 0
-                }
+        // Shrink horizontal padding only on edges where padding would actually overlap a protected region.
+        for p in protectedPx where p.maxY > basePx.minY && p.minY < basePx.maxY {
+            if p.maxX <= basePx.minX {
+                padLeft = min(padLeft, max(0, basePx.minX - p.maxX))
+            } else if p.minX < basePx.minX && p.maxX > basePx.minX {
+                padLeft = 0
             }
+            if p.minX >= basePx.maxX {
+                padRight = min(padRight, max(0, p.minX - basePx.maxX))
+            } else if p.minX < basePx.maxX && p.maxX > basePx.maxX {
+                padRight = 0
+            }
+        }
 
-            // Shrink vertical padding where expansion would overlap a neighboring protected region.
-            let expandedMinX = basePx.minX - padLeft
-            let expandedMaxX = basePx.maxX + padRight
-            for p in protectedPx where p.maxX > expandedMinX && p.minX < expandedMaxX {
-                if p.maxY <= basePx.minY {
-                    padBottom = min(padBottom, max(0, basePx.minY - p.maxY))
-                } else if p.minY < basePx.minY && p.maxY > basePx.minY {
-                    padBottom = 0
-                }
-                if p.minY >= basePx.maxY {
-                    padTop = min(padTop, max(0, p.minY - basePx.maxY))
-                } else if p.minY < basePx.maxY && p.maxY > basePx.maxY {
-                    padTop = 0
-                }
+        // Shrink vertical padding only on edges where padding would actually overlap a protected region.
+        let expandedMinX = basePx.minX - padLeft
+        let expandedMaxX = basePx.maxX + padRight
+        for p in protectedPx where p.maxX > expandedMinX && p.minX < expandedMaxX {
+            if p.maxY <= basePx.minY {
+                padBottom = min(padBottom, max(0, basePx.minY - p.maxY))
+            } else if p.minY < basePx.minY && p.maxY > basePx.minY {
+                padBottom = 0
+            }
+            if p.minY >= basePx.maxY {
+                padTop = min(padTop, max(0, p.minY - basePx.maxY))
+            } else if p.minY < basePx.maxY && p.maxY > basePx.maxY {
+                padTop = 0
             }
         }
 
         // Preserve the target box itself (never shrink inside basePx), while clamping padded edges to integer pixels.
-        let finalMinX: CGFloat
-        let finalMaxX: CGFloat
-        let finalMinY: CGFloat
-        let finalMaxY: CGFloat
         let eps: CGFloat = 1e-6
-        if kind.isBarcode {
-            finalMinX = max(0, floor(basePx.minX - padLeft + eps))
-            finalMaxX = min(width, ceil(basePx.maxX + padRight - eps))
-            finalMinY = max(0, floor(basePx.minY - padBottom + eps))
-            finalMaxY = min(height, ceil(basePx.maxY + padTop - eps))
-        } else {
-            finalMinX = max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
-            finalMaxX = min(width, max(ceil(basePx.maxX - eps), floor(basePx.maxX + padRight + eps)))
-            finalMinY = max(0, min(floor(basePx.minY + eps), ceil(basePx.minY - padBottom - eps)))
-            finalMaxY = min(height, max(ceil(basePx.maxY - eps), floor(basePx.maxY + padTop + eps)))
-        }
+        let finalMinX = max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
+        let finalMaxX = min(width, max(ceil(basePx.maxX - eps), floor(basePx.maxX + padRight + eps)))
+        let finalMinY = max(0, min(floor(basePx.minY + eps), ceil(basePx.minY - padBottom - eps)))
+        let finalMaxY = min(height, max(ceil(basePx.maxY - eps), floor(basePx.maxY + padTop + eps)))
         let rect = CGRect(
             x: finalMinX,
             y: finalMinY,
@@ -873,13 +872,14 @@ public enum KMVisionRedactor {
     }
 
     /// Expands `mask` to surrounding ink and applies padding, never shrinking relative to `padded(mask)`.
-    static func shapeMask(
+    /// Keeps `paddedBase` and `paddedExpanded` separate if their bounding union would newly cover any protected region.
+    static func shapeMasks(
         _ mask: CGRect,
         for image: CGImage,
         protected: [CGRect] = [],
         defaultCharHeightPx: CGFloat? = nil,
         kind: MaskKind = .text
-    ) throws -> CGRect {
+    ) throws -> [CGRect] {
         let paddedBase = try padded(
             mask,
             for: image,
@@ -895,7 +895,7 @@ public enum KMVisionRedactor {
             kind: kind
         )
         if inkExpanded == mask {
-            return paddedBase
+            return [paddedBase]
         }
         let paddedExpanded = try padded(
             inkExpanded,
@@ -904,7 +904,24 @@ public enum KMVisionRedactor {
             defaultCharHeightPx: defaultCharHeightPx,
             kind: kind
         )
-        return paddedBase.union(paddedExpanded)
+        let combined = paddedBase.union(paddedExpanded)
+        let unionCoversProtectedCorner = protected.contains { rect in
+            guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return false }
+            let unionOverlap = combined.intersection(rect)
+            guard !unionOverlap.isEmpty, unionOverlap.width > 1e-6, unionOverlap.height > 1e-6 else { return false }
+            let baseOverlap = paddedBase.intersection(rect)
+            let expOverlap = paddedExpanded.intersection(rect)
+            let baseArea = baseOverlap.isEmpty ? 0 : baseOverlap.width * baseOverlap.height
+            let expArea = expOverlap.isEmpty ? 0 : expOverlap.width * expOverlap.height
+            let bothOverlap = baseOverlap.intersection(expOverlap)
+            let bothArea = bothOverlap.isEmpty ? 0 : bothOverlap.width * bothOverlap.height
+            let unionArea = unionOverlap.width * unionOverlap.height
+            return unionArea > (baseArea + expArea - bothArea) + 1e-9
+        }
+        if unionCoversProtectedCorner {
+            return [paddedBase, paddedExpanded]
+        }
+        return [combined]
     }
 
     /// Expands `mask` outward while ink continues around its edges. Never shrinks `mask`, and stops before protected regions.
