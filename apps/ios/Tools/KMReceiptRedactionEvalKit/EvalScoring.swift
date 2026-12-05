@@ -36,6 +36,8 @@ public struct EvalOutcome: Sendable {
     public var luminance: EvalLuminance?
     /// The rule identifiers behind each mask of the last rendered image, accepted or stopped; nil without diagnostics.
     public var maskRules: [Set<String>]?
+    /// The rectangles of those masks, in the same order as `maskRules`; nil without diagnostics.
+    public var renderedMasks: [CGRect]?
 
     public init(
         stop: EvalStopReason?,
@@ -45,7 +47,8 @@ public struct EvalOutcome: Sendable {
         ocrConfidences: [Float] = [],
         acceptedPass: Int? = nil,
         luminance: EvalLuminance? = nil,
-        maskRules: [Set<String>]? = nil
+        maskRules: [Set<String>]? = nil,
+        renderedMasks: [CGRect]? = nil
     ) {
         self.stop = stop
         self.masks = masks
@@ -55,6 +58,7 @@ public struct EvalOutcome: Sendable {
         self.acceptedPass = acceptedPass
         self.luminance = luminance
         self.maskRules = maskRules
+        self.renderedMasks = renderedMasks
     }
 }
 
@@ -236,6 +240,9 @@ public struct EvalReport: Codable, Equatable, Sendable {
     /// Masks per rule identifier over all samples, counted on the last rendered image (accepted or stopped); nil without diagnostics.
     /// One mask whose set holds two rules adds one to each, so the sum can exceed the number of masks.
     public var maskRuleCounts: [String: Int]?
+    /// Masks per rule identifier and GT field kind, counted over the last rendered image of each sample (accepted or stopped);
+    /// nil without diagnostics. Each count is at most the rule's `maskRuleCounts`. Definition: API_LAYER.md「規則×GT 項目の重なり」.
+    public var maskRuleFieldCounts: [String: [String: Int]]?
     public var gates: [String: Bool] = [:]
     public var failedGates: [String] = []
     public var meetsThresholds = false
@@ -307,6 +314,7 @@ public struct EvalAccumulator: Sendable {
     private var acceptedPasses: [String: Int] = [:]
     private var sawAcceptedPass = false
     private var maskRuleCounts: [String: Int] = [:]
+    private var maskRuleFieldCounts: [String: [String: Int]] = [:]
     private var sawMaskRules = false
     private var selfCheck = EvalInkSelfCheck()
     private var sawInk = false
@@ -396,6 +404,13 @@ public struct EvalAccumulator: Sendable {
             }
             for (rule, count) in counts { maskRuleCounts[rule, default: 0] += count }
             ruleCounts = counts
+            if let rects = outcome.renderedMasks, let luminance = outcome.luminance {
+                let fields = sample.fields.compactMap { field in field.box.map { (kind: field.kind.rawValue, box: $0.rect) } }
+                let overlaps = EvalRuleFieldOverlap.counts(masks: rects, rules: masks, fields: fields, luminance: luminance)
+                for (rule, kinds) in overlaps {
+                    for (kind, count) in kinds { maskRuleFieldCounts[rule, default: [:]][kind, default: 0] += count }
+                }
+            }
         }
         records.append(EvalSampleRecord(file: sample.file, stop: outcome.stop, acceptedPass: outcome.acceptedPass,
                                         leakedClasses: leakedClasses, missedKinds: missed, maskAreaRatio: ratio,
@@ -415,7 +430,10 @@ public struct EvalAccumulator: Sendable {
         }
         if sawConfidence { result.ocrConfidence = confidence }
         if sawAcceptedPass { result.acceptedPassDistribution = acceptedPasses }
-        if sawMaskRules { result.maskRuleCounts = maskRuleCounts }
+        if sawMaskRules {
+            result.maskRuleCounts = maskRuleCounts
+            result.maskRuleFieldCounts = maskRuleFieldCounts
+        }
         if sawInk { result.inkSelfCheck = selfCheck }
         if let baseline {
             var news: [EvalNewLeak] = []

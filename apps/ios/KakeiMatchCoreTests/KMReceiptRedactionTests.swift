@@ -237,9 +237,13 @@ struct KMReceiptRedactionTests {
         #expect(calls == 4)
         // Each residual region is its own mask and is not unioned into a nearby one (PR #560): the nearby residual is a mask of its
         // own, and the far one becomes a mask and then its observation line does.
-        #expect(outcome.diagnostics == .init(acceptedPass: 3, ocrPasses: 4, stopReason: nil,
-                                             maskRules: [[.labelSameLine], [.digitsGe12], [.email], [.email]]))
+        #expect(outcome.diagnostics.acceptedPass == 3)
+        #expect(outcome.diagnostics.ocrPasses == 4)
+        #expect(outcome.diagnostics.stopReason == nil)
+        #expect(outcome.diagnostics.maskRules == [[.labelSameLine], [.digitsGe12], [.email], [.email]])
         let result = try #require(outcome.result)
+        // The rendered rectangles are the accepted masks, one per rule set.
+        #expect(outcome.diagnostics.renderedMasks == result.masks)
         // Right side of initialLine (x >= 0.6) was never masked because Pass 3 only masked Pass 2's residual observation line.
         let untouchedRight = CGRect(x: 0.6, y: 0.6, width: 0.3, height: 0.04)
         #expect(result.masks.allSatisfy { $0.intersection(untouchedRight).isEmpty })
@@ -271,8 +275,11 @@ struct KMReceiptRedactionTests {
         let residual = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
             .init(regions: [region], lines: [region], text: [], readable: true, regionRules: [.email])
         }
-        #expect(residual.diagnostics == .init(acceptedPass: nil, ocrPasses: 4, stopReason: .residualSensitive,
-                                              maskRules: [[.email], [.email]]))
+        #expect(residual.diagnostics.acceptedPass == nil)
+        #expect(residual.diagnostics.ocrPasses == 4)
+        #expect(residual.diagnostics.stopReason == .residualSensitive)
+        #expect(residual.diagnostics.maskRules == [[.email], [.email]])
+        #expect(residual.diagnostics.renderedMasks.count == residual.diagnostics.maskRules.count)
         #expect(residual.preview != nil)
     }
 
