@@ -462,7 +462,7 @@ struct KMReceiptRedactionTests {
             KMOCRLineObservation(text: "4", confidence: 0.99, boundingBox: norm(digit1Px)),
             KMOCRLineObservation(text: "901234", confidence: 0.99, boundingBox: norm(digit2Px)),
             KMOCRLineObservation(text: "567890", confidence: 0.99, boundingBox: norm(digit3Px)),
-            KMOCRLineObservation(text: "300", confidence: 0.99, boundingBox: norm(sideDigitPx)),
+            KMOCRLineObservation(text: "12", confidence: 0.99, boundingBox: norm(sideDigitPx)),
             KMOCRLineObservation(text: "1200", confidence: 0.99, boundingBox: norm(farDigitPx)),
         ]
 
