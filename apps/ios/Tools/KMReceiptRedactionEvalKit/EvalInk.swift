@@ -67,6 +67,52 @@ struct EvalPixelRect: Equatable {
     var height: Int { y1 - y0 }
 }
 
+/// A pixel-space region in top-left image coordinates: either an axis-aligned rectangle (unrotated fast path)
+/// or a rotated rectangle whose membership is decided by whether pixel center `(x + 0.5, y + 0.5)` falls in local `[0, width) x [0, height)`.
+enum EvalPixelRegion: Equatable {
+    struct Rotated: Equatable {
+        let bounds: EvalPixelRect
+        let originX: Double
+        let originY: Double
+        let width: Double
+        let height: Double
+        let cosAngle: Double
+        let sinAngle: Double
+
+        /// Returns local coordinate `u` along the box's reading axis when pixel `(x, y)`'s center is inside the rotated box.
+        @inline(__always)
+        func localU(x: Int, y: Int) -> Double? {
+            let dx = Double(x) + 0.5 - originX
+            let dy = Double(y) + 0.5 - originY
+            let u = dx * cosAngle + dy * sinAngle
+            guard u >= 0, u < width else { return nil }
+            let v = -dx * sinAngle + dy * cosAngle
+            guard v >= 0, v < height else { return nil }
+            return u
+        }
+    }
+
+    case rect(EvalPixelRect)
+    case rotated(Rotated)
+
+    var bounds: EvalPixelRect {
+        switch self {
+        case .rect(let rect): return rect
+        case .rotated(let rotated): return rotated.bounds
+        }
+    }
+
+    @inline(__always)
+    func contains(x: Int, y: Int) -> Bool {
+        switch self {
+        case .rect(let rect):
+            return x >= rect.x0 && x < rect.x1 && y >= rect.y0 && y < rect.y1
+        case .rotated(let rotated):
+            return rotated.localU(x: x, y: y) != nil
+        }
+    }
+}
+
 /// The luminance of one range (a sensitive box or a retained field's box), reduced to counts by level. That is all the ink
 /// measurement needs at any Δ (design §1.1), so the calibration can compare Δ values without keeping the images.
 struct EvalRegionInk: Equatable {
@@ -91,6 +137,19 @@ struct EvalRegionInk: Equatable {
 
     /// A range with no pixels. It has no contrast, so no ink, and the area rule (v1) decides it.
     static let empty = EvalRegionInk(counts: [Int](repeating: 0, count: 256), uncovered: [Int](repeating: 0, count: 256), masked: false)
+
+    /// Whether the range has at least one pixel and every pixel is under a mask.
+    var allMasked: Bool {
+        counts.contains { $0 > 0 } && uncovered.allSatisfy { $0 == 0 }
+    }
+
+    /// Share of the range's pixels that lie under a mask (0 when the range has no pixels).
+    var maskedFraction: Double {
+        let total = counts.reduce(0, +)
+        guard total > 0 else { return 0 }
+        let unmasked = uncovered.reduce(0, +)
+        return Double(total - unmasked) / Double(total)
+    }
 
     /// The contrast C of the range: paper minus darkest ink.
     var contrast: Int { paper - floor }
@@ -204,6 +263,46 @@ struct EvalInkMap {
                              x1: columns.upperBound, y1: luminance.height - rows.lowerBound)
     }
 
+    /// Pixel-space region of an oriented box. Unrotated boxes use the exact `rangePixelRect` fast path; rotated boxes test
+    /// pixel centers `(x + 0.5, y + 0.5)` against the clockwise-rotated rectangle pivoted at the unrotated top-left corner.
+    static func rangePixelRegion(of box: EvalOrientedBox, in luminance: EvalLuminance) -> EvalPixelRegion? {
+        if !box.isRotated {
+            return rangePixelRect(of: box.rect, in: luminance).map { .rect($0) }
+        }
+        let imgWidth = Double(luminance.width)
+        let imgHeight = Double(luminance.height)
+        let originX = Double(box.rect.minX) * imgWidth
+        let originY = (1.0 - Double(box.rect.maxY)) * imgHeight
+        let width = Double(box.rect.width) * imgWidth
+        let height = Double(box.rect.height) * imgHeight
+        guard width > 0, height > 0 else { return nil }
+        let radians = box.rotation * .pi / 180
+        let cosAngle = cos(radians)
+        let sinAngle = sin(radians)
+        let c0x = originX
+        let c0y = originY
+        let c1x = originX + width * cosAngle
+        let c1y = originY + width * sinAngle
+        let c2x = originX - height * sinAngle
+        let c2y = originY + height * cosAngle
+        let c3x = c1x - height * sinAngle
+        let c3y = c1y + height * cosAngle
+        let x0 = max(0, Int(floor(min(min(c0x, c1x), min(c2x, c3x)))))
+        let x1 = min(luminance.width, Int(ceil(max(max(c0x, c1x), max(c2x, c3x)))))
+        let y0 = max(0, Int(floor(min(min(c0y, c1y), min(c2y, c3y)))))
+        let y1 = min(luminance.height, Int(ceil(max(max(c0y, c1y), max(c2y, c3y)))))
+        guard x0 < x1, y0 < y1 else { return nil }
+        return .rotated(EvalPixelRegion.Rotated(
+            bounds: EvalPixelRect(x0: x0, y0: y0, x1: x1, y1: y1),
+            originX: originX,
+            originY: originY,
+            width: width,
+            height: height,
+            cosAngle: cosAngle,
+            sinAngle: sinAngle
+        ))
+    }
+
     /// The whole pixels `i` in `0..<count` whose centres satisfy `low <= i + 0.5 < high`, clamped to the image.
     private static func centred(_ low: CGFloat, _ high: CGFloat, _ count: Int) -> Range<Int>? {
         let limit = CGFloat(count)
@@ -230,6 +329,32 @@ struct EvalInkMap {
             }
         }
         return EvalRegionInk(counts: counts, uncovered: uncovered, masked: anyMasked)
+    }
+
+    /// The luminance of an oriented region, as counts by level, and how many of them the masks leave uncovered.
+    func profile(of region: EvalPixelRegion) -> EvalRegionInk {
+        switch region {
+        case .rect(let rect):
+            return profile(of: rect)
+        case .rotated(let rotated):
+            var counts = [Int](repeating: 0, count: 256)
+            var uncovered = [Int](repeating: 0, count: 256)
+            var anyMasked = false
+            for y in rotated.bounds.y0..<rotated.bounds.y1 {
+                for x in rotated.bounds.x0..<rotated.bounds.x1 {
+                    guard rotated.localU(x: x, y: y) != nil else { continue }
+                    let index = y * luminance.width + x
+                    let level = Int(luminance.values[index])
+                    counts[level] += 1
+                    if masked[index] {
+                        anyMasked = true
+                    } else {
+                        uncovered[level] += 1
+                    }
+                }
+            }
+            return EvalRegionInk(counts: counts, uncovered: uncovered, masked: anyMasked)
+        }
     }
 
     /// The ink of a range at the constant Δ, and how much of it the masks leave uncovered. Column counts serve retention.
@@ -259,5 +384,40 @@ struct EvalInkMap {
         stats.detectable = profile.detectable(EvalInk.delta)
         stats.columnFailed = zip(inkByColumn, coveredByColumn).contains { ink, covered in covered * 2 > ink }
         return stats
+    }
+
+    /// The ink of an oriented region at the constant Δ, with local-coordinate columns for rotated regions.
+    func stats(of region: EvalPixelRegion) -> Stats {
+        switch region {
+        case .rect(let rect):
+            return stats(of: rect)
+        case .rotated(let rotated):
+            let profile = profile(of: region)
+            let threshold = profile.paper - profile.depth(EvalInk.delta)
+            let column = max(1, Int((rotated.height * EvalInk.columnShare).rounded()))
+            let columns = max(1, Int(ceil(rotated.width / Double(column))))
+            var inkByColumn = [Int](repeating: 0, count: columns)
+            var coveredByColumn = [Int](repeating: 0, count: columns)
+            var stats = Stats()
+            for y in rotated.bounds.y0..<rotated.bounds.y1 {
+                for x in rotated.bounds.x0..<rotated.bounds.x1 {
+                    guard let u = rotated.localU(x: x, y: y) else { continue }
+                    let index = y * luminance.width + x
+                    let isMasked = masked[index]
+                    guard Int(luminance.values[index]) <= threshold else { continue }
+                    let slot = min(columns - 1, Int(u / Double(column)))
+                    stats.ink += 1
+                    inkByColumn[slot] += 1
+                    if isMasked {
+                        stats.covered += 1
+                        coveredByColumn[slot] += 1
+                    }
+                }
+            }
+            stats.masked = profile.masked
+            stats.detectable = profile.detectable(EvalInk.delta)
+            stats.columnFailed = zip(inkByColumn, coveredByColumn).contains { ink, covered in covered * 2 > ink }
+            return stats
+        }
     }
 }
