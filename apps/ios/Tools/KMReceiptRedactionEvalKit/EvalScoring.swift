@@ -337,9 +337,17 @@ public struct EvalAccumulator: Sendable {
             let key = region.sensitiveClass.rawValue
             let kind: EvalRegionKind
             if outcome.stop == nil {
-                let strict = EvalGeometry.covered(region.box.rect, by: outcome.masks)
+                let box = region.orientedBox
+                let strict: Bool
+                if box.isRotated {
+                    strict = map.flatMap { inkMap in
+                        EvalInkMap.rangePixelRegion(of: box, in: inkMap.luminance).map { inkMap.profile(of: $0).allMasked }
+                    } ?? false
+                } else {
+                    strict = EvalGeometry.covered(box.rect, by: outcome.masks)
+                }
                 if !strict { report.leaksStrict += 1 }
-                kind = Self.classify(region.box.rect, strictlyCovered: strict, map)
+                kind = Self.classify(box, strictlyCovered: strict, map)
             } else {
                 kind = .stopped
             }
@@ -368,12 +376,12 @@ public struct EvalAccumulator: Sendable {
             areaScore.total += 1
             let kept: Bool
             let areaKept: Bool
-            if let box = field.box {
+            if let box = field.orientedBox {
                 score.ranged += 1
                 areaScore.ranged += 1
                 areaKept = outcome.stop == nil
-                    && EvalGeometry.maskedFraction(of: box.rect, by: outcome.masks) <= Self.maxMaskedFraction
-                kept = outcome.stop == nil && judgeBoxed(field, box.rect, outcome, map)
+                    && Self.maskedFraction(of: box, by: outcome.masks, map: map) <= Self.maxMaskedFraction
+                kept = outcome.stop == nil && judgeBoxed(field, box, outcome, map)
             } else {
                 kept = output.contains(Self.normalize(field.text))
                 areaKept = kept
@@ -405,7 +413,7 @@ public struct EvalAccumulator: Sendable {
             for (rule, count) in counts { maskRuleCounts[rule, default: 0] += count }
             ruleCounts = counts
             if let rects = outcome.renderedMasks, let luminance = outcome.luminance {
-                let fields = sample.fields.compactMap { field in field.box.map { (kind: field.kind.rawValue, box: $0.rect) } }
+                let fields = sample.fields.compactMap { field in field.orientedBox.map { (kind: field.kind.rawValue, box: $0) } }
                 let overlaps = EvalRuleFieldOverlap.counts(masks: rects, rules: masks, fields: fields, luminance: luminance)
                 for (rule, kinds) in overlaps {
                     for (kind, count) in kinds { maskRuleFieldCounts[rule, default: [:]][kind, default: 0] += count }
@@ -470,16 +478,32 @@ public struct EvalAccumulator: Sendable {
     /// The kind of a sensitive region (design §1.2). `strictlyCovered` is the v1 answer: no point of the box is uncovered.
     /// Where the range cannot be judged by ink (§1.1), the v1 answer stands, so a region is never passed on no evidence.
     static func classify(_ box: CGRect, strictlyCovered: Bool, _ map: EvalInkMap?) -> EvalRegionKind {
+        classify(EvalOrientedBox(rect: box), strictlyCovered: strictlyCovered, map)
+    }
+
+    static func classify(_ box: EvalOrientedBox, strictlyCovered: Bool, _ map: EvalInkMap?) -> EvalRegionKind {
         if strictlyCovered { return .covered }
-        guard let map, let rect = EvalInkMap.rangePixelRect(of: box, in: map.luminance) else { return .leakUnverifiable }
-        return map.profile(of: rect).kind(EvalInk.delta)
+        guard let map, let region = EvalInkMap.rangePixelRegion(of: box, in: map.luminance) else { return .leakUnverifiable }
+        return map.profile(of: region).kind(EvalInk.delta)
+    }
+
+    /// Masked area share for v1 comparison and ink-fallback: exact geometry when unrotated, pixel-center share when rotated.
+    private static func maskedFraction(of box: EvalOrientedBox, by masks: [CGRect], map: EvalInkMap?) -> Double {
+        if !box.isRotated {
+            return EvalGeometry.maskedFraction(of: box.rect, by: masks)
+        }
+        if let map, let region = EvalInkMap.rangePixelRegion(of: box, in: map.luminance) {
+            return map.profile(of: region).maskedFraction
+        }
+        return EvalGeometry.maskedFraction(of: box.rect, by: masks)
     }
 
     /// Whether a boxed field is kept (design §1.3). An item is judged by its name: the codes at either end are cut off and reported apart.
-    private mutating func judgeBoxed(_ field: EvalSample.Field, _ box: CGRect, _ outcome: EvalOutcome, _ map: EvalInkMap?) -> Bool {
+    private mutating func judgeBoxed(_ field: EvalSample.Field, _ box: EvalOrientedBox, _ outcome: EvalOutcome, _ map: EvalInkMap?) -> Bool {
         let kind = field.kind.rawValue
         guard field.kind == .item else { return judgePiece(box, kind: kind, map, outcome.masks) }
-        let cut = EvalItemCut(text: field.text, box: box)
+        let aspectRatio = map.map { Double($0.luminance.width) / Double($0.luminance.height) } ?? 1.0
+        let cut = EvalItemCut.oriented(text: field.text, box: box, aspectRatio: aspectRatio)
         for code in cut.codes {
             let covered = !judgePiece(code.box, kind: kind, map, outcome.masks)
             if code.digits >= 13 {
@@ -495,29 +519,29 @@ public struct EvalAccumulator: Sendable {
 
     /// Whether the masks leave a range kept: at most 10% of its ink covered, and no column (half the range's height wide) more than half covered.
     /// A range that cannot be judged by ink is judged by the area rule (v1) instead, and counted as such.
-    private mutating func judgePiece(_ piece: CGRect, kind: String, _ map: EvalInkMap?, _ masks: [CGRect]) -> Bool {
-        if let map, let rect = EvalInkMap.rangePixelRect(of: piece, in: map.luminance) {
-            let stats = map.stats(of: rect)
+    private mutating func judgePiece(_ piece: EvalOrientedBox, kind: String, _ map: EvalInkMap?, _ masks: [CGRect]) -> Bool {
+        if let map, let region = EvalInkMap.rangePixelRegion(of: piece, in: map.luminance) {
+            let stats = map.stats(of: region)
             if stats.detectable {
                 return stats.covered * 100 <= EvalInk.maxCoveredPercent * stats.ink && !stats.columnFailed
             }
         }
         report.retentionFallback[kind, default: 0] += 1
-        return EvalGeometry.maskedFraction(of: piece, by: masks) <= Self.maxMaskedFraction
+        return Self.maskedFraction(of: piece, by: masks, map: map) <= Self.maxMaskedFraction
     }
 
     private mutating func recordSelfCheck(_ sample: EvalSample, _ map: EvalInkMap) {
         sawInk = true
-        func detected(_ box: EvalBox) -> Bool {
-            guard let rect = EvalInkMap.rangePixelRect(of: box.rect, in: map.luminance) else { return false }
-            return map.profile(of: rect).detectable(EvalInk.delta)
+        func detected(_ box: EvalOrientedBox) -> Bool {
+            guard let region = EvalInkMap.rangePixelRegion(of: box, in: map.luminance) else { return false }
+            return map.profile(of: region).detectable(EvalInk.delta)
         }
         for region in sample.sensitive {
             selfCheck.sensitive.total += 1
-            if detected(region.box) { selfCheck.sensitive.detected += 1 }
+            if detected(region.orientedBox) { selfCheck.sensitive.detected += 1 }
         }
         for field in sample.fields {
-            guard let box = field.box else { continue }
+            guard let box = field.orientedBox else { continue }
             var count = selfCheck.fields[field.kind.rawValue, default: EvalInkCount()]
             count.total += 1
             if detected(box) { count.detected += 1 }

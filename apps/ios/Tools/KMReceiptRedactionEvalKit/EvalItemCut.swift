@@ -13,11 +13,29 @@ struct EvalItemCut: Equatable {
         let digits: Int
     }
 
+    struct OrientedCode: Equatable {
+        /// The part of the item's oriented range that the code occupies.
+        let box: EvalOrientedBox
+        let digits: Int
+    }
+
+    struct Oriented: Equatable {
+        let name: EvalOrientedBox
+        let codes: [OrientedCode]
+    }
+
     /// The range of the name once the codes are cut off (the whole range when there is no code).
     let name: CGRect
     let codes: [Code]
 
     init(text: String, box: CGRect) {
+        let oriented = Self.oriented(text: text, box: EvalOrientedBox(rect: box), aspectRatio: 1.0)
+        name = oriented.name.rect
+        codes = oriented.codes.map { Code(box: $0.box.rect, digits: $0.digits) }
+    }
+
+    /// Cuts item codes along the box's local reading axis (matching `ingcrowd_to_gt.py` character-count proportions).
+    static func oriented(text: String, box: EvalOrientedBox, aspectRatio: Double = 1.0) -> Oriented {
         // Python's `len` counts code points, so the characters are unicode scalars here as well.
         let scalars = Array(text.unicodeScalars)
         let total = scalars.count
@@ -35,23 +53,20 @@ struct EvalItemCut: Equatable {
         let nameStart = hasLead ? leadEnd : start
         let nameEnd = hasTrail ? trailStart : end
         guard total > 0, nameStart < nameEnd, !(hasLead && hasTrail && leadEnd >= trailStart) else {
-            name = box
-            codes = []
-            return
+            return Oriented(name: box, codes: [])
         }
         let before = Double(nameStart) / Double(total)
         let after = Double(total - nameEnd) / Double(total)
-        let left = box.minX + box.width * before
-        let right = box.maxX - box.width * after
-        name = CGRect(x: left, y: box.minY, width: right - left, height: box.height)
-        var codes: [Code] = []
+        let nameEndFraction = 1.0 - after
+        let name = box.subbox(from: before, to: nameEndFraction, aspectRatio: aspectRatio)
+        var codes: [OrientedCode] = []
         if hasLead {
-            codes.append(Code(box: CGRect(x: box.minX, y: box.minY, width: left - box.minX, height: box.height), digits: leadDigits))
+            codes.append(OrientedCode(box: box.subbox(from: 0, to: before, aspectRatio: aspectRatio), digits: leadDigits))
         }
         if hasTrail {
-            codes.append(Code(box: CGRect(x: right, y: box.minY, width: box.maxX - right, height: box.height), digits: trailDigits))
+            codes.append(OrientedCode(box: box.subbox(from: nameEndFraction, to: 1, aspectRatio: aspectRatio), digits: trailDigits))
         }
-        self.codes = codes
+        return Oriented(name: name, codes: codes)
     }
 
     static func isDigit(_ scalar: Unicode.Scalar) -> Bool {

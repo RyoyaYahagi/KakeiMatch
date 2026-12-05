@@ -27,11 +27,16 @@ public enum EvalRunner {
             guard outcome.stop == nil, let luminance = outcome.luminance else { return }
             let map = EvalInkMap(luminance: luminance, masks: outcome.masks)
             for (index, region) in sample.sensitive.enumerated() {
-                let range = EvalInkMap.rangePixelRect(of: region.box.rect, in: luminance)
+                let box = region.orientedBox
+                let range = EvalInkMap.rangePixelRegion(of: box, in: luminance)
+                let profile = range.map { map.profile(of: $0) } ?? .empty
+                let strict = box.isRotated
+                    ? profile.allMasked
+                    : EvalGeometry.covered(box.rect, by: outcome.masks)
                 regions.append(EvalInkCalibration.Region(
                     id: EvalRegionID(file: sample.file, index: index),
-                    strictlyCovered: EvalGeometry.covered(region.box.rect, by: outcome.masks),
-                    ink: range.map { map.profile(of: $0) } ?? .empty
+                    strictlyCovered: strict,
+                    ink: profile
                 ))
             }
         }
