@@ -73,4 +73,127 @@ struct ReceiptAllocationTests {
         input = try value(); input.items![0].id = input.items![1].id
         #expect(throws: (any Error).self) { try KMReceiptAllocation.validate(input, allowZero: true) }
     }
+
+    @Test func taxRateGroupsAllocateWithTargetedDiscountAndTotalMatch() throws {
+        let input = KMConfirmedReceipt(
+            merchant: "Synthetic Mart",
+            purchasedDate: try KMDate("2026-10-14"),
+            purchasedTime: nil,
+            totalAmountYen: 2331,
+            categoryId: "food",
+            accountId: "cash",
+            taxAmountYen: 183,
+            items: [
+                .init(id: "food-1", name: "Synthetic rice", amountYen: 1120, categoryId: "food", taxRatePercent: 8),
+                .init(id: "food-2", name: "Synthetic milk", amountYen: 500, categoryId: "food", taxRatePercent: 8),
+                .init(id: "daily-1", name: "Synthetic detergent", amountYen: 598, categoryId: "household", taxRatePercent: 10),
+            ],
+            adjustments: [
+                .init(id: "discount-1", label: "値引き", amountYen: -70, targetItemId: "food-1"),
+            ],
+            taxes: [
+                .init(ratePercent: 8, taxableAmountYen: 1550, taxAmountYen: 124),
+                .init(ratePercent: 10, taxableAmountYen: 598, taxAmountYen: 59),
+            ]
+        )
+        try KMReceiptAllocation.validate(input, allowZero: false)
+        let allocations = try KMReceiptAllocation.allocations(input)
+        #expect(allocations == [
+            .init(categoryId: "food", amountYen: 1674),
+            .init(categoryId: "household", amountYen: 657),
+        ])
+        #expect(allocations.reduce(0) { $0 + $1.amountYen } == 2331)
+    }
+
+    @Test func taxRateGroupLargestRemainderAndPartialTaxRateFallback() throws {
+        // Multiple categories within the same tax rate group use largest remainder on the group subtotal.
+        let sameGroup = KMConfirmedReceipt(
+            merchant: "Synthetic Mart",
+            purchasedDate: try KMDate("2026-10-14"),
+            purchasedTime: nil,
+            totalAmountYen: 1676,
+            categoryId: "food",
+            accountId: "cash",
+            taxAmountYen: 126,
+            items: [
+                .init(id: "a", name: "Synthetic apple", amountYen: 1000, categoryId: "food", taxRatePercent: 8),
+                .init(id: "b", name: "Synthetic snack", amountYen: 550, categoryId: "entertainment", taxRatePercent: 8),
+                .init(id: "c", name: "Synthetic soap", amountYen: 100, categoryId: "household", taxRatePercent: 10),
+            ],
+            adjustments: [
+                .init(id: "d", label: "値引き", amountYen: -100, targetItemId: "a"),
+            ],
+            taxes: [
+                .init(ratePercent: 8, taxableAmountYen: 1450, taxAmountYen: 116),
+                .init(ratePercent: 10, taxableAmountYen: 100, taxAmountYen: 10),
+            ]
+        )
+        // 8% group subtotal = 900 + 550 = 1450, tax = 116 -> 116*900/1450 = 72, 116*550/1450 = 44.
+        #expect(try KMReceiptAllocation.allocations(sameGroup) == [
+            .init(categoryId: "food", amountYen: 972),
+            .init(categoryId: "entertainment", amountYen: 594),
+            .init(categoryId: "household", amountYen: 110),
+        ])
+
+        // Partial tax-rate assignment: 8% group gets its 80 yen tax, remaining 50 yen falls back to overall amount ratio.
+        let partial = KMConfirmedReceipt(
+            merchant: "Synthetic Partial",
+            purchasedDate: try KMDate("2026-10-14"),
+            purchasedTime: nil,
+            totalAmountYen: 1630,
+            categoryId: "food",
+            accountId: "cash",
+            taxAmountYen: 130,
+            items: [
+                .init(id: "a", name: "Synthetic food", amountYen: 1000, categoryId: "food", taxRatePercent: 8),
+                .init(id: "b", name: "Synthetic soap", amountYen: 500, categoryId: "household", taxRatePercent: nil),
+            ],
+            adjustments: nil,
+            taxes: [
+                .init(ratePercent: 8, taxableAmountYen: 1000, taxAmountYen: 80),
+            ]
+        )
+        // Overall ratio 1000:500 = 2:1 on remaining 50 yen -> +33 to food, +17 to household.
+        let partialAllocations = try KMReceiptAllocation.allocations(partial)
+        #expect(partialAllocations == [
+            .init(categoryId: "food", amountYen: 1113),
+            .init(categoryId: "household", amountYen: 517),
+        ])
+        #expect(partialAllocations.reduce(0) { $0 + $1.amountYen } == 1630)
+    }
+
+    @Test func mixedInclusiveAndExclusiveGroupsAndValidationRejectsInvalidRates() throws {
+        // 8% printed tax-inclusive (1080 = 1000 + 80), 10% printed tax-exclusive (500 + 50).
+        let mixed = KMConfirmedReceipt(
+            merchant: "Synthetic Mixed",
+            purchasedDate: try KMDate("2026-10-14"),
+            purchasedTime: nil,
+            totalAmountYen: 1630,
+            categoryId: "food",
+            accountId: "cash",
+            taxAmountYen: 130,
+            items: [
+                .init(id: "a", name: "Synthetic bento", amountYen: 1080, categoryId: "food", taxRatePercent: 8),
+                .init(id: "b", name: "Synthetic wrap", amountYen: 500, categoryId: "household", taxRatePercent: 10),
+            ],
+            adjustments: nil,
+            taxes: [
+                .init(ratePercent: 8, taxableAmountYen: 1000, taxAmountYen: 80),
+                .init(ratePercent: 10, taxableAmountYen: 500, taxAmountYen: 50),
+            ]
+        )
+        #expect(try KMReceiptAllocation.allocations(mixed) == [
+            .init(categoryId: "food", amountYen: 1080),
+            .init(categoryId: "household", amountYen: 550),
+        ])
+
+        var invalidRate = mixed
+        invalidRate.items![0].taxRatePercent = 101
+        #expect(throws: (any Error).self) { try KMReceiptAllocation.validate(invalidRate, allowZero: true) }
+
+        var negativeTax = mixed
+        negativeTax.taxes![0].taxAmountYen = -1
+        #expect(throws: (any Error).self) { try KMReceiptAllocation.validate(negativeTax, allowZero: true) }
+        #expect(throws: (any Error).self) { try KMReceiptAllocation.allocations(negativeTax) }
+    }
 }

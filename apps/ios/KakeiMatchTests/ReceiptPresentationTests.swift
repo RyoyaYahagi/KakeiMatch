@@ -463,6 +463,45 @@ extension ReceiptModelTests {
         #expect(model.receipt?.aiSuggestion.source == .jev)
     }
 
+    @Test func startReadingPreservesTaxRateGroupsThroughDraftAndRegistration() async throws {
+        let extraction = #"{"documentKind":"receipt","merchant":"合成スーパー","purchasedDate":"2026-10-14","purchasedTime":null,"totalAmountYen":2331,"taxAmountYen":183,"taxes":[{"ratePercent":8,"taxableAmountYen":1550,"taxAmountYen":124},{"ratePercent":10,"taxableAmountYen":598,"taxAmountYen":59}],"items":[{"name":"合成りんご","amountYen":1620,"taxRatePercent":8},{"name":"合成洗剤","amountYen":598,"taxRatePercent":10}],"adjustments":[{"label":"値引き","amountYen":-70,"targetItemIndex":0}],"warnings":[]}"#
+        let (model, repositories) = try await readingModel(response: extraction)
+        let food = try #require(model.categories.first { $0.name == "食費" })
+        let household = try #require(model.categories.first { $0.name == "日用品" })
+        let answer = { (choice: String) in
+            let other = 0.1 / Double(max(model.categories.count - 1, 1))
+            let probabilities = model.categories.map { category in
+                "\"\(category.id)\":\(category.id == choice ? "0.9" : String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), other))"
+            }.joined(separator: ",")
+            return "{\"type\":\"choice\",\"choice\":\"\(choice)\",\"confidence\":0.9,\"probabilities\":{\(probabilities)}}"
+        }
+        ReceiptHTTPStub.responses.withLock {
+            $0["/api/ai/jev"] = "{\"model\":\"synthetic-model\",\"answers\":{\"item_0\":\(answer(food.id)),\"item_1\":\(answer(household.id))}}"
+        }
+        await model.startReading()?.value
+        #expect(model.error == nil)
+        #expect(model.taxes == [
+            .init(ratePercent: 8, taxableAmountYen: 1550, taxAmountYen: 124),
+            .init(ratePercent: 10, taxableAmountYen: 598, taxAmountYen: 59),
+        ])
+        #expect(model.items.map(\.taxRatePercent) == [8, 10])
+        await model.flushDraft()
+        let receiptId = try #require(model.receipt?.id)
+        let savedDraft = try #require(try await repositories.receipts.receiptDraft(receiptId: receiptId))
+        #expect(savedDraft.taxes == model.taxes)
+        #expect(savedDraft.items.map(\.taxRatePercent) == [8, 10])
+
+        model.accountId = try #require(model.accounts.first?.id)
+        await model.save()
+        #expect(model.didSave && model.error == nil)
+        let saved = try #require(try await repositories.receipts.receipt(id: receiptId))
+        let txId = try #require(saved.registration.actualTransactionId)
+        let tx = try #require(try await repositories.transactions.transaction(id: txId))
+        #expect(tx.amountYen == -2331)
+        let splitAmounts = Dictionary(uniqueKeysWithValues: (tx.splits ?? []).map { ($0.categoryId, $0.amountYen) })
+        #expect(splitAmounts == [food.id: -1674, household.id: -657])
+    }
+
     @Test func jevOnlySendsTheFirstThirtyItems() async throws {
         let items = (0..<31).map { "{\"name\":\"合成品目\($0)\",\"amountYen\":100}" }.joined(separator: ",")
         let extraction = "{\"documentKind\":\"receipt\",\"merchant\":\"合成店\",\"purchasedDate\":\"2026-10-14\",\"purchasedTime\":null,\"totalAmountYen\":3100,\"taxAmountYen\":null,\"items\":[\(items)],\"warnings\":[]}"

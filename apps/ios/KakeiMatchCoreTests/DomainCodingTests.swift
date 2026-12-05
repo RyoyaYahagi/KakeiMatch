@@ -27,6 +27,92 @@ struct DomainCodingTests {
         #expect(receipt.registration.status.rawValue == "pending")
         let expectedCreatedAt = try KMJSON.decoder().decode(Date.self, from: Data("\"2026-10-03T01:02:03.125Z\"".utf8))
         #expect(receipt.createdAt == expectedCreatedAt)
+        #expect(receipt.extraction?.taxes == nil)
+        #expect(receipt.confirmedValue?.taxes == nil)
+        #expect(receipt.confirmedValue?.items?.first?.taxRatePercent == nil)
+    }
+
+    @Test func legacySingleTaxReceiptAndDraftDecodeAsUnassignedAndFallBackProportionally() throws {
+        let legacyReceipt = try KMJSON.decoder().decode(KMReceipt.self, from: Data(#"""
+        {
+          "id":"receipt:legacy","createdAt":"2026-10-03T01:02:03Z","updatedAt":"2026-10-03T01:02:04Z",
+          "image":null,
+          "extraction":null,
+          "aiSuggestion":{"categoryId":"food","source":"unclassified"},
+          "confirmedValue":{
+            "merchant":"従来店","purchasedDate":"2026-10-02","purchasedTime":null,
+            "totalAmountYen":1650,"categoryId":"food","accountId":"cash",
+            "excludedFromSpending":false,"memo":null,"taxAmountYen":150,
+            "items":[
+              {"id":"item-1","name":"食品","amountYen":1000,"categoryId":"food"},
+              {"id":"item-2","name":"日用品","amountYen":500,"categoryId":"household"}
+            ],
+            "adjustments":[]
+          },
+          "registration":{"status":"applied","actualTransactionId":"tx-1","lastError":null}
+        }
+        """#.utf8))
+        let confirmed = try #require(legacyReceipt.confirmedValue)
+        #expect(confirmed.taxes == nil)
+        #expect(confirmed.items?.allSatisfy { $0.taxRatePercent == nil } == true)
+        #expect(try KMReceiptAllocation.allocations(confirmed) == [
+            .init(categoryId: "food", amountYen: 1100),
+            .init(categoryId: "household", amountYen: 550),
+        ])
+
+        let legacyDraft = try KMJSON.decoder().decode(KMReceiptDraft.self, from: Data(#"""
+        {
+          "merchant":"従来下書き","purchasedDate":"2026-10-02","purchasedTime":null,
+          "totalAmountText":"1650","categoryId":"food","accountId":"cash",
+          "items":[{"id":"item-1","name":"食品","amountYen":1000,"categoryId":"food"}],
+          "adjustments":[],"taxAmountText":"150","memo":null,"excludedFromSpending":false
+        }
+        """#.utf8))
+        #expect(legacyDraft.taxes == nil)
+        #expect(legacyDraft.items.first?.taxRatePercent == nil)
+    }
+
+    @Test func receiptWithTaxRatesAndBreakdownRoundTrips() throws {
+        let receipt = try roundTrip(KMReceipt.self, from: #"""
+        {
+          "id":"receipt:v2","createdAt":"2026-10-03T01:02:03.125Z","updatedAt":"2026-10-03T01:02:04.000Z",
+          "image":null,
+          "extraction":{
+            "documentKind":"receipt","merchant":"合成店","purchasedDate":"2026-10-14","purchasedTime":null,
+            "totalAmountYen":2331,"taxAmountYen":183,
+            "taxes":[
+              {"ratePercent":8,"taxableAmountYen":1550,"taxAmountYen":124},
+              {"ratePercent":10,"taxableAmountYen":598,"taxAmountYen":59}
+            ],
+            "items":[
+              {"name":"食品","amountYen":1620,"taxRatePercent":8},
+              {"name":"洗剤","amountYen":598,"taxRatePercent":10}
+            ],
+            "adjustments":[{"label":"値引き","amountYen":-70,"targetItemIndex":0}],
+            "warnings":[]
+          },
+          "aiSuggestion":{"categoryId":"food","source":"unclassified"},
+          "confirmedValue":{
+            "merchant":"合成店","purchasedDate":"2026-10-14","purchasedTime":null,
+            "totalAmountYen":2331,"categoryId":"food","accountId":"cash",
+            "excludedFromSpending":false,"memo":null,"taxAmountYen":183,
+            "taxes":[
+              {"ratePercent":8,"taxableAmountYen":1550,"taxAmountYen":124},
+              {"ratePercent":10,"taxableAmountYen":598,"taxAmountYen":59}
+            ],
+            "items":[
+              {"id":"i-1","name":"食品","amountYen":1620,"categoryId":"food","taxRatePercent":8},
+              {"id":"i-2","name":"洗剤","amountYen":598,"categoryId":"household","taxRatePercent":10}
+            ],
+            "adjustments":[{"id":"a-1","label":"値引き","amountYen":-70,"targetItemId":"i-1"}]
+          },
+          "registration":{"status":"pending","actualTransactionId":null,"lastError":null}
+        }
+        """#)
+        #expect(receipt.extraction?.taxes?.count == 2)
+        #expect(receipt.extraction?.items.map(\.taxRatePercent) == [8, 10])
+        #expect(receipt.confirmedValue?.taxes?.map(\.taxAmountYen) == [124, 59])
+        #expect(receipt.confirmedValue?.items?.map(\.taxRatePercent) == [8, 10])
     }
 
     @Test func statementAndReconciliationRoundTripRawValuesAndTimestamps() throws {

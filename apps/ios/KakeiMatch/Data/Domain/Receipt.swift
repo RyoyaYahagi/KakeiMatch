@@ -8,6 +8,13 @@ struct KMReceiptItem: Codable, Equatable, Sendable, Identifiable {
     var quantity: Decimal?
     var unitPriceYen: Int?
     var categoryId: String?
+    var taxRatePercent: Int? = nil
+}
+
+struct KMReceiptTax: Codable, Equatable, Sendable {
+    var ratePercent: Int
+    var taxableAmountYen: Int? = nil
+    var taxAmountYen: Int
 }
 
 // TS: apps/pwa/src/local-receipts.ts — ReceiptAdjustment
@@ -31,6 +38,7 @@ struct KMConfirmedReceipt: Codable, Equatable, Sendable {
     var taxAmountYen: Int?
     var items: [KMReceiptItem]?
     var adjustments: [KMReceiptAdjustment]?
+    var taxes: [KMReceiptTax]? = nil
 }
 
 // TS: src/lib/receipt-extraction.ts — ReceiptExtractionResult
@@ -45,11 +53,18 @@ struct KMReceiptExtraction: Codable, Equatable, Sendable {
         case merchant, purchasedDate, purchasedTime, totalAmountYen, taxAmountYen, items, adjustments
     }
 
+    struct Tax: Codable, Equatable, Sendable {
+        var ratePercent: Int
+        var taxableAmountYen: Int? = nil
+        var taxAmountYen: Int? = nil
+    }
+
     struct Item: Codable, Equatable, Sendable {
         var name: String
         var amountYen: Int?
         var quantity: Decimal?
         var unitPriceYen: Int?
+        var taxRatePercent: Int? = nil
     }
 
     struct Adjustment: Codable, Equatable, Sendable {
@@ -74,6 +89,7 @@ struct KMReceiptExtraction: Codable, Equatable, Sendable {
     var items: [Item]
     var adjustments: [Adjustment]?
     var warnings: [Warning]
+    var taxes: [Tax]? = nil
 }
 
 // TS: apps/pwa/src/local-receipts.ts — LocalReceipt
@@ -163,6 +179,7 @@ struct KMReceiptDraft: Codable, Equatable, Sendable {
     var taxAmountText: String
     var memo: String?
     var excludedFromSpending: Bool
+    var taxes: [KMReceiptTax]? = nil
 
     /// PWA local-ui.ts: an empty form is saved but not restored over confirmed/extracted values.
     var isUseful: Bool {

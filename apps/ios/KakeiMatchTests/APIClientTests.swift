@@ -290,6 +290,11 @@ struct APIClientTests {
             if request.url?.path == endpoint.path {
                 #expect(request.httpMethod == endpoint.method)
                 #expect(request.value(forHTTPHeaderField: "Origin") == "https://synthetic.example.test")
+                if endpoint == .receipt {
+                    #expect(request.value(forHTTPHeaderField: "X-KakeiMatch-Receipt-Schema") == "2")
+                } else {
+                    #expect(request.value(forHTTPHeaderField: "X-KakeiMatch-Receipt-Schema") == nil)
+                }
                 #expect(request.httpShouldHandleCookies == false)
                 return .init(status: endpoint == .guestCreate ? 201 : 200, body: endpoint.body)
             }
@@ -874,6 +879,7 @@ struct APIClientTests {
                 return .init(body: #"{"token":""# + String(repeating: "T", count: 43) + #"","expiresAt":1800000500}"#)
             case "/api/native/ai/gemini":
                 #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + String(repeating: "T", count: 43))
+                #expect(request.value(forHTTPHeaderField: "X-KakeiMatch-Receipt-Schema") == "2")
                 return .init(body: Self.receipt)
             default: throw URLError(.badServerResponse)
             }
@@ -987,6 +993,16 @@ struct APIClientTests {
                 with: #""items":[{"name":"合成","amountYen":1,"quantity":0}]"#)),
             (.receipt, Self.receipt.replacingOccurrences(of: #""items":[]"#,
                 with: #""items":[\#(tooManyItems)]"#)),
+            (.receipt, Self.receipt.replacingOccurrences(of: #""items":[]"#,
+                with: #""items":[{"name":"合成","amountYen":1,"taxRatePercent":101}]"#)),
+            (.receipt, Self.receipt.replacingOccurrences(of: #""items":[]"#,
+                with: #""items":[{"name":"合成","amountYen":1,"taxRatePercent":8.5}]"#)),
+            (.receipt, Self.receipt.replacingOccurrences(of: #""items":[]"#,
+                with: #""taxes":[{"ratePercent":-1,"taxableAmountYen":100,"taxAmountYen":10}],"items":[]"#)),
+            (.receipt, Self.receipt.replacingOccurrences(of: #""items":[]"#,
+                with: #""taxes":[{"ratePercent":8,"taxAmountYen":-1}],"items":[]"#)),
+            (.receipt, Self.receipt.replacingOccurrences(of: #""items":[]"#,
+                with: #""taxes":[{"ratePercent":8,"taxAmountYen":10,"unknown":true}],"items":[]"#)),
             (.payroll, Self.payroll.replacingOccurrences(of: #""employerName":null,"#, with: "")),
             (.payroll, Self.payroll.replacingOccurrences(of: #""incomeTaxYen":null,"#, with: "")),
             (.payroll, Self.payroll.replacingOccurrences(of: #""deductions":{"#,
@@ -1029,6 +1045,30 @@ struct APIClientTests {
         await #expect(throws: KMAPIError.invalidResponse) {
             _ = try await client().classify(extraction: extraction, flowID: Self.flow, categories: options)
         }
+    }
+
+    @Test
+    @MainActor
+    func receiptAcceptsSchemaV2TaxBreakdownAndItemTaxRates() async throws {
+        let v2Receipt = #"{"documentKind":"receipt","merchant":"合成スーパー","purchasedDate":"2026-10-14","purchasedTime":null,"totalAmountYen":2331,"taxAmountYen":183,"taxes":[{"ratePercent":8,"taxableAmountYen":1550,"taxAmountYen":124},{"ratePercent":10,"taxableAmountYen":598,"taxAmountYen":59}],"items":[{"name":"合成りんご","amountYen":1620,"taxRatePercent":8},{"name":"合成洗剤","amountYen":598,"taxRatePercent":10}],"adjustments":[{"label":"値引き","amountYen":-70,"targetItemIndex":0}],"warnings":[]}"#
+        APIStub.reset { request in
+            if request.url?.path == "/api/ai/gemini" {
+                #expect(request.value(forHTTPHeaderField: "X-KakeiMatch-Receipt-Schema") == "2")
+                return .init(body: v2Receipt)
+            }
+            if request.url?.path == "/api/ai/jev" {
+                return .init(body: #"{"model":"synthetic-model","answers":{"item_0":{"type":"choice","choice":"food","confidence":1,"probabilities":{"food":1}},"item_1":{"type":"choice","choice":"food","confidence":1,"probabilities":{"food":1}}}}"#)
+            }
+            return .init(body: Self.token)
+        }
+        let api = try client()
+        let extraction = try await api.readReceipt(image: makeRedactedAPIReceipt(), flowID: Self.flow)
+        #expect(extraction.taxes == [
+            .init(ratePercent: 8, taxableAmountYen: 1550, taxAmountYen: 124),
+            .init(ratePercent: 10, taxableAmountYen: 598, taxAmountYen: 59),
+        ])
+        #expect(extraction.items.map(\.taxRatePercent) == [8, 10])
+        _ = try await api.classify(extraction: extraction, flowID: Self.flow, categories: [KMCategoryOption(id: "food", name: "食費")])
     }
 
     @Test
