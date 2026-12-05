@@ -863,12 +863,15 @@ public enum KMVisionRedactor {
             height: finalMaxY - finalMinY
         ).intersection(bounds)
         guard !rect.isEmpty, !rect.isNull else { throw Failure(preview: nil) }
-        return CGRect(
-            x: rect.minX / width,
-            y: rect.minY / height,
-            width: rect.width / width,
-            height: rect.height / height
-        )
+        let normMinX = rect.minX / width
+        let normMaxX = rect.maxX / width
+        var normW = normMaxX - normMinX
+        if normMinX + normW > normMaxX { normW = normW.nextDown }
+        let normMinY = rect.minY / height
+        let normMaxY = rect.maxY / height
+        var normH = normMaxY - normMinY
+        if normMinY + normH > normMaxY { normH = normH.nextDown }
+        return CGRect(x: normMinX, y: normMinY, width: normW, height: normH)
     }
 
     /// Expands `mask` to surrounding ink and applies padding, never shrinking relative to `padded(mask)`.
