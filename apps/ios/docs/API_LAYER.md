@@ -190,7 +190,7 @@ GT は `file`（画像の相対パス）、`fields`、`sensitive` を持つ配�
 - **保持（`box` のある項目）**: 項目のインクのうち、マスクに覆われた割合が 10% を超えたら保持できていない。加えて、範囲を「範囲の高さ × 0.5」の幅の列に分け、インクのある列のどれかで、インクの半分を超えて覆われていたら保持できていない（1 文字ぶんを覆うと失敗する）。検出できない範囲（上の「検出できない範囲」）は v1（面積 10%）で判定し、`retentionFallback` に数える。`retention` が v2、`retentionArea` が v1 の値。
 - **item**: 先頭・末尾にある、数字（とハイフン）が 8 桁以上続く部分（品目コード）を除いた品目名で測る。範囲の切り方は文字数で等分する（全角も 1 文字として数える。`tools/ingcrowd_to_gt.py` が GT の箱を文字数で切るのに合わせた）。除いたコードは参考として `itemCodes` に出す（13 桁以上と 8〜12 桁に分け、覆われた件数を併記する）。合格判定には使わない。
 - **新しい漏れ（`--baseline`）**: 旧レポート（`--per-sample` 付きで出したもの）を渡すと、旧レポートで漏れていなかった GT の領域が今漏れていた件数を `newLeaks` に出し、その領域をファイル名・領域番号・種類だけで `newLeakRegions` に並べる。旧レポートに無い領域は、漏れていなかったとみなす（安全側）。ゲート `newLeaks` は、`--baseline` を渡したときだけ判定に加わる。
-- **インク検出の自己点検**: `inkSelfCheck`。`sensitive` の領域のうち、インクを検出できた（C ≥ 32 かつ 3 画素以上）数（`sensitive`）と、`box` のある項目の種類ごとの数（`fields`）を出す。`sensitive` は CI（`KMRedactionEvalBaselineTests`）で、合成セット C は 72/72、D は 4/4 であることを断言する。項目は報告のみ。
+- **インク検出の自己点検**: `inkSelfCheck`。`sensitive` の領域のうち、インクを検出できた（C ≥ 32 かつ 3 画素以上）数（`sensitive`）と、`box` のある項目の種類ごとの数（`fields`）を出す。`sensitive` は CI（`KMRedactionEvalBaselineTests`）で、合成セット C は 72/72、D は 12/12 であることを断言する。項目は報告のみ。
 - **基準値（`--baseline`）の条件**: 読み込む報告は `inkParameters`（インクの定数：`delta`・`minDepth`・`depthShare`・`paperPercentile`・`inkPercentile`・`minPixels`）が今回の実行と一致するものに限る。一致しない場合や `inkParameters` が無い場合はエラーで終える。定数を変えた後は、基準値を取り直す。
 
 ### 出力

@@ -235,9 +235,10 @@ struct KMReceiptRedactionTests {
             }
         }
         #expect(calls == 4)
-        // The nearby residual merges into the first mask; the far one becomes its own mask and then its observation line does.
+        // Each residual region is its own mask and is not unioned into a nearby one (PR #560): the nearby residual is a mask of its
+        // own, and the far one becomes a mask and then its observation line does.
         #expect(outcome.diagnostics == .init(acceptedPass: 3, ocrPasses: 4, stopReason: nil,
-                                             maskRules: [[.labelSameLine, .digitsGe12], [.email], [.email]]))
+                                             maskRules: [[.labelSameLine], [.digitsGe12], [.email], [.email]]))
         let result = try #require(outcome.result)
         // Right side of initialLine (x >= 0.6) was never masked because Pass 3 only masked Pass 2's residual observation line.
         let untouchedRight = CGRect(x: 0.6, y: 0.6, width: 0.3, height: 0.04)

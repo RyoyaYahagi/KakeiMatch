@@ -22,7 +22,7 @@ struct KMRedactionEvalBaselineTests {
 
     /// The ink measurement must see ink in every sensitive region of the committed synthetic sets before any leak read from it
     /// means anything (design §4, PR-1). The fields are reported in the run's output; only the sensitive regions gate.
-    @Test(arguments: [("c-attack", 72), ("d-synthetic", 4)])
+    @Test(arguments: [("c-attack", 72), ("d-synthetic", 12)])
     func everySensitiveRegionShowsInk(_ set: String, regions: Int) throws {
         let directory = KMRedactionSyntheticSetsTests.root.appendingPathComponent(set, isDirectory: true)
         let samples = try EvalGroundTruth.decode(Data(contentsOf: directory.appendingPathComponent("gt.json")))

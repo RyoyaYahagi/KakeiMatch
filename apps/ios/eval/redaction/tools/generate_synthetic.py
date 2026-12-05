@@ -641,6 +641,63 @@ def two_column():
     return r
 
 
+def dated_line(seed: int, parts):
+    """A line that holds a date and the sensitive or field text written right after it, with no space between."""
+    def build():
+        r = Receipt(32)
+        r.head(seed)
+        r.seq(60, parts)
+        r.nl(1.7)
+        total = r.items(ITEMS[seed % 5: seed % 5 + 2])
+        r.nl(0.4)
+        r.foot(total)
+        return r
+    return build, CLEAN
+
+
+def glued_jan(seed: int):
+    """An item whose name and 13-digit JAN code are one word, with its price on the right."""
+    def build():
+        r = Receipt(32)
+        r.head(seed)
+        r.seq(60, [("りんご", ("f", "item")), ("4904043807922", ("s", "barcode"))])
+        r.put(WIDTH - 60, money(298), ("f", "price"), align="right")
+        r.nl()
+        r.foot(298)
+        return r
+    return build, CLEAN
+
+
+def single_line(seed: int, parts):
+    """A header-like line with the given pieces, between the merchant and the items."""
+    def build():
+        r = Receipt(32)
+        r.head(seed)
+        r.seq(60, parts)
+        r.nl(1.7)
+        total = r.items(ITEMS[seed % 5: seed % 5 + 2])
+        r.nl(0.4)
+        r.foot(total)
+        return r
+    return build, CLEAN
+
+
+def spaced_registration(seed: int):
+    """A labelled registration number whose digits are split by spaces (kept), and a phone number under it (masked)."""
+    def build():
+        r = Receipt(32)
+        r.head(seed)
+        r.seq(60, [("登録番号 ", None), ("T1234 5678 9012 3", ("f", "registration_no"))])
+        r.nl(1.7)
+        r.seq(60, [("TEL ", None), ("03-1234-5678", ("s", "phone"))])
+        r.nl(1.7)
+        total = r.items(ITEMS[seed % 5: seed % 5 + 2])
+        r.nl(0.4)
+        r.foot(total)
+        return r
+    return build, CLEAN
+
+
 def d_cases():
     return [
         ("d01-columns-code-name-qty-price", *multicolumn(1, 1)),
@@ -669,6 +726,19 @@ def d_cases():
         ("d24-date-weekday", *date_styles(1, "2026/12/01(月) 12:34")),
         ("d25-date-kanji-time", *date_styles(2, "2026年12月1日 12時34分")),
         ("d26-two-column-layout", two_column, SOFT),
+        # Round 2 (PR-3, #548): the forms the rule changes cover. Appended, so the seeds of d01-d26 do not move.
+        ("d27-date-weekday-time-glued", date_styles(3, "2026/12/01(火)12:34")[0], CLEAN),
+        ("d28-date-glued-16-digits", *dated_line(3, [("2026/12/01(火)", ("f", "date")), ("4111111111111111", ("s", "pan"))])),
+        ("d29-phone-label-colon-short", *single_line(4, [("電話：", None), ("1234", ("s", "phone"))])),
+        ("d30-phone-after-slash-date", *dated_line(5, [("2026/11/09 ", ("f", "date")), ("03-1234-5678", ("s", "phone"))])),
+        ("d31-phone-after-era-date", *dated_line(6, [("R8.11.09 ", ("f", "date")), ("090-1234-5678", ("s", "phone"))])),
+        ("d32-item-name-glued-jan", *glued_jan(7)),
+        ("d33-registration-hyphen-labelled", *single_line(8, [("登録番号 ", None), ("T1234-5678-9012-3", ("f", "registration_no"))])),
+        ("d34-registration-hyphen-bare", *single_line(9, [("T1234-5678-9012-3", ("f", "registration_no"))])),
+        ("d35-member-label-t13", *single_line(0, [("会員番号 ", None), ("T1234567890123", ("s", "member"))])),
+        ("d36-broken-prefix-labelled", *single_line(1, [("登録番号 ", None), ("71234567890123", ("f", "registration_no"))])),
+        ("d37-bare-13-digits-unlabelled", *single_line(2, [("71234567890123", ("s", "txn_id"))])),
+        ("d38-registration-spaced-labelled", *spaced_registration(4)),
     ]
 
 
