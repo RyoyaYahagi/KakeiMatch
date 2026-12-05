@@ -12,6 +12,11 @@ public enum KMVisionRedactor {
     private static let maxResizeAttempts = 12
     private static let pixelGateDarkLumaThreshold: UInt8 = 24
     private static let pixelGateMinDarkFraction: Double = 0.95
+    private static let inkDelta = 48
+    private static let inkMinDepth = 16
+    private static let inkDepthShare = 0.5
+    private static let inkPaperPercentile = 0.9
+    private static let inkFloorPercentile = 0.05
 
     public struct Failure: Error {
         public let preview: Data?
@@ -69,6 +74,14 @@ public enum KMVisionRedactor {
         }
     }
 
+    enum MaskKind: Sendable, Equatable {
+        case text
+        case barcode1D
+        case barcode2D
+
+        var isBarcode: Bool { self != .text }
+    }
+
     struct Detection {
         let regions: [CGRect]
         let lines: [CGRect]
@@ -81,6 +94,8 @@ public enum KMVisionRedactor {
         let regionRules: [KMRedactionRule]
         /// The text each region covers, in the same order as `regions`; empty when the detector gave none.
         let regionTexts: [String]
+        /// The mask kind of each entry of `regions`; defaults to `.text` when omitted.
+        let regionKinds: [MaskKind]
 
         init(
             regions: [CGRect],
@@ -91,7 +106,8 @@ public enum KMVisionRedactor {
             regionObservationLines: [CGRect] = [],
             medianCharHeight: CGFloat? = nil,
             regionRules: [KMRedactionRule] = [],
-            regionTexts: [String] = []
+            regionTexts: [String] = [],
+            regionKinds: [MaskKind] = []
         ) {
             self.regionTexts = regionTexts
             self.regions = regions
@@ -102,11 +118,17 @@ public enum KMVisionRedactor {
             self.regionObservationLines = regionObservationLines
             self.medianCharHeight = medianCharHeight
             self.regionRules = regionRules
+            self.regionKinds = regionKinds
         }
 
         /// The rule set that made region `index`; empty when the detector gave no rule for it.
         func attribution(at index: Int) -> Set<KMRedactionRule> {
             regionRules.indices.contains(index) ? Set([regionRules[index]]) : Set<KMRedactionRule>()
+        }
+
+        /// The mask kind for region `index`; defaults to `.text` when the detector did not supply one.
+        func kind(at index: Int) -> MaskKind {
+            regionKinds.indices.contains(index) ? regionKinds[index] : .text
         }
     }
 
@@ -212,10 +234,22 @@ public enum KMVisionRedactor {
 
             let protected = initial.protectedRegions
             let defaultCharHeightPx = initial.medianCharHeight.map { $0 * CGFloat(original.height) }
-            var masks = try initial.regions.map {
-                try padded($0, for: original, protected: protected, defaultCharHeightPx: defaultCharHeightPx)
+            var masks: [CGRect] = []
+            var maskRules: [Set<KMRedactionRule>] = []
+            for index in initial.regions.indices {
+                let shaped = try shapeMasks(
+                    initial.regions[index],
+                    for: original,
+                    protected: protected,
+                    defaultCharHeightPx: defaultCharHeightPx,
+                    kind: initial.kind(at: index)
+                )
+                let rules = initial.attribution(at: index)
+                for rect in shaped {
+                    masks.append(rect)
+                    maskRules.append(rules)
+                }
             }
-            var maskRules = initial.regions.indices.map { initial.attribution(at: $0) }
 
             // Pass 1: verify masked in-memory CGImage
             try Task.checkCancellation()
@@ -243,6 +277,7 @@ public enum KMVisionRedactor {
                 &maskRules,
                 residualRegions: pass1.regions,
                 residualRules: pass1.regions.indices.map { pass1.attribution(at: $0) },
+                residualKinds: pass1.regions.indices.map { pass1.kind(at: $0) },
                 for: original,
                 protected: protected,
                 defaultCharHeightPx: defaultCharHeightPx
@@ -276,14 +311,18 @@ public enum KMVisionRedactor {
                 observationLines = pass2.regions
             }
             for (index, lineRect) in observationLines.enumerated() {
-                let paddedLine = try padded(
+                let shaped = try shapeMasks(
                     lineRect,
                     for: original,
                     protected: protected,
-                    defaultCharHeightPx: defaultCharHeightPx
+                    defaultCharHeightPx: defaultCharHeightPx,
+                    kind: pass2.kind(at: index)
                 )
-                masks.append(paddedLine)
-                maskRules.append(pass2.attribution(at: index))
+                let rules = pass2.attribution(at: index)
+                for rect in shaped {
+                    masks.append(rect)
+                    maskRules.append(rules)
+                }
             }
             try Task.checkCancellation()
             let rendered3 = try renderImage(original, masks: masks)
@@ -444,7 +483,8 @@ public enum KMVisionRedactor {
             regionObservationLines: keep.map { detection.regionObservationLines[$0] },
             medianCharHeight: detection.medianCharHeight,
             regionRules: keep.map { detection.regionRules[$0] },
-            regionTexts: keep.map { detection.regionTexts[$0] }
+            regionTexts: keep.map { detection.regionTexts[$0] },
+            regionKinds: detection.regionKinds.count == count ? keep.map { detection.regionKinds[$0] } : detection.regionKinds
         )
     }
 
@@ -455,22 +495,27 @@ public enum KMVisionRedactor {
         _ maskRules: inout [Set<KMRedactionRule>],
         residualRegions: [CGRect],
         residualRules: [Set<KMRedactionRule>],
+        residualKinds: [MaskKind],
         for image: CGImage,
         protected: [CGRect],
         defaultCharHeightPx: CGFloat?
     ) throws {
         for (index, region) in residualRegions.enumerated() {
-            let paddedRegion = try padded(
+            let kind = residualKinds.indices.contains(index) ? residualKinds[index] : .text
+            let shaped = try shapeMasks(
                 region,
                 for: image,
                 protected: protected,
-                defaultCharHeightPx: defaultCharHeightPx
+                defaultCharHeightPx: defaultCharHeightPx,
+                kind: kind
             )
-            if let idx = masks.firstIndex(where: { $0.contains(paddedRegion) }) {
-                maskRules[idx].formUnion(residualRules[index])
-            } else {
-                masks.append(paddedRegion)
-                maskRules.append(residualRules[index])
+            for paddedRegion in shaped {
+                if let idx = masks.firstIndex(where: { $0.contains(paddedRegion) }) {
+                    maskRules[idx].formUnion(residualRules[index])
+                } else {
+                    masks.append(paddedRegion)
+                    maskRules.append(residualRules[index])
+                }
             }
         }
     }
@@ -487,6 +532,10 @@ public enum KMVisionRedactor {
         var lines = regions
         var regionRules = barcodes.map { _ in KMRedactionRule.barcode }
         var regionTexts = barcodes.map { _ in "" }
+        var regionKinds = barcodes.map { maskKind(for: $0.symbology) }
+        let linearBarcodes = zip(regions, regionKinds).compactMap { rect, kind in
+            kind == .barcode1D ? rect : nil
+        }
         let ocrLines = observations.compactMap { observation -> KMOCRLineObservation? in
             guard let candidate = observation.topCandidates(1).first else { return nil }
             return KMOCRLineObservation(
@@ -498,13 +547,15 @@ public enum KMVisionRedactor {
         }
         let detected = KMRedactionRules.detectRegions(
             in: ocrLines,
-            imageSize: CGSize(width: image.width, height: image.height)
+            imageSize: CGSize(width: image.width, height: image.height),
+            linearBarcodes: linearBarcodes
         )
         regions.append(contentsOf: detected.regions)
         regionObservationLines.append(contentsOf: detected.regionObservationLines)
         lines.append(contentsOf: detected.lines)
         regionRules.append(contentsOf: detected.regionRules)
         regionTexts.append(contentsOf: detected.regionTexts)
+        regionKinds.append(contentsOf: Array(repeating: MaskKind.text, count: detected.regions.count))
 
         // Fallback for masked PANs whose leading mask symbols (e.g. ●●●● or low-contrast ****)
         // were dropped by Vision OCR, leaving only the trailing 4-6 digits.
@@ -515,6 +566,7 @@ public enum KMVisionRedactor {
             lines.append(prefix.observationLine)
             regionRules.append(.maskedPanInkPrefix)
             regionTexts.append("")
+            regionKinds.append(.text)
         }
 
         let protectedRegions = detected.protectedRegions.filter { rect in
@@ -530,7 +582,8 @@ public enum KMVisionRedactor {
             regionObservationLines: regionObservationLines,
             medianCharHeight: detected.medianCharHeight,
             regionRules: regionRules,
-            regionTexts: regionTexts
+            regionTexts: regionTexts,
+            regionKinds: regionKinds
         )
     }
 
@@ -721,11 +774,20 @@ public enum KMVisionRedactor {
         return maskHeightPx
     }
 
+    private static let twoDimensionalSymbologies: Set<BarcodeSymbology> = [
+        .qr, .aztec, .dataMatrix, .pdf417, .microQR, .microPDF417,
+    ]
+
+    private static func maskKind(for symbology: BarcodeSymbology) -> MaskKind {
+        twoDimensionalSymbologies.contains(symbology) ? .barcode2D : .barcode1D
+    }
+
     static func padded(
         _ mask: CGRect,
         for image: CGImage,
         protected: [CGRect] = [],
-        defaultCharHeightPx: CGFloat? = nil
+        defaultCharHeightPx: CGFloat? = nil,
+        kind: MaskKind = .text
     ) throws -> CGRect {
         guard !mask.isEmpty, !mask.isNull, !mask.isInfinite else { throw Failure(preview: nil) }
         let width = CGFloat(image.width)
@@ -740,10 +802,14 @@ public enum KMVisionRedactor {
         guard !basePx.isEmpty, !basePx.isNull else { throw Failure(preview: nil) }
 
         let h = effectiveCharHeightPx(for: mask, imageHeight: height, defaultCharHeightPx: defaultCharHeightPx)
-        var padLeft = max(2.0, 0.25 * h)
-        var padRight = max(2.0, 0.25 * h)
-        var padBottom = max(2.0, 0.15 * h)
-        var padTop = max(2.0, 0.15 * h)
+        let rawPadLeft = max(2.0, 0.25 * h)
+        let rawPadRight = max(2.0, 0.25 * h)
+        let rawPadBottom = max(2.0, 0.15 * h)
+        let rawPadTop = max(2.0, 0.15 * h)
+        var padLeft = rawPadLeft
+        var padRight = rawPadRight
+        var padBottom = rawPadBottom
+        var padTop = rawPadTop
 
         let protectedPx = protected.compactMap { rect -> CGRect? in
             guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return nil }
@@ -757,7 +823,7 @@ public enum KMVisionRedactor {
             return px
         }
 
-        // Shrink horizontal padding where expansion would overlap a neighboring protected region.
+        // Shrink horizontal padding only on edges where padding would actually overlap a protected region.
         for p in protectedPx where p.maxY > basePx.minY && p.minY < basePx.maxY {
             if p.maxX <= basePx.minX {
                 padLeft = min(padLeft, max(0, basePx.minX - p.maxX))
@@ -771,7 +837,7 @@ public enum KMVisionRedactor {
             }
         }
 
-        // Shrink vertical padding where expansion would overlap a neighboring protected region.
+        // Shrink vertical padding only on edges where padding would actually overlap a protected region.
         let expandedMinX = basePx.minX - padLeft
         let expandedMaxX = basePx.maxX + padRight
         for p in protectedPx where p.maxX > expandedMinX && p.minX < expandedMaxX {
@@ -788,10 +854,52 @@ public enum KMVisionRedactor {
         }
 
         // Preserve the target box itself (never shrink inside basePx), while clamping padded edges to integer pixels.
-        let finalMinX = max(0, min(floor(basePx.minX), ceil(basePx.minX - padLeft)))
-        let finalMaxX = min(width, max(ceil(basePx.maxX), floor(basePx.maxX + padRight)))
-        let finalMinY = max(0, min(floor(basePx.minY), ceil(basePx.minY - padBottom)))
-        let finalMaxY = min(height, max(ceil(basePx.maxY), floor(basePx.maxY + padTop)))
+        let eps: CGFloat = 1e-6
+        var finalMinX: CGFloat
+        var finalMaxX: CGFloat
+        var finalMinY: CGFloat
+        var finalMaxY: CGFloat
+        if kind.isBarcode {
+            finalMinX = padLeft < rawPadLeft
+                ? max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
+                : max(0, floor(basePx.minX - padLeft + eps))
+            finalMaxX = padRight < rawPadRight
+                ? min(width, max(ceil(basePx.maxX - eps), floor(basePx.maxX + padRight + eps)))
+                : min(width, ceil(basePx.maxX + padRight - eps))
+            finalMinY = padBottom < rawPadBottom
+                ? max(0, min(floor(basePx.minY + eps), ceil(basePx.minY - padBottom - eps)))
+                : max(0, floor(basePx.minY - padBottom + eps))
+            finalMaxY = padTop < rawPadTop
+                ? min(height, max(ceil(basePx.maxY - eps), floor(basePx.maxY + padTop + eps)))
+                : min(height, ceil(basePx.maxY + padTop - eps))
+
+            // Clamp outward-rounded barcode edges so rounding never crosses into a protected region.
+            let baseMinXFloor = floor(basePx.minX + eps)
+            let baseMaxXCeil = ceil(basePx.maxX - eps)
+            let baseMinYFloor = floor(basePx.minY + eps)
+            let baseMaxYCeil = ceil(basePx.maxY - eps)
+            for p in protectedPx where p.maxY > basePx.minY && p.minY < basePx.maxY {
+                if p.maxX <= basePx.minX && finalMinX < p.maxX - eps {
+                    finalMinX = min(baseMinXFloor, ceil(p.maxX - eps))
+                }
+                if p.minX >= basePx.maxX && finalMaxX > p.minX + eps {
+                    finalMaxX = max(baseMaxXCeil, floor(p.minX + eps))
+                }
+            }
+            for p in protectedPx where p.maxX > finalMinX + eps && p.minX < finalMaxX - eps {
+                if p.maxY <= basePx.minY && finalMinY < p.maxY - eps {
+                    finalMinY = min(baseMinYFloor, ceil(p.maxY - eps))
+                }
+                if p.minY >= basePx.maxY && finalMaxY > p.minY + eps {
+                    finalMaxY = max(baseMaxYCeil, floor(p.minY + eps))
+                }
+            }
+        } else {
+            finalMinX = max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
+            finalMaxX = min(width, max(ceil(basePx.maxX - eps), floor(basePx.maxX + padRight + eps)))
+            finalMinY = max(0, min(floor(basePx.minY + eps), ceil(basePx.minY - padBottom - eps)))
+            finalMaxY = min(height, max(ceil(basePx.maxY - eps), floor(basePx.maxY + padTop + eps)))
+        }
         let rect = CGRect(
             x: finalMinX,
             y: finalMinY,
@@ -799,12 +907,415 @@ public enum KMVisionRedactor {
             height: finalMaxY - finalMinY
         ).intersection(bounds)
         guard !rect.isEmpty, !rect.isNull else { throw Failure(preview: nil) }
-        return CGRect(
-            x: rect.minX / width,
-            y: rect.minY / height,
-            width: rect.width / width,
-            height: rect.height / height
+        let normMinX = rect.minX / width
+        let normMaxX = rect.maxX / width
+        var normW = normMaxX - normMinX
+        if normMinX + normW > normMaxX { normW = normW.nextDown }
+        let normMinY = rect.minY / height
+        let normMaxY = rect.maxY / height
+        var normH = normMaxY - normMinY
+        if normMinY + normH > normMaxY { normH = normH.nextDown }
+        return CGRect(x: normMinX, y: normMinY, width: normW, height: normH)
+    }
+
+    /// Expands `mask` to surrounding ink and applies padding, never shrinking relative to `padded(mask)`.
+    /// Keeps `paddedBase` and `paddedExpanded` separate if their bounding union would newly cover any protected region.
+    static func shapeMasks(
+        _ mask: CGRect,
+        for image: CGImage,
+        protected: [CGRect] = [],
+        defaultCharHeightPx: CGFloat? = nil,
+        kind: MaskKind = .text
+    ) throws -> [CGRect] {
+        let paddedBase = try padded(
+            mask,
+            for: image,
+            protected: protected,
+            defaultCharHeightPx: defaultCharHeightPx,
+            kind: kind
         )
+        let inkExpanded = expandToInk(
+            mask,
+            for: image,
+            protected: protected,
+            defaultCharHeightPx: defaultCharHeightPx,
+            kind: kind
+        )
+        if inkExpanded == mask {
+            return [paddedBase]
+        }
+        let paddedExpanded = try padded(
+            inkExpanded,
+            for: image,
+            protected: protected,
+            defaultCharHeightPx: defaultCharHeightPx,
+            kind: kind
+        )
+        let combined = paddedBase.union(paddedExpanded)
+        let unionCoversProtectedCorner = protected.contains { rect in
+            guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return false }
+            let unionOverlap = combined.intersection(rect)
+            guard !unionOverlap.isEmpty, unionOverlap.width > 1e-6, unionOverlap.height > 1e-6 else { return false }
+            let baseOverlap = paddedBase.intersection(rect)
+            let expOverlap = paddedExpanded.intersection(rect)
+            let baseArea = baseOverlap.isEmpty ? 0 : baseOverlap.width * baseOverlap.height
+            let expArea = expOverlap.isEmpty ? 0 : expOverlap.width * expOverlap.height
+            let bothOverlap = baseOverlap.intersection(expOverlap)
+            let bothArea = bothOverlap.isEmpty ? 0 : bothOverlap.width * bothOverlap.height
+            let unionArea = unionOverlap.width * unionOverlap.height
+            return unionArea > (baseArea + expArea - bothArea) + 1e-9
+        }
+        if unionCoversProtectedCorner {
+            return [paddedBase, paddedExpanded]
+        }
+        return [combined]
+    }
+
+    /// Expands `mask` outward while ink continues around its edges. Never shrinks `mask`, and stops before protected regions.
+    /// - Text: stops vertically on a blank row and horizontally on a gap >= 0.3h (up to 1h).
+    /// - Barcodes: 1D expands up to symbol height along bars and stops at quiet space along width.
+    static func expandToInk(
+        _ mask: CGRect,
+        for image: CGImage,
+        protected: [CGRect] = [],
+        defaultCharHeightPx: CGFloat? = nil,
+        kind: MaskKind = .text
+    ) -> CGRect {
+        guard !mask.isEmpty, !mask.isNull, !mask.isInfinite else { return mask }
+        let imgW = image.width
+        let imgH = image.height
+        guard imgW > 0, imgH > 0 else { return mask }
+        let width = CGFloat(imgW)
+        let height = CGFloat(imgH)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let basePx = CGRect(
+            x: mask.minX * width,
+            y: mask.minY * height,
+            width: mask.width * width,
+            height: mask.height * height
+        ).intersection(bounds)
+        guard !basePx.isEmpty, !basePx.isNull else { return mask }
+
+        let eps: CGFloat = 1e-6
+        let baseMinX = max(0, min(imgW - 1, Int(floor(basePx.minX + eps))))
+        let baseMaxX = max(baseMinX + 1, min(imgW, Int(ceil(basePx.maxX - eps))))
+        let baseMinY = max(0, min(imgH - 1, Int(floor(basePx.minY + eps))))
+        let baseMaxY = max(baseMinY + 1, min(imgH, Int(ceil(basePx.maxY - eps))))
+
+        let maxLeft: Int
+        let maxRight: Int
+        let maxDown: Int
+        let maxUp: Int
+        let horizGapStop: Int
+        let vertGapStop: Int
+
+        switch kind {
+        case .text:
+            let h = effectiveCharHeightPx(for: mask, imageHeight: height, defaultCharHeightPx: defaultCharHeightPx)
+            let horizMax = max(1, Int(ceil(1.0 * h)))
+            let vertMax = max(2, Int(ceil(1.0 * h)))
+            maxLeft = horizMax
+            maxRight = horizMax
+            maxDown = vertMax
+            maxUp = vertMax
+            horizGapStop = max(1, Int(ceil(0.3 * h)))
+            vertGapStop = 1
+        case .barcode1D:
+            let barsVertical = basePx.width >= basePx.height
+            let symbolHeight = barsVertical ? basePx.height : basePx.width
+            let barMax = max(1, Int(ceil(symbolHeight)))
+            let widthMax = max(1, Int(ceil(symbolHeight)))
+            if barsVertical {
+                maxUp = barMax
+                maxDown = barMax
+                maxLeft = widthMax
+                maxRight = widthMax
+            } else {
+                maxLeft = barMax
+                maxRight = barMax
+                maxUp = widthMax
+                maxDown = widthMax
+            }
+            horizGapStop = 1
+            vertGapStop = 1
+        case .barcode2D:
+            let symbolHeight = min(basePx.width, basePx.height)
+            let sideMax = max(1, Int(ceil(symbolHeight)))
+            maxLeft = sideMax
+            maxRight = sideMax
+            maxUp = sideMax
+            maxDown = sideMax
+            horizGapStop = 1
+            vertGapStop = 1
+        }
+
+        var limitMinX = max(0, baseMinX - maxLeft)
+        var limitMaxX = min(imgW, baseMaxX + maxRight)
+        var limitMinY = max(0, baseMinY - maxDown)
+        var limitMaxY = min(imgH, baseMaxY + maxUp)
+
+        let protectedPx = protected.compactMap { rect -> CGRect? in
+            guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return nil }
+            let px = CGRect(
+                x: rect.minX * width,
+                y: rect.minY * height,
+                width: rect.width * width,
+                height: rect.height * height
+            ).intersection(bounds)
+            guard !px.isEmpty, !basePx.contains(px) else { return nil }
+            return px
+        }
+        for p in protectedPx where p.maxY > CGFloat(baseMinY) && p.minY < CGFloat(baseMaxY) {
+            if p.maxX <= CGFloat(baseMinX) {
+                limitMinX = max(limitMinX, Int(ceil(p.maxX)))
+            } else if p.minX < CGFloat(baseMinX) && p.maxX > CGFloat(baseMinX) {
+                limitMinX = baseMinX
+            }
+            if p.minX >= CGFloat(baseMaxX) {
+                limitMaxX = min(limitMaxX, Int(floor(p.minX)))
+            } else if p.minX < CGFloat(baseMaxX) && p.maxX > CGFloat(baseMaxX) {
+                limitMaxX = baseMaxX
+            }
+        }
+        for p in protectedPx where p.maxX > CGFloat(baseMinX) && p.minX < CGFloat(baseMaxX) {
+            if p.maxY <= CGFloat(baseMinY) {
+                limitMinY = max(limitMinY, Int(ceil(p.maxY)))
+            } else if p.minY < CGFloat(baseMinY) && p.maxY > CGFloat(baseMinY) {
+                limitMinY = baseMinY
+            }
+            if p.minY >= CGFloat(baseMaxY) {
+                limitMaxY = min(limitMaxY, Int(floor(p.minY)))
+            } else if p.minY < CGFloat(baseMaxY) && p.maxY > CGFloat(baseMaxY) {
+                limitMaxY = baseMaxY
+            }
+        }
+        limitMinX = min(limitMinX, baseMinX)
+        limitMaxX = max(limitMaxX, baseMaxX)
+        limitMinY = min(limitMinY, baseMinY)
+        limitMaxY = max(limitMaxY, baseMaxY)
+
+        let winMinX = max(0, limitMinX - 4)
+        let winMaxX = min(imgW, limitMaxX + 4)
+        let winMinY = max(0, limitMinY - 4)
+        let winMaxY = min(imgH, limitMaxY + 4)
+        let winW = winMaxX - winMinX
+        let winH = winMaxY - winMinY
+        guard winW > 0, winH > 0 else { return mask }
+
+        let cropRect = CGRect(
+            x: CGFloat(winMinX),
+            y: CGFloat(imgH - winMaxY),
+            width: CGFloat(winW),
+            height: CGFloat(winH)
+        )
+        guard let slice = image.cropping(to: cropRect),
+              slice.width == winW, slice.height == winH else {
+            return mask
+        }
+
+        var pixels = [UInt8](repeating: 255, count: winW * winH)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: winW,
+                height: winH,
+                bitsPerComponent: 8,
+                bytesPerRow: winW,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            context.draw(slice, in: CGRect(x: 0, y: 0, width: winW, height: winH))
+            return true
+        }
+        guard drawn else { return mask }
+
+        var allHist = [Int](repeating: 0, count: 256)
+        var baseHist = [Int](repeating: 0, count: 256)
+        let baseColStart = baseMinX - winMinX
+        let baseColEnd = baseMaxX - winMinX
+        let baseRowStart = winMaxY - baseMaxY
+        let baseRowEnd = winMaxY - baseMinY
+        for row in 0..<winH {
+            let rowOffset = row * winW
+            let inBaseRow = row >= baseRowStart && row < baseRowEnd
+            for col in 0..<winW {
+                let level = Int(pixels[rowOffset + col])
+                allHist[level] += 1
+                if inBaseRow && col >= baseColStart && col < baseColEnd {
+                    baseHist[level] += 1
+                }
+            }
+        }
+
+        let paper = histogramLevel(allHist, fraction: inkPaperPercentile)
+        let inkFloor = histogramLevel(baseHist, fraction: inkFloorPercentile)
+        let contrast = max(0, paper - inkFloor)
+        let depth = min(inkDelta, Int(Double(contrast) * inkDepthShare))
+        guard depth >= inkMinDepth else { return mask }
+        let inkThreshold = UInt8(max(0, min(255, paper - depth)))
+
+        func rowHasInk(_ y: Int, xRange: Range<Int>) -> Bool {
+            let row = winMaxY - 1 - y
+            let rowOffset = row * winW
+            for x in xRange {
+                if pixels[rowOffset + (x - winMinX)] <= inkThreshold {
+                    return true
+                }
+            }
+            return false
+        }
+
+        func colHasInk(_ x: Int, yRange: Range<Int>) -> Bool {
+            let col = x - winMinX
+            for y in yRange {
+                let row = winMaxY - 1 - y
+                if pixels[row * winW + col] <= inkThreshold {
+                    return true
+                }
+            }
+            return false
+        }
+
+        var inkMinX = baseMinX
+        var inkMaxX = baseMaxX
+        var inkMinY = baseMinY
+        var inkMaxY = baseMaxY
+
+        // 1. Vertical expansion over the original horizontal span
+        if baseMaxY < limitMaxY {
+            var blankRun = 0
+            for y in baseMaxY..<limitMaxY {
+                if rowHasInk(y, xRange: baseMinX..<baseMaxX) {
+                    inkMaxY = y + 1
+                    blankRun = 0
+                } else {
+                    blankRun += 1
+                    if blankRun >= vertGapStop { break }
+                }
+            }
+        }
+        if baseMinY > limitMinY {
+            var blankRun = 0
+            for y in stride(from: baseMinY - 1, through: limitMinY, by: -1) {
+                if rowHasInk(y, xRange: baseMinX..<baseMaxX) {
+                    inkMinY = y
+                    blankRun = 0
+                } else {
+                    blankRun += 1
+                    if blankRun >= vertGapStop { break }
+                }
+            }
+        }
+
+        // 2. Horizontal expansion over the vertically-expanded span, clamped to any protected region overlapping it
+        var horizLimitMinX = limitMinX
+        var horizLimitMaxX = limitMaxX
+        for p in protectedPx where p.maxY > CGFloat(inkMinY) && p.minY < CGFloat(inkMaxY) {
+            if p.maxX <= CGFloat(baseMinX) {
+                horizLimitMinX = max(horizLimitMinX, Int(ceil(p.maxX)))
+            } else if p.minX < CGFloat(baseMinX) && p.maxX > CGFloat(baseMinX) {
+                horizLimitMinX = baseMinX
+            }
+            if p.minX >= CGFloat(baseMaxX) {
+                horizLimitMaxX = min(horizLimitMaxX, Int(floor(p.minX)))
+            } else if p.minX < CGFloat(baseMaxX) && p.maxX > CGFloat(baseMaxX) {
+                horizLimitMaxX = baseMaxX
+            }
+        }
+        horizLimitMinX = min(horizLimitMinX, baseMinX)
+        horizLimitMaxX = max(horizLimitMaxX, baseMaxX)
+
+        if baseMinX > horizLimitMinX {
+            var blankRun = 0
+            for x in stride(from: baseMinX - 1, through: horizLimitMinX, by: -1) {
+                if colHasInk(x, yRange: inkMinY..<inkMaxY) {
+                    inkMinX = x
+                    blankRun = 0
+                } else {
+                    blankRun += 1
+                    if blankRun >= horizGapStop { break }
+                }
+            }
+        }
+        if baseMaxX < horizLimitMaxX {
+            var blankRun = 0
+            for x in baseMaxX..<horizLimitMaxX {
+                if colHasInk(x, yRange: inkMinY..<inkMaxY) {
+                    inkMaxX = x + 1
+                    blankRun = 0
+                } else {
+                    blankRun += 1
+                    if blankRun >= horizGapStop { break }
+                }
+            }
+        }
+
+        // 3. Re-check vertical edges over the newly widened horizontal span
+        if inkMinX < baseMinX || inkMaxX > baseMaxX {
+            var wideLimitMinY = limitMinY
+            var wideLimitMaxY = limitMaxY
+            for p in protectedPx where p.maxX > CGFloat(inkMinX) && p.minX < CGFloat(inkMaxX) {
+                if p.maxY <= CGFloat(inkMinY) {
+                    wideLimitMinY = max(wideLimitMinY, Int(ceil(p.maxY)))
+                } else if p.minY < CGFloat(inkMinY) && p.maxY > CGFloat(inkMinY) {
+                    wideLimitMinY = inkMinY
+                }
+                if p.minY >= CGFloat(inkMaxY) {
+                    wideLimitMaxY = min(wideLimitMaxY, Int(floor(p.minY)))
+                } else if p.minY < CGFloat(inkMaxY) && p.maxY > CGFloat(inkMaxY) {
+                    wideLimitMaxY = inkMaxY
+                }
+            }
+            wideLimitMinY = min(wideLimitMinY, inkMinY)
+            wideLimitMaxY = max(wideLimitMaxY, inkMaxY)
+            if inkMaxY < wideLimitMaxY {
+                var blankRun = 0
+                for y in inkMaxY..<wideLimitMaxY {
+                    if rowHasInk(y, xRange: inkMinX..<inkMaxX) {
+                        inkMaxY = y + 1
+                        blankRun = 0
+                    } else {
+                        blankRun += 1
+                        if blankRun >= vertGapStop { break }
+                    }
+                }
+            }
+            if inkMinY > wideLimitMinY {
+                var blankRun = 0
+                for y in stride(from: inkMinY - 1, through: wideLimitMinY, by: -1) {
+                    if rowHasInk(y, xRange: inkMinX..<inkMaxX) {
+                        inkMinY = y
+                        blankRun = 0
+                    } else {
+                        blankRun += 1
+                        if blankRun >= vertGapStop { break }
+                    }
+                }
+            }
+        }
+
+        let finalMinX = min(mask.minX, CGFloat(inkMinX) / width)
+        let finalMaxX = max(mask.maxX, CGFloat(inkMaxX) / width)
+        let finalMinY = min(mask.minY, CGFloat(inkMinY) / height)
+        let finalMaxY = max(mask.maxY, CGFloat(inkMaxY) / height)
+        return CGRect(
+            x: finalMinX,
+            y: finalMinY,
+            width: finalMaxX - finalMinX,
+            height: finalMaxY - finalMinY
+        )
+    }
+
+    private static func histogramLevel(_ histogram: [Int], fraction: Double) -> Int {
+        let total = histogram.reduce(0, +)
+        guard total > 0 else { return 0 }
+        let rank = max(1, Int((Double(total) * fraction).rounded(.up)))
+        var seen = 0
+        for (level, count) in histogram.enumerated() {
+            seen += count
+            if seen >= rank { return level }
+        }
+        return histogram.count - 1
     }
 
     private static func renderImage(_ image: CGImage, masks: [CGRect]) throws -> CGImage {
