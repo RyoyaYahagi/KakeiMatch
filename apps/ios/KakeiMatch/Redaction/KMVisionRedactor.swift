@@ -509,7 +509,6 @@ public enum KMVisionRedactor {
             regionTexts.append("")
         }
 
-
         let protectedRegions = detected.protectedRegions.filter { rect in
             !maskedPanPrefixes.contains { $0.region.intersects(rect) }
         }

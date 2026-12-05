@@ -10,8 +10,8 @@
 | B | ホールドアウト。IngCrowd の残り約40枚。集計だけ見る。一度見て直したら使用済み | 同上 | macOS の CLI |
 | C | 安全性の攻撃セット（合成）43枚 | `c-attack/` | CI（`KMRedactionEvalBaselineTests`）、macOS の CLI |
 | C' | 実画像の余白に偽の機密を描き込む | 手元だけ | 未作成（S1 の対象外） |
-| D | 回帰セット。合成 37枚はここ、Costco の実写真は手元だけ | `d-synthetic/` | C と同じ |
-| E | 規則単体（Vision なし）277件 | `rule-cases.json` | CI（`KMRedactionRuleCasesTests`）、Linux でも実行できる |
+| D | 回帰セット。合成 38枚はここ、Costco の実写真は手元だけ | `d-synthetic/` | C と同じ |
+| E | 規則単体（Vision なし）288件 | `rule-cases.json` | CI（`KMRedactionRuleCasesTests`）、Linux でも実行できる |
 
 実画像とその GT はコミットしない。合成の画像に写っている店名・氏名・番号・URL はすべて架空。
 
@@ -20,7 +20,7 @@
 `uv run apps/ios/eval/redaction/tools/generate_synthetic.py` で `c-attack/` と `d-synthetic/` を作り直す（Noto Sans Mono CJK JP と Pillow 13.0.0 を使う。JPEG のバイト列まで同じになるのは同じ版のときだけ）。GT の座標は文字を描いた位置から取る。
 
 - C（43枚、機密領域 72）: ぼけたカード番号（3段階、Luhn 無効を含む）、分割（2行・4列・ハイフンで離す・ラベルと別列）、伏せ字（`*`・`X`・`●`・低画質）、ブランド＋下4桁と金額が同じ数字・年に見える数字・別の行になる並び、別列のラベルと値・値の真上のラベル、登録番号（残す）と会員番号の形をした T＋13桁（隠す）、有効期限、承認・端末・取引・伝票の番号、口座番号、氏名、メール・郵便番号・電話・パス付き URL、Code 128 と QR、全部入りの低画質、傾き、ラベルと値がくっついて後ろに別の語が続く形（`伝票番号:001234 承認番号:096532`・`会員番号:1234 5678`・`有効期限:08/29 VISA`・`カード番号:4111 1111 1111 1111`。c38〜c43、Issue #548 の S2 退行の回帰）。全 13 種類の `class` を含む。
-- D（37枚）: 多列の明細行（コード・名前・数量・価格の並びを4通り、通常・低画質・小さい文字）、装飾付きの合計（★・字間・罫線・括弧・税込）と税内訳、7桁の金額、`TELEVISION`・`TELEPHONE` の品目、店の電話番号と登録番号を含むヘッダー、ラベルだけで値が別列にある行、日付の書式3通り、列の多い配置（d01〜d26）。PR-3（#548）で、日付・時刻にくっつく数字（d27〜d28）、電話の区切りと日付の後ろの電話（d29〜d31）、数字と文字が混ざる品目（d32）、登録番号の形と接頭辞（d33〜d37）を足した（d27 以降は `generate_synthetic.py` の末尾。既存の画像はバイト列が変わらない）。`price`・`item_code`・`quantity`・`registration_no` を含む。店舗固有の書式には依存しない。
+- D（38枚）: 多列の明細行（コード・名前・数量・価格の並びを4通り、通常・低画質・小さい文字）、装飾付きの合計（★・字間・罫線・括弧・税込）と税内訳、7桁の金額、`TELEVISION`・`TELEPHONE` の品目、店の電話番号と登録番号を含むヘッダー、ラベルだけで値が別列にある行、日付の書式3通り、列の多い配置（d01〜d26）。PR-3（#548）で、日付・時刻にくっつく数字（d27〜d28）、電話の区切りと日付の後ろの電話（d29〜d31）、数字と文字が混ざる品目（d32）、登録番号の形と接頭辞（d33〜d38）を足した（d27 以降は `generate_synthetic.py` の末尾。既存の画像はバイト列が変わらない）。`price`・`item_code`・`quantity`・`registration_no` を含む。店舗固有の書式には依存しない。
 
 ## 規則単体の集合 E
 
@@ -34,7 +34,7 @@
 - 新しい漏れの数え方: `--baseline 旧レポート.json` を足すと、旧レポートで漏れていなかった GT の領域が今漏れた件数（`newLeaks`）と、その領域（ファイル名・領域番号・種類）を出す。旧レポートは `--per-sample` 付きで出したものが要る。指標の定義は [API_LAYER.md の「レシートのマスキング評価」](../../docs/API_LAYER.md)。
 - Δ の校正（A で一度だけ、Mac で）: `swift run --package-path apps/ios -c release km-receipt-redaction-eval <A の画像> <A の gt.json> --calibrate-ink KNOWN.json`。`KNOWN.json` は `{"none": [{"file": "...", "index": 0}], "unresolved": [...]}` の形で、Mac の中だけに置く（リポジトリに入れない）。出力は採点レポートとは別の JSON で、ゲートは判定しない。Δ* の決め方と出力の項目は [API_LAYER.md の「Δ の校正」](../../docs/API_LAYER.md)。Δ* が決まったら `EvalInk.delta` を変える別の PR を出し、そのコミット・日付・`knownSHA256` をコメントに書く。現在の Δ* = 48 の記録は、実行コミット `4efb32a`、2026-12-04、`knownSHA256` `8b3e673589cb4907a71273535d00097d425271d4ba2c9c3f3f8ad4018205e5ef`（[API_LAYER.md の「Δ の校正」](../../docs/API_LAYER.md) に同じ記録がある）。
 - 基準値の取り直し: 基準値（`--per-sample` 付きの報告）は `inkParameters` が一致するものだけ `--baseline` に渡せる。定数を変えたら、A・B を測り直す。
-- CI: `swift test --package-path .` の中で E が走り、C と D は `KMRedactionEvalBaselineTests` が実際の検出に通して報告を標準出力に `REDACTION-EVAL-BASELINE` つきで出す。基準値が不合格なのは設計どおりなので、この報告はまだ合否を断言しない。ただしインクの自己点検は断言する（C の `sensitive` が 72/72、D が 11/11 でインクを検出すること）。規則が合格基準を満たしたら、報告の断言も足す。
+- CI: `swift test --package-path .` の中で E が走り、C と D は `KMRedactionEvalBaselineTests` が実際の検出に通して報告を標準出力に `REDACTION-EVAL-BASELINE` つきで出す。基準値が不合格なのは設計どおりなので、この報告はまだ合否を断言しない。ただしインクの自己点検は断言する（C の `sensitive` が 72/72、D が 12/12 でインクを検出すること）。規則が合格基準を満たしたら、報告の断言も足す。
 - Linux: GT の読み込み・採点・インクの計算・校正の計算（`EvalKit` の Foundation と CoreGraphics の矩形だけの部分）は Swift 6.2.1 の Linux ツールチェーンでビルドでき、採点・校正のテストが通ることを 2026-12-04 に確認した。E と合成セットの整合は `KakeiMatchCore` を読むため、この確認の対象外。画像の復号（ImageIO）と Vision を使う部分は macOS だけ。
 
 ## 規則の発火記録
@@ -55,4 +55,4 @@
 ## 既知の限界
 
 - 停止理由は `KMVisionRedactor.StopReason` の6つ（`input_rejected`・`unreadable`・`residual_sensitive`・`pixel_gate_failed`・`oversize`・`detection_error`）を `EvalRunner` がそのまま写す。`verification_failed` は旧いレポートとの互換のために残っているが、いまは出ない。`--diagnostics` は、評価独自の OCR による信頼度（`ocrConfidence`）と、受け入れたパスの分布（`acceptedPassDistribution`）を足すだけで、停止理由には影響しない。
-- 登録番号（`T`＋13桁）と明細行の中の 13 桁の JAN は、GT の基準の「13〜19桁は隠す」と「明細行の品目コード・登録番号は残す」の両方に当たる。登録番号は残す側に決めてあり（C・D・E）、明細行の JAN は E の `undecided-01`・`02`・`05`（status は decided）で「隠す」と断言している。PR-3（#548）の裁定: きれいな T＋13 桁は、ラベルの有無にかかわらず残す（会員番号などに支配された行を除く）。接頭辞が崩れた形（7・I・1・l・D）と接頭辞のない 13 桁は、同じ行に `登録番号`／`適格請求書` のラベルがあるときだけ残す。品目行の 13 桁 JAN は隠す（利用者の決定、2026-12-04）。
+- 登録番号（`T`＋13桁）と明細行の中の 13 桁の JAN は、GT の基準の「13〜19桁は隠す」と「明細行の品目コード・登録番号は残す」の両方に当たる。登録番号は残す側に決めてあり（C・D・E）、明細行の JAN は E の `undecided-01`・`02`・`05`（status は decided）で「隠す」と断言している。PR-3（#548）の裁定: きれいな T＋13 桁は、ラベルの有無にかかわらず残す（会員番号などに支配された行を除く）。接頭辞が崩れた形（7・I・1・l・D）と接頭辞のない 13 桁は、同じ行に `登録番号`／`適格請求書` のラベルがあるときだけ残す。品目行の 13 桁 JAN は隠す（利用者の決定、2026-12-04）。登録番号の支配ラベルは、数字の直前で一番近いラベルで決める（登録番号系なら残し、それ以外の機密ラベルなら隠す）。

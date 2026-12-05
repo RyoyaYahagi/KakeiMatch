@@ -682,6 +682,22 @@ def single_line(seed: int, parts):
     return build, CLEAN
 
 
+def spaced_registration(seed: int):
+    """A labelled registration number whose digits are split by spaces (kept), and a phone number under it (masked)."""
+    def build():
+        r = Receipt(32)
+        r.head(seed)
+        r.seq(60, [("登録番号 ", None), ("T1234 5678 9012 3", ("f", "registration_no"))])
+        r.nl(1.7)
+        r.seq(60, [("TEL ", None), ("03-1234-5678", ("s", "phone"))])
+        r.nl(1.7)
+        total = r.items(ITEMS[seed % 5: seed % 5 + 2])
+        r.nl(0.4)
+        r.foot(total)
+        return r
+    return build, CLEAN
+
+
 def d_cases():
     return [
         ("d01-columns-code-name-qty-price", *multicolumn(1, 1)),
@@ -722,6 +738,7 @@ def d_cases():
         ("d35-member-label-t13", *single_line(0, [("会員番号 ", None), ("T1234567890123", ("s", "member"))])),
         ("d36-broken-prefix-labelled", *single_line(1, [("登録番号 ", None), ("71234567890123", ("f", "registration_no"))])),
         ("d37-bare-13-digits-unlabelled", *single_line(2, [("71234567890123", ("s", "txn_id"))])),
+        ("d38-registration-spaced-labelled", *spaced_registration(4)),
     ]
 
 
