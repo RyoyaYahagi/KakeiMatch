@@ -71,7 +71,8 @@ public enum EvalRunner {
                     ocrConfidences: lines.map { $0.confidence },
                     acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil,
                     luminance: luminance,
-                    maskRules: diagnostics ? Self.ruleIdentifiers(outcome.diagnostics.maskRules) : nil
+                    maskRules: diagnostics ? Self.ruleIdentifiers(outcome.diagnostics.maskRules) : nil,
+                    renderedMasks: diagnostics ? outcome.diagnostics.renderedMasks : nil
                 )
             )
         }

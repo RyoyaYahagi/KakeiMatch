@@ -234,6 +234,95 @@ struct KMRedactionEvalScoringTests {
         #expect(accumulator.finish().maskRuleCounts == ["email": 2, "url": 1, "digits_ge12": 1])
     }
 
+    /// A rectangle of the 128 by 128 test image, from the top left: columns `x0..<x1` and rows `y0..<y1`. Every edge is a
+    /// multiple of 1/128, so the values are exact in binary and `.integral` does not move an edge.
+    private static func px(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> CGRect {
+        CGRect(x: Double(x0) / 128, y: Double(128 - y1) / 128, width: Double(x1 - x0) / 128, height: Double(y1 - y0) / 128)
+    }
+
+    /// Paper at 240 with ink at 40 in the given pixel rectangles (`x0, y0, x1, y1`, from the top left).
+    private static func scene(ink: [(Int, Int, Int, Int)]) -> EvalLuminance {
+        var values = [UInt8](repeating: 240, count: 128 * 128)
+        for (x0, y0, x1, y1) in ink {
+            for y in y0..<y1 {
+                for x in x0..<x1 { values[y * 128 + x] = 40 }
+            }
+        }
+        return EvalLuminance(width: 128, height: 128, values: values)!
+    }
+
+    /// Two date boxes and an item box with ink in one band each, a total box with no ink, and seven masks:
+    /// A covers 144 ink pixels of the first date; B covers ink of both dates and of the item; C covers 2 ink pixels of the item
+    /// (too few); D covers both date boxes (counted once for `date`); E covers no box; F covers paper only; G covers the
+    /// total box, which has no ink the measurement can see.
+    private static func overlapScene() -> (masks: [CGRect], rules: [Set<String>], fields: [(kind: String, box: CGRect)], luminance: EvalLuminance) {
+        let luminance = scene(ink: [(16, 16, 64, 22), (72, 16, 120, 22), (16, 64, 64, 70)])
+        let fields: [(kind: String, box: CGRect)] = [
+            (kind: "date", box: px(16, 16, 64, 40)), (kind: "date", box: px(72, 16, 120, 40)),
+            (kind: "item", box: px(16, 64, 64, 88)), (kind: "total", box: px(96, 96, 120, 120)),
+        ]
+        let masks = [
+            px(16, 16, 40, 22), px(56, 12, 80, 68), px(16, 64, 18, 65), px(16, 12, 120, 24),
+            px(0, 100, 20, 120), px(24, 28, 40, 34), px(96, 96, 120, 120),
+        ]
+        let rules: [Set<String>] = [["digits_ge12"], ["email", "url"], ["digits_ge12"], ["digits_ge12"],
+                                    ["phone"], ["label_inline"], ["barcode"]]
+        return (masks, rules, fields, luminance)
+    }
+
+    /// The same boxes as `overlapScene`, as a GT entry.
+    private static func overlapSamples() throws -> [EvalSample] {
+        let boxes: [(kind: String, box: CGRect)] = overlapScene().fields
+        let fields = boxes.map { #"{"kind": "\#($0.kind)", "text": "x", "box": \#(boxJSON($0.box))}"# }
+        return try samples(#"[{"file": "a.jpg", "fields": [\#(fields.joined(separator: ", "))], "sensitive": []}]"#)
+    }
+
+    /// A rectangle as the GT's JSON form `[[x, y], [width, height]]`.
+    private static func boxJSON(_ rect: CGRect) -> String {
+        "[[\(rect.minX), \(rect.minY)], [\(rect.width), \(rect.height)]]"
+    }
+
+    @Test
+    func ruleFieldCountsCountEachMaskOncePerKindWhenItCoversEnoughInk() {
+        let scene = Self.overlapScene()
+        let counts = EvalRuleFieldOverlap.counts(masks: scene.masks, rules: scene.rules, fields: scene.fields, luminance: scene.luminance)
+        #expect(counts == ["digits_ge12": ["date": 2], "email": ["date": 1, "item": 1], "url": ["date": 1, "item": 1]])
+    }
+
+    /// A stopped sample counts too: its last rendered masks are what the report has, as for `maskRuleCounts`.
+    /// Each (rule, kind) count stays at most the rule's mask count.
+    @Test
+    func ruleFieldCountsIncludeStoppedSamplesAndStayWithinRuleCounts() throws {
+        let decoded = try Self.overlapSamples()
+        let scene = Self.overlapScene()
+        var accumulator = EvalAccumulator()
+        accumulator.add(decoded[0], EvalOutcome(stop: nil, masks: scene.masks, finalText: [], seconds: 1, luminance: scene.luminance,
+                                                maskRules: scene.rules, renderedMasks: scene.masks))
+        accumulator.add(decoded[0], EvalOutcome(stop: .residualSensitive, masks: [], finalText: [], seconds: 1, luminance: scene.luminance,
+                                                maskRules: [["email", "url"]], renderedMasks: [Self.px(56, 12, 80, 68)]))
+        let report = accumulator.finish()
+        #expect(report.maskRuleFieldCounts == ["digits_ge12": ["date": 2],
+                                               "email": ["date": 2, "item": 2],
+                                               "url": ["date": 2, "item": 2]])
+        for (rule, kinds) in report.maskRuleFieldCounts ?? [:] {
+            for (_, count) in kinds { #expect(count <= (report.maskRuleCounts?[rule] ?? 0)) }
+        }
+    }
+
+    /// Without diagnostics the report has no field counts, and with them it has the key even when nothing overlaps.
+    @Test
+    func ruleFieldCountsAppearOnlyWithDiagnostics() throws {
+        let decoded = try Self.overlapSamples()
+        let scene = Self.overlapScene()
+        var accumulator = EvalAccumulator()
+        accumulator.add(decoded[0], Self.sent(masks: scene.masks))
+        #expect(accumulator.finish().maskRuleFieldCounts == nil)
+
+        accumulator.add(decoded[0], EvalOutcome(stop: nil, masks: [], finalText: [], seconds: 1, luminance: scene.luminance,
+                                                maskRules: [["phone"]], renderedMasks: [Self.px(0, 100, 20, 120)]))
+        #expect(accumulator.finish().maskRuleFieldCounts == [:])
+    }
+
     /// The report names rules and counts only: the recognized text of a sample never reaches it.
     @Test
     func reportNeverCarriesRecognizedText() throws {
