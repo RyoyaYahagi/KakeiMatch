@@ -727,11 +727,12 @@ struct KMReceiptRedactionTests {
     func barcodePaddingStopsWhenProtectedTokenFallsBetweenRawAndCeiledMargin() async throws {
         let width = 600
         let height = 400
-        let barcodePx = CGRect(x: 200, y: 150, width: 200, height: 80)
+        // height=90 > 2.5 * 33 (82.5) so effectiveCharHeightPx uses charHeightPx=33.
+        let barcodePx = CGRect(x: 200, y: 150, width: 200, height: 90)
         // charH=33 -> rawHoriz=8.25 (ceil=9.0), rawVert=4.95 (ceil=5.0).
-        // Gap on right is 8.5 (raw < 8.5 < ceil(raw)): rounded padding must stop before the protected token.
+        // Gap on right is 8.25 (equal to rawHoriz, < ceil=9.0): rounded padding must stop before the protected token.
         let charHeightPx: CGFloat = 33
-        let protectedRight = CGRect(x: 408.5, y: 150, width: 50, height: 80)
+        let protectedRight = CGRect(x: 408.25, y: 150, width: 50, height: 90)
 
         let data = try Self.makeSyntheticJPEG(width: width, height: height) { context in
             context.setFillColor(gray: 0, alpha: 1)
