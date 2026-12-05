@@ -6,8 +6,9 @@
 
     uv run ingcrowd_to_gt.py ANNOTATIONS.json SPLIT.json OUT_DIR
 
-Writes OUT_DIR/gt-A.json and gt-B.json in the evaluation CLI's format (normalized, origin bottom left) and OUT_DIR/review-A.json and
-review-B.json listing every box that was cut out of a larger region by character position and therefore needs a human look.
+Writes OUT_DIR/gt-A.json and gt-B.json in the evaluation CLI's format (normalized, origin bottom left, optional clockwise rotation in
+degrees around the unrotated top-left corner in pixel space) and OUT_DIR/review-A.json and review-B.json listing every box that was
+cut out of a larger region by character position and therefore needs a human look.
 What it cannot know is listed in the README: unannotated sensitive text, item codes and quantities, and whether a cut is right.
 """
 from __future__ import annotations
@@ -25,21 +26,42 @@ DATE = re.compile(r"\d{2,4}\s*[年/.\-]\s*\d{1,2}\s*[月/.\-]\s*\d{1,2}")
 TOTAL_AMOUNT = re.compile(r"[¥￥]?\s?\d[\d,]*\s*円?\s*\)?$")
 
 
-def region_box(value: dict, width: int, height: int, span=None, length=1):
-    """Axis-aligned normalized box (origin bottom left) of a Label Studio rectangle, optionally of a character span of its text."""
+def normalize_rotation(value: dict) -> float:
+    """Clockwise rotation in degrees (top-left image space), normalized to (-180, 180]."""
+    raw = float(value.get("rotation", 0) or 0)
+    deg = ((raw + 180.0) % 360.0) - 180.0
+    if deg == -180.0:
+        deg = 180.0
+    deg = round(deg, 5)
+    return 0.0 if deg == 0.0 else deg
+
+
+def region_box(value: dict, width: int, height: int, span=None, length=1) -> tuple[list[list[float]], float]:
+    """Unrotated normalized box (origin bottom left) and clockwise rotation (degrees around top-left corner in pixel space)."""
     x, y = value["x"] / 100 * width, value["y"] / 100 * height
     w, h = value["width"] / 100 * width, value["height"] / 100 * height
-    rotation = value.get("rotation", 0) or 0
-    angle = math.radians(rotation - 360 if rotation > 180 else rotation)
+    rotation = normalize_rotation(value)
     start, end = (0.0, 1.0) if span is None else (span[0] / length, span[1] / length)
-    corners = []
-    for u in (w * start, w * end):
-        for v in (0, h):
-            corners.append((x + u * math.cos(angle) - v * math.sin(angle), y + u * math.sin(angle) + v * math.cos(angle)))
-    xs, ys = [c[0] for c in corners], [c[1] for c in corners]
-    left, right = max(min(xs), 0), min(max(xs), width)
-    top, bottom = max(min(ys), 0), min(max(ys), height)
-    return [[round(left / width, 5), round(1 - bottom / height, 5)], [round((right - left) / width, 5), round((bottom - top) / height, 5)]]
+    if rotation == 0.0:
+        left = max(x + w * start, 0.0)
+        right = min(x + w * end, float(width))
+        top = max(y, 0.0)
+        bottom = min(y + h, float(height))
+        box = [
+            [round(left / width, 5), round(1 - bottom / height, 5)],
+            [round((right - left) / width, 5), round((bottom - top) / height, 5)],
+        ]
+        return box, 0.0
+    angle = math.radians(rotation)
+    x_p = x + (w * start) * math.cos(angle)
+    y_p = y + (w * start) * math.sin(angle)
+    w_p = w * (end - start)
+    h_p = h
+    box = [
+        [round(x_p / width, 5), round(1 - (y_p + h_p) / height, 5)],
+        [round(w_p / width, 5), round(h_p / height, 5)],
+    ]
+    return box, rotation
 
 
 def convert(record: dict):
@@ -47,10 +69,21 @@ def convert(record: dict):
     texts = {r["id"]: " ".join(r["value"].get("text", [])).strip() for r in results if r["type"] == "textarea"}
     fields, sensitive, review = [], [], []
 
-    def add_field(kind, text, box, approx):
-        fields.append({"kind": kind, "text": text, "box": box})
+    def add_field(kind, text, geometry, approx):
+        box, rotation = geometry
+        entry = {"kind": kind, "text": text, "box": box}
+        if rotation != 0.0:
+            entry["rotation"] = rotation
+        fields.append(entry)
         if approx:
             review.append({"kind": kind, "why": "cut by character position"})
+
+    def add_sensitive(geometry, cls):
+        box, rotation = geometry
+        entry = {"box": box, "class": cls}
+        if rotation != 0.0:
+            entry["rotation"] = rotation
+        sensitive.append(entry)
 
     for r in results:
         if r["type"] != "rectanglelabels":
@@ -84,11 +117,11 @@ def convert(record: dict):
         elif label == "store_phone":
             match = PHONE.search(text)
             if match:
-                sensitive.append({"box": region_box(r["value"], width, height, match.span(), len(text)), "class": "phone"})
+                add_sensitive(region_box(r["value"], width, height, match.span(), len(text)), "phone")
                 if match.span() != (0, len(text)):
                     review.append({"kind": "phone", "why": "cut by character position"})
         elif label == "barcode_qr":
-            sensitive.append({"box": whole, "class": "barcode"})
+            add_sensitive(whole, "barcode")
     return fields, sensitive, review
 
 

@@ -1059,4 +1059,140 @@ struct KMRedactionEvalScoringTests {
         }
         #expect(mismatches.isEmpty, "\(mismatches.count) edge pairs differ from the redactor, first: \(mismatches.first ?? "")")
     }
+
+    // MARK: Rotated GT boxes (Issue #548, red-first)
+
+    private static func rectIn(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, width: Int, height: Int) -> CGRect {
+        CGRect(x: Double(x0) / Double(width), y: Double(height - y1) / Double(height),
+               width: Double(x1 - x0) / Double(width), height: Double(y1 - y0) / Double(height))
+    }
+
+    private static func rectImage(width: Int, height: Int, strokes: [(x0: Int, y0: Int, x1: Int, y1: Int, level: UInt8)]) -> EvalLuminance {
+        var values = [UInt8](repeating: paper, count: width * height)
+        for stroke in strokes {
+            for y in stroke.y0..<stroke.y1 {
+                for x in stroke.x0..<stroke.x1 { values[y * width + x] = stroke.level }
+            }
+        }
+        return EvalLuminance(width: width, height: height, values: values)!
+    }
+
+    private static func rotatedSample(
+        sensitive: [(box: CGRect, cls: String, rotation: Double?)] = [],
+        fields: [(kind: String, text: String, box: CGRect?, rotation: Double?)] = []
+    ) throws -> EvalSample {
+        let regions = sensitive.map { entry -> String in
+            let rot = entry.rotation.map { #", "rotation": \#($0)"# } ?? ""
+            return #"{"box": \#(json(entry.box)), "class": "\#(entry.cls)"\#(rot)}"#
+        }.joined(separator: ", ")
+        let items = fields.map { field -> String in
+            let box = field.box.map { #", "box": \#(json($0))"# } ?? ""
+            let rot = field.rotation.map { #", "rotation": \#($0)"# } ?? ""
+            return #"{"kind": "\#(field.kind)", "text": "\#(field.text)"\#(box)\#(rot)}"#
+        }.joined(separator: ", ")
+        let text = #"[{"file": "a.jpg", "fields": [\#(items)], "sensitive": [\#(regions)]}]"#
+        return try EvalGroundTruth.decode(Data(text.utf8))[0]
+    }
+
+    /// A 90-degree clockwise rotated sensitive box (pivot at unrotated top-left (20, 40), size 60x20) covers x in 0..<20, y in 40..<100.
+    /// Ink inside the unrotated rect (20..<80, 40..<60) is outside the rotated box and must not be treated as a leak.
+    @Test
+    func rotatedSensitiveRegionMeasuresOnlyInkInsideTheRotatedBox() throws {
+        let sample = try Self.rotatedSample(sensitive: [(Self.box(20, 40, 80, 60), "pan", 90)])
+        let luminance = Self.image([Self.ink(4, 70, 16, 86), Self.ink(40, 44, 60, 56)])
+
+        let maskedRotated = Self.scored(sample, Self.judged([Self.box(0, 40, 20, 100)], luminance))
+        #expect(maskedRotated.leaks == 0)
+        #expect(maskedRotated.leakKindsByClass["pan"] == ["covered": 1])
+
+        let maskedUnrotated = Self.scored(sample, Self.judged([Self.box(20, 40, 80, 60)], luminance))
+        #expect(maskedUnrotated.leaks == 1)
+        #expect(maskedUnrotated.leakKindsByClass["pan"] == ["leak_unmasked": 1])
+    }
+
+    /// A 30-degree clockwise rotated sensitive box (pivot (32, 48), size 48x16) contains ink at (59..<67, 70..<78)
+    /// and excludes decoy ink at (68..<76, 50..<58) that lies inside the unrotated rect.
+    @Test
+    func rotatedSensitiveRegionUsesExactPixelCenterAtTiltedAngle() throws {
+        let sample = try Self.rotatedSample(sensitive: [(Self.box(32, 48, 80, 64), "pan", 30)])
+        let luminance = Self.image([Self.ink(59, 70, 67, 78), Self.ink(68, 50, 76, 58)])
+
+        let maskedRotatedInk = Self.scored(sample, Self.judged([Self.box(58, 69, 68, 79)], luminance))
+        #expect(maskedRotatedInk.leaks == 0)
+        #expect(maskedRotatedInk.leakKindsByClass["pan"] == ["margin_only": 1])
+
+        let maskedUnrotatedOnly = Self.scored(sample, Self.judged([Self.box(32, 48, 80, 64)], luminance))
+        #expect(maskedUnrotatedOnly.leaks == 1)
+        #expect(maskedUnrotatedOnly.leakKindsByClass["pan"] == ["leak_partial": 1])
+    }
+
+    /// Retention for a rotated field measures ink inside the rotated box and applies the half-column rule along local columns.
+    /// Box pivot (40, 20), size 80x16, rotation 90° CW -> covers x in 24..<40, y in 20..<100 with 10 local columns of height 8 along y.
+    @Test
+    func rotatedFieldRetentionMeasuresRotatedInkAndLocalColumns() throws {
+        let sample = try Self.rotatedSample(fields: [(kind: "price", text: "1200", box: Self.box(40, 20, 120, 36), rotation: 90)])
+        var strokes = (0..<10).map { Self.ink(27, 20 + 8 * $0 + 3, 37, 20 + 8 * $0 + 5) }
+        strokes.append(Self.ink(60, 24, 100, 32))
+        let luminance = Self.image(strokes)
+
+        // Masking decoy ink inside the unrotated box does not hurt the rotated field.
+        let decoyMasked = Self.scored(sample, Self.judged([Self.box(50, 20, 120, 36)], luminance))
+        #expect(decoyMasked.retention["price"]?.retained == 1)
+
+        // Covering one local column (10% of total ink, 100% of that local column) fails via the local half-column rule.
+        let oneLocalColumnMasked = Self.scored(sample, Self.judged([Self.box(24, 36, 40, 44)], luminance))
+        #expect(oneLocalColumnMasked.retention["price"]?.retained == 0)
+    }
+
+    /// Item code cutting applies along the box's local reading axis in pixel space, including on non-square images.
+    /// Image 128x256, box pivot (40, 20), size 150x20, rotation 90° CW -> x in 20..<40, y in 20..<170.
+    /// Text "4901234567890 茶" (15 chars): 13-digit code occupies y in 20..<150, name "茶" occupies y in 150..<170.
+    @Test
+    func rotatedItemCutAppliesInLocalCoordinatesOnNonSquareImage() throws {
+        let width = 128
+        let height = 256
+        let itemBox = Self.rectIn(40, 20, 190, 40, width: width, height: height)
+        let sample = try Self.rotatedSample(fields: [(kind: "item", text: "4901234567890 茶", box: itemBox, rotation: 90)])
+        let luminance = Self.rectImage(width: width, height: height, strokes: [
+            Self.ink(24, 30, 36, 140),
+            Self.ink(24, 154, 36, 166),
+        ])
+
+        let codeMasked = Self.scored(sample, Self.judged([Self.rectIn(20, 20, 40, 150, width: width, height: height)], luminance))
+        #expect(codeMasked.retention["item"]?.retained == 1)
+        #expect(codeMasked.itemCodes == EvalCodeSummary(long: 1, longCovered: 1, short: 0, shortCovered: 0))
+
+        let nameMasked = Self.scored(sample, Self.judged([Self.rectIn(20, 150, 40, 170, width: width, height: height)], luminance))
+        #expect(nameMasked.retention["item"]?.retained == 0)
+    }
+
+    /// Rule-field overlap counts ink inside the rotated field box and ignores decoy ink in the unrotated box.
+    @Test
+    func rotatedFieldRuleOverlapCountsOnlyInkInsideRotatedBox() throws {
+        let sample = try Self.rotatedSample(fields: [(kind: "date", text: "2026/12/05", box: Self.box(20, 40, 80, 60), rotation: 90)])
+        let luminance = Self.image([Self.ink(4, 70, 16, 86), Self.ink(40, 44, 60, 56)])
+        let masks = [Self.box(40, 44, 60, 56), Self.box(4, 70, 16, 86)]
+        let rules: [Set<String>] = [["digits_ge12"], ["phone"]]
+        let report = Self.scored(sample, EvalOutcome(stop: nil, masks: masks, finalText: [], seconds: 1,
+                                                     luminance: luminance, maskRules: rules, renderedMasks: masks))
+        #expect(report.maskRuleFieldCounts == ["phone": ["date": 1]])
+    }
+
+    /// Explicit rotation 0 matches omitted rotation in every metric.
+    @Test
+    func zeroRotationMatchesOmittedRotation() throws {
+        let omitted = try Self.rotatedSample(
+            sensitive: [(Self.box(10, 20, 50, 40), "pan", nil)],
+            fields: [(kind: "price", text: "100", box: Self.box(10, 60, 90, 80), rotation: nil)]
+        )
+        let explicitZero = try Self.rotatedSample(
+            sensitive: [(Self.box(10, 20, 50, 40), "pan", 0)],
+            fields: [(kind: "price", text: "100", box: Self.box(10, 60, 90, 80), rotation: 0)]
+        )
+        let luminance = Self.image([Self.ink(12, 24, 20, 36), Self.ink(15, 64, 25, 76)])
+        let masks = [Self.box(10, 20, 30, 40)]
+        let outcome = EvalOutcome(stop: nil, masks: masks, finalText: [], seconds: 1,
+                                  luminance: luminance, maskRules: [["phone"]], renderedMasks: masks)
+        #expect(Self.scored(omitted, outcome) == Self.scored(explicitZero, outcome))
+    }
 }
