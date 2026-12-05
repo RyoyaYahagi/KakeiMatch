@@ -802,12 +802,15 @@ public enum KMVisionRedactor {
         guard !basePx.isEmpty, !basePx.isNull else { throw Failure(preview: nil) }
 
         let h = effectiveCharHeightPx(for: mask, imageHeight: height, defaultCharHeightPx: defaultCharHeightPx)
-        var padLeft = max(2.0, 0.25 * h)
-        var padRight = max(2.0, 0.25 * h)
-        var padBottom = max(2.0, 0.15 * h)
-        var padTop = max(2.0, 0.15 * h)
+        let rawPadLeft = max(2.0, 0.25 * h)
+        let rawPadRight = max(2.0, 0.25 * h)
+        let rawPadBottom = max(2.0, 0.15 * h)
+        let rawPadTop = max(2.0, 0.15 * h)
+        var padLeft = rawPadLeft
+        var padRight = rawPadRight
+        var padBottom = rawPadBottom
+        var padTop = rawPadTop
 
-        _ = kind
         let protectedPx = protected.compactMap { rect -> CGRect? in
             guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return nil }
             let px = CGRect(
@@ -852,10 +855,29 @@ public enum KMVisionRedactor {
 
         // Preserve the target box itself (never shrink inside basePx), while clamping padded edges to integer pixels.
         let eps: CGFloat = 1e-6
-        let finalMinX = max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
-        let finalMaxX = min(width, max(ceil(basePx.maxX - eps), floor(basePx.maxX + padRight + eps)))
-        let finalMinY = max(0, min(floor(basePx.minY + eps), ceil(basePx.minY - padBottom - eps)))
-        let finalMaxY = min(height, max(ceil(basePx.maxY - eps), floor(basePx.maxY + padTop + eps)))
+        let finalMinX: CGFloat
+        let finalMaxX: CGFloat
+        let finalMinY: CGFloat
+        let finalMaxY: CGFloat
+        if kind.isBarcode {
+            finalMinX = padLeft < rawPadLeft
+                ? max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
+                : max(0, floor(basePx.minX - padLeft + eps))
+            finalMaxX = padRight < rawPadRight
+                ? min(width, max(ceil(basePx.maxX - eps), floor(basePx.maxX + padRight + eps)))
+                : min(width, ceil(basePx.maxX + padRight - eps))
+            finalMinY = padBottom < rawPadBottom
+                ? max(0, min(floor(basePx.minY + eps), ceil(basePx.minY - padBottom - eps)))
+                : max(0, floor(basePx.minY - padBottom + eps))
+            finalMaxY = padTop < rawPadTop
+                ? min(height, max(ceil(basePx.maxY - eps), floor(basePx.maxY + padTop + eps)))
+                : min(height, ceil(basePx.maxY + padTop - eps))
+        } else {
+            finalMinX = max(0, min(floor(basePx.minX + eps), ceil(basePx.minX - padLeft - eps)))
+            finalMaxX = min(width, max(ceil(basePx.maxX - eps), floor(basePx.maxX + padRight + eps)))
+            finalMinY = max(0, min(floor(basePx.minY + eps), ceil(basePx.minY - padBottom - eps)))
+            finalMaxY = min(height, max(ceil(basePx.maxY - eps), floor(basePx.maxY + padTop + eps)))
+        }
         let rect = CGRect(
             x: finalMinX,
             y: finalMinY,

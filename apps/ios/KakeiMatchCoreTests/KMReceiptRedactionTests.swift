@@ -337,7 +337,7 @@ struct KMReceiptRedactionTests {
     }
 
     @Test
-    func barcodePaddingIsNotShrunkByProtectedNeighbors() async throws {
+    func barcodePaddingKeepsFullMarginWhenProtectedNeighborsSitOutside() async throws {
         let width = 600
         let height = 400
         let barcodePx = CGRect(x: 200, y: 150, width: 200, height: 80)
@@ -379,8 +379,8 @@ struct KMReceiptRedactionTests {
         }
         let result = try #require(outcome.result)
         let mask = try #require(result.masks.first)
-        let minHorizPad = floor(max(2.0, 0.25 * charHeightPx))
-        let minVertPad = floor(max(2.0, 0.15 * charHeightPx))
+        let minHorizPad = max(2.0, 0.25 * charHeightPx)
+        let minVertPad = max(2.0, 0.15 * charHeightPx)
         #expect(barcodePx.minX - mask.minX * CGFloat(width) >= minHorizPad - 0.01)
         #expect(mask.maxX * CGFloat(width) - barcodePx.maxX >= minHorizPad - 0.01)
         #expect(barcodePx.minY - mask.minY * CGFloat(height) >= minVertPad - 0.01)
