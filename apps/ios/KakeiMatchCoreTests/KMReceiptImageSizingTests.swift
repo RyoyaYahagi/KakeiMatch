@@ -36,20 +36,20 @@ struct KMReceiptImageSizingTests {
         let input = try Self.stripedJPEG(width: 6000, height: 4000)
         let prepared = try KMVisionRedactor.prepareJPEG(data: input, contentType: "image/jpeg")
         let size = try Self.size(of: prepared)
-        #expect(max(size.width, size.height) <= 2400)
+        #expect(max(size.width, size.height) <= 3200)
         #expect(abs(Double(size.width) / Double(size.height) - 1.5) < 0.01)
     }
 
     @Test func aTallReceiptIsCappedAtTheLongEdgeToo() throws {
         let input = try Self.stripedJPEG(width: 1500, height: 6000)
         let size = try Self.size(of: try KMVisionRedactor.prepareJPEG(data: input, contentType: "image/jpeg"))
-        #expect(max(size.width, size.height) <= 2400)
+        #expect(max(size.width, size.height) <= 3200)
         #expect(abs(Double(size.width) / Double(size.height) - 0.25) < 0.01)
     }
 
     @Test func aPhotoWithinTheCapIsNeverEnlarged() throws {
-        let input = try Self.stripedJPEG(width: 2400, height: 1600)
+        let input = try Self.stripedJPEG(width: 3200, height: 2000)
         let size = try Self.size(of: try KMVisionRedactor.prepareJPEG(data: input, contentType: "image/jpeg"))
-        #expect(size.width == 2400 && size.height == 1600)
+        #expect(size.width == 3200 && size.height == 2000)
     }
 }
