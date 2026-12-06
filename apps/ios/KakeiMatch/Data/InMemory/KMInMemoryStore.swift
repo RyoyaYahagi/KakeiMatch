@@ -59,17 +59,28 @@ import Foundation
         if let min = query.minAmountYen, let max = query.maxAmountYen, min > max { throw KMDataError.invalidData("最低金額は最高金額以下にしてください。") }
         guard query.keyword.count <= 200, query.limit.map({ $0 >= 0 }) ?? true else { throw KMDataError.invalidData("検索条件を確認してください。") }
         let keyword = normalize(query.keyword)
+        // Receipt lookup by transaction was a scan of every receipt per row; keep the first match like `first(where:)`.
+        var appliedReceipt: [String: KMReceipt] = [:]
+        if !keyword.isEmpty {
+            for receipt in receiptValues where receipt.registration.status == .applied {
+                if let id = receipt.registration.actualTransactionId, appliedReceipt[id] == nil { appliedReceipt[id] = receipt }
+            }
+        }
         let rows = try orderedTransactions(recentOrder: recentOrder, includeIncomingTransfers: includeIncomingTransfers).filter { row in
             let amount = abs(try KMYen.checked(row.amountYen))
-            let receipt = receiptValues.first { $0.registration.status == .applied && $0.registration.actualTransactionId == row.id }
-            let itemNames = receipt?.confirmedValue?.items?.map(\.name) ?? receipt?.extraction?.items.map(\.name) ?? []
-            let childValues = (row.splits ?? []).flatMap { [$0.memo ?? "", $0.payeeName ?? ""] }
-            let values = [row.payeeName ?? "", row.memo ?? ""] + itemNames + childValues
+            // Searchable text is only needed for a keyword search; building it per row made every list load pay for it.
+            func matchesKeyword() -> Bool {
+                let receipt = appliedReceipt[row.id]
+                let itemNames = receipt?.confirmedValue?.items?.map(\.name) ?? receipt?.extraction?.items.map(\.name) ?? []
+                let childValues = (row.splits ?? []).flatMap { [$0.memo ?? "", $0.payeeName ?? ""] }
+                let values = [row.payeeName ?? "", row.memo ?? ""] + itemNames + childValues
+                return values.contains { normalize($0).contains(keyword) }
+            }
             return (query.kind == nil || row.kind == query.kind)
                 && (query.startDate == nil || row.date >= query.startDate!) && (query.endDate == nil || row.date <= query.endDate!)
                 && (query.accountId == nil || row.accountId == query.accountId || row.kind == .transfer && row.transferAccountId == query.accountId)
                 && (query.categoryId == nil || row.categoryId == query.categoryId || (row.splits ?? []).contains { $0.categoryId == query.categoryId })
-                && (keyword.isEmpty || values.contains { normalize($0).contains(keyword) })
+                && (keyword.isEmpty || matchesKeyword())
                 && (query.minAmountYen == nil || amount >= query.minAmountYen!)
                 && (query.maxAmountYen == nil || amount <= query.maxAmountYen!)
         }
@@ -85,7 +96,7 @@ import Foundation
     }
     func home(month: KMYearMonth) async throws -> KMHomeSnapshot {
         let summary = try monthly(month)
-        let monthTransactions = orderedTransactions().filter { $0.date.yearMonth == month }
+        let monthTransactions = orderedTransactions(in: month)
         return KMHomeSnapshot(summary: summary, budget: try await budgetSummary(month: month),
                               monthRecords: Array(monthTransactions.prefix(10)),
                               monthRecordCount: monthTransactions.count)
@@ -95,9 +106,10 @@ import Foundation
             resolutions: try await resolutions(), suspected: try await suspectedStatements(),
             statements: try await statementTransactions(), today: today)
     }
-    private func orderedTransactions(recentOrder: Bool = true, includeIncomingTransfers: Bool = false) -> [KMTransaction] {
+    private func orderedTransactions(recentOrder: Bool = true, includeIncomingTransfers: Bool = false, in month: KMYearMonth? = nil) -> [KMTransaction] {
         // PWA recent rows tie-break by ID descending; search results use ID ascending.
-        transactionValues.filter { includeIncomingTransfers || $0.kind != .transfer || $0.amountYen < 0 }.sorted {
+        // Filtering to the month before sorting keeps the order of the surviving rows and avoids sorting the whole ledger for the home screen.
+        transactionValues.filter { (includeIncomingTransfers || $0.kind != .transfer || $0.amountYen < 0) && (month == nil || $0.date.yearMonth == month) }.sorted {
             if $0.date != $1.date { return $0.date > $1.date }
             return recentOrder ? $0.id > $1.id : $0.id < $1.id
         }
@@ -105,8 +117,9 @@ import Foundation
     private func monthly(_ month: KMYearMonth) throws -> KMMonthlySummary {
         try KMTransactionAggregation.monthly(transactions: transactionValues, accounts: accountValues, categories: categoryValues, month: month)
     }
+    private static let searchLocale = Locale(identifier: "ja_JP")
     private func normalize(_ value: String) -> String {
-        value.precomposedStringWithCompatibilityMapping.lowercased(with: Locale(identifier: "ja_JP"))
+        value.precomposedStringWithCompatibilityMapping.lowercased(with: Self.searchLocale)
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
     func openAccount(_ id: String) throws {
