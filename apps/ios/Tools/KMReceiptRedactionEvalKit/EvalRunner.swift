@@ -9,9 +9,11 @@ import Vision
 public enum EvalRunner {
     /// Redacts every sample and scores it. A redactor stop is recorded with its reason; any other error propagates and aborts the run.
     /// With `diagnostics`, each image also records acceptance pass counts and goes through an OCR pass of its own (not timed) for confidences.
-    public static func run(directory: URL, samples: [EvalSample], diagnostics: Bool) async throws -> EvalAccumulator {
+    /// With `cropsDirectory`, the sensitive regions of each masked image are written there as crops; the report is the same either way.
+    public static func run(directory: URL, samples: [EvalSample], diagnostics: Bool,
+                           cropsDirectory: URL? = nil) async throws -> EvalAccumulator {
         var accumulator = EvalAccumulator()
-        try await redact(directory: directory, samples: samples, diagnostics: diagnostics) { sample, outcome in
+        try await redact(directory: directory, samples: samples, diagnostics: diagnostics, cropsDirectory: cropsDirectory) { sample, outcome in
             accumulator.add(sample, outcome)
         }
         return accumulator
@@ -44,7 +46,7 @@ public enum EvalRunner {
     }
 
     /// Redacts each sample in order and hands its outcome to `consume`.
-    private static func redact(directory: URL, samples: [EvalSample], diagnostics: Bool,
+    private static func redact(directory: URL, samples: [EvalSample], diagnostics: Bool, cropsDirectory: URL? = nil,
                                _ consume: (EvalSample, EvalOutcome) -> Void) async throws {
         let clock = ContinuousClock()
         for sample in samples {
@@ -58,6 +60,15 @@ public enum EvalRunner {
             let outcome = try await KMVisionRedactor.redactWithDiagnostics(data)
             let elapsed = (clock.now - start).components
             let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            // Written after the timing, so the crops do not count as redaction time. A stopped sample has no masked image.
+            if let cropsDirectory, let masked = outcome.result?.data {
+                let boxes = sample.sensitive.enumerated().map { (index: $0.offset, box: $0.element.orientedBox) }
+                let failed = EvalCrops.write(masked: masked, file: sample.file, boxes: boxes, into: cropsDirectory)
+                if !failed.isEmpty {
+                    // Not part of the report (its format does not change); the operator sees it on standard error.
+                    FileHandle.standardError.write(Data("crops not written: \(failed.joined(separator: " "))\n".utf8))
+                }
+            }
 
             let stop = outcome.diagnostics.stopReason.map(Self.mapStopReason)
             // A sample that was not stopped must be measured by ink, so an unreadable input is an error, not a silent fallback.
@@ -77,7 +88,8 @@ public enum EvalRunner {
                     acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil,
                     luminance: luminance,
                     maskRules: diagnostics ? Self.ruleIdentifiers(outcome.diagnostics.maskRules) : nil,
-                    renderedMasks: diagnostics ? outcome.diagnostics.renderedMasks : nil
+                    renderedMasks: diagnostics ? outcome.diagnostics.renderedMasks : nil,
+                    detectionFailure: Self.detectionFailure(outcome.diagnostics)
                 )
             )
         }
@@ -86,6 +98,18 @@ public enum EvalRunner {
     /// Keeps only the rule identifiers (their raw values), so the scoring never sees a receipt string.
     private static func ruleIdentifiers(_ masks: [Set<KMRedactionRule>]) -> [Set<String>] {
         masks.map { rules in Set(rules.map { $0.rawValue }) }
+    }
+
+    /// The error the redactor kept for a `detection_error` stop, in the report's form. Nil for any other stop.
+    static func detectionFailure(_ diagnostics: KMVisionRedactor.Diagnostics) -> EvalDetectionFailure? {
+        guard let failure = diagnostics.detectionFailure else { return nil }
+        return EvalDetectionFailure(
+            errorType: failure.typeName,
+            domain: failure.domain,
+            code: failure.code,
+            description: failure.localizedDescription,
+            ocrPasses: diagnostics.ocrPasses
+        )
     }
 
     private static func mapStopReason(_ reason: KMVisionRedactor.StopReason) -> EvalStopReason {
