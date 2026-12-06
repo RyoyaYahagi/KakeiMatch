@@ -12,9 +12,13 @@ public enum EvalRunner {
 
     /// Redacts every sample and scores it. A redactor stop is recorded with its reason; any other error propagates and aborts the run.
     /// Defaults to serial execution so CLI `p95Seconds` latency gates are unaffected by CPU contention.
-    public static func run(directory: URL, samples: [EvalSample], diagnostics: Bool, maxConcurrency: Int = 1) async throws -> EvalAccumulator {
+    /// With `diagnostics`, each image also records acceptance pass counts and the pass 0 OCR confidences the redactor already read (no second OCR).
+    /// With `cropsDirectory`, the sensitive regions of each masked image are written there as crops; the report is the same either way.
+    public static func run(directory: URL, samples: [EvalSample], diagnostics: Bool,
+                           cropsDirectory: URL? = nil, maxConcurrency: Int = 1) async throws -> EvalAccumulator {
         var accumulator = EvalAccumulator()
-        try await redact(directory: directory, samples: samples, diagnostics: diagnostics, maxConcurrency: maxConcurrency) { sample, outcome in
+        try await redact(directory: directory, samples: samples, diagnostics: diagnostics, cropsDirectory: cropsDirectory,
+                         maxConcurrency: maxConcurrency) { sample, outcome in
             accumulator.add(sample, outcome)
         }
         return accumulator
@@ -47,12 +51,13 @@ public enum EvalRunner {
     }
 
     /// Redacts samples with bounded concurrency and delivers outcomes in input order for deterministic reports.
-    private static func redact(directory: URL, samples: [EvalSample], diagnostics: Bool, maxConcurrency: Int,
+    private static func redact(directory: URL, samples: [EvalSample], diagnostics: Bool, cropsDirectory: URL? = nil,
+                               maxConcurrency: Int,
                                _ consume: (EvalSample, EvalOutcome) -> Void) async throws {
         let concurrency = max(1, maxConcurrency)
         if concurrency == 1 || samples.count <= 1 {
             for sample in samples {
-                let outcome = try await evaluateSample(directory: directory, sample: sample, diagnostics: diagnostics)
+                let outcome = try await evaluateSample(directory: directory, sample: sample, diagnostics: diagnostics, cropsDirectory: cropsDirectory)
                 consume(sample, outcome)
             }
             return
@@ -65,7 +70,7 @@ public enum EvalRunner {
                 let index = nextIndex
                 let sample = samples[index]
                 group.addTask {
-                    (index, try await Self.evaluateSample(directory: directory, sample: sample, diagnostics: diagnostics))
+                    (index, try await Self.evaluateSample(directory: directory, sample: sample, diagnostics: diagnostics, cropsDirectory: cropsDirectory))
                 }
                 nextIndex += 1
             }
@@ -75,7 +80,7 @@ public enum EvalRunner {
                     let index = nextIndex
                     let sample = samples[index]
                     group.addTask {
-                        (index, try await Self.evaluateSample(directory: directory, sample: sample, diagnostics: diagnostics))
+                        (index, try await Self.evaluateSample(directory: directory, sample: sample, diagnostics: diagnostics, cropsDirectory: cropsDirectory))
                     }
                     nextIndex += 1
                 }
@@ -88,7 +93,8 @@ public enum EvalRunner {
         }
     }
 
-    private static func evaluateSample(directory: URL, sample: EvalSample, diagnostics: Bool) async throws -> EvalOutcome {
+    private static func evaluateSample(directory: URL, sample: EvalSample, diagnostics: Bool,
+                                       cropsDirectory: URL?) async throws -> EvalOutcome {
         guard let file = URL(string: sample.file, relativeTo: directory),
               file.isFileURL, file.standardizedFileURL.path.hasPrefix(directory.standardizedFileURL.path + "/") else {
             throw CocoaError(.fileReadCorruptFile)
@@ -100,6 +106,15 @@ public enum EvalRunner {
         let outcome = try await KMVisionRedactor.redactWithDiagnostics(data)
         let elapsed = (clock.now - start).components
         let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        // Written after the timing, so the crops do not count as redaction time. A stopped sample has no masked image.
+        if let cropsDirectory, let masked = outcome.result?.data {
+            let boxes = sample.sensitive.enumerated().map { (index: $0.offset, box: $0.element.orientedBox) }
+            let failed = EvalCrops.write(masked: masked, file: sample.file, boxes: boxes, into: cropsDirectory)
+            if !failed.isEmpty {
+                // Not part of the report (its format does not change); the operator sees it on standard error.
+                FileHandle.standardError.write(Data("crops not written: \(failed.joined(separator: " "))\n".utf8))
+            }
+        }
 
         let stop = outcome.diagnostics.stopReason.map(Self.mapStopReason)
         // A sample that was not stopped must be measured by ink, so an unreadable input is an error, not a silent fallback.
@@ -113,13 +128,26 @@ public enum EvalRunner {
             acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil,
             luminance: luminance,
             maskRules: diagnostics ? Self.ruleIdentifiers(outcome.diagnostics.maskRules) : nil,
-            renderedMasks: diagnostics ? outcome.diagnostics.renderedMasks : nil
+            renderedMasks: diagnostics ? outcome.diagnostics.renderedMasks : nil,
+            detectionFailure: Self.detectionFailure(outcome.diagnostics)
         )
     }
 
     /// Keeps only the rule identifiers (their raw values), so the scoring never sees a receipt string.
     private static func ruleIdentifiers(_ masks: [Set<KMRedactionRule>]) -> [Set<String>] {
         masks.map { rules in Set(rules.map { $0.rawValue }) }
+    }
+
+    /// The error the redactor kept for a `detection_error` stop, in the report's form. Nil for any other stop.
+    static func detectionFailure(_ diagnostics: KMVisionRedactor.Diagnostics) -> EvalDetectionFailure? {
+        guard let failure = diagnostics.detectionFailure else { return nil }
+        return EvalDetectionFailure(
+            errorType: failure.typeName,
+            domain: failure.domain,
+            code: failure.code,
+            description: failure.localizedDescription,
+            ocrPasses: diagnostics.ocrPasses
+        )
     }
 
     private static func mapStopReason(_ reason: KMVisionRedactor.StopReason) -> EvalStopReason {
