@@ -46,4 +46,27 @@ struct PayrollPresentationTests {
         let other = KMPayrollPresentation.breakdown(confirmed(payType: .other, allowances: []))
         #expect(other.textLines.contains("対象期間：2026年9月 / その他"))
     }
+
+    @Test func unreadableNetPayDoesNotRaiseAMismatch() {
+        // A blank net pay is left for the person to fill; comparing it to 0 would show a false warning.
+        #expect(!KMPayrollPresentation.mismatch(gross: 310_000, deductionTotal: 62_000, net: nil))
+        #expect(KMPayrollPresentation.mismatch(gross: 310_000, deductionTotal: 62_000, net: 200_000))
+        #expect(!KMPayrollPresentation.mismatch(gross: 310_000, deductionTotal: 62_000, net: 248_000))
+        #expect(!KMPayrollPresentation.mismatch(gross: nil, deductionTotal: 62_000, net: 1))
+    }
+
+    @Test func allowanceAmountsAreTrimmedLikeEveryOtherAmountField() throws {
+        let value = try KMPayrollPresentation.validate(
+            employer: " 合成商事 ", paymentDate: "2026-10-10", netPay: " 248000 ", grossPay: " 310000 ", period: "",
+            payType: .salary, deductions: ["incomeTaxYen": " 8000 "],
+            allowances: [KMPayrollDraftAllowance(name: " 通勤手当 ", amount: " 10000 ")])
+        #expect(value.allowances == [.init(name: "通勤手当", amountYen: 10_000)])
+        #expect(value.deductions.incomeTaxYen == 8_000)
+    }
+
+    @Test func amountTextFormatsThousandsAndUnreadableValues() {
+        #expect(KMPayrollPresentation.amountText(1_234_567) == "¥1,234,567")
+        #expect(KMPayrollPresentation.amountText(0) == "¥0")
+        #expect(KMPayrollPresentation.amountText(nil) == "未記載")
+    }
 }

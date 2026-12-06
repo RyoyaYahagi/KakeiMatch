@@ -72,6 +72,13 @@ enum KMPayrollPresentation {
         return "¥\(formatter.string(from: NSNumber(value: amount)) ?? String(amount))"
     }
 
+    /// For a read result whose net pay may be unreadable.
+    static func mismatch(gross: Int?, deductionTotal: Int?, net: Int?) -> Bool {
+        guard let gross, let deductionTotal else { return false }
+        let (expected, overflow) = gross.subtractingReportingOverflow(deductionTotal)
+        return overflow || expected != (net ?? 0)
+    }
+
     static func mismatch(_ value: KMPayrollRecord.Confirmed) -> Bool {
         guard let gross = value.grossPayYen, let deductions = value.deductions.totalYen else { return false }
         let (expected, overflow) = gross.subtractingReportingOverflow(deductions)
