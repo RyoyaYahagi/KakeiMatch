@@ -2,6 +2,10 @@
 set -euo pipefail
 
 case "${1:-}" in
+  select-xcode)
+    sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
+    xcodebuild -version
+    ;;
   start|select)
     sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
     xcodebuild -version
@@ -22,5 +26,5 @@ case "${1:-}" in
     xcrun simctl status_bar "$SIMULATOR_ID" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState charged --batteryLevel 100
     xcrun simctl ui "$SIMULATOR_ID" appearance light
     ;;
-  *) echo 'Usage: ci-simulator.sh select|start|wait' >&2; exit 2 ;;
+  *) echo 'Usage: ci-simulator.sh select-xcode|select|start|wait' >&2; exit 2 ;;
 esac
