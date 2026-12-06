@@ -952,8 +952,10 @@ export function createActualBrowserLedger(options: ActualBrowserLedgerOptions): 
             // and remember an import that may have left unenumerable data.
             if (failure) {
               failure.cause = new AggregateError([failure.cause, reactivationError], "Actual restore and previous-directory reactivation failed.");
+              // eslint-disable-next-line no-unsafe-finally -- Preserve the typed restore failure with reactivation error attached.
               throw failure;
             }
+            // eslint-disable-next-line no-unsafe-finally -- Surface reactivation failure when no prior restore error exists.
             throw reactivationError;
           }
         }

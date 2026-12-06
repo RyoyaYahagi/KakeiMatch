@@ -258,13 +258,16 @@ jobs:
       # build the UI tests run, or the cloud screens fail in ways that look like unrelated test failures.
       - name: Verify the Debug build carries the Info.plist keys
         run: bash scripts/verify-build-flavor.sh DerivedData/Build/Products/Debug-iphonesimulator/KakeiMatch.app personal
-      # Boot the simulator only after the build, so the boot does not slow it down; it overlaps the packaging below.
+      # Boot the simulator only after the build, so the boot does not slow it down.
       - name: Start simulator in background for the unit tests
         if: env.RUN_UNIT_TESTS_IN_BUILD == 'true'
         run: bash scripts/ci-simulator.sh start
+      # PRs without ready-to-merge skip ui-tests, so nobody downloads ios-test-products; skipping avoids CPU/I/O contention with simulator boot.
       - name: Package test products preserving permissions and symlinks
+        if: env.RUN_UNIT_TESTS_IN_BUILD != 'true'
         run: tar -czf test-products.tar.gz -C DerivedData/Build Products
-      - uses: actions/upload-artifact@v4
+      - if: env.RUN_UNIT_TESTS_IN_BUILD != 'true'
+        uses: actions/upload-artifact@v4
         with:
           # UI jobs download this across attempts, so the name must stay stable.
           # A full re-run of the build job replaces the products instead of
@@ -276,8 +279,9 @@ jobs:
             apps/ios/ui-shards.json
           compression-level: 0
           retention-days: 1
+      # Skip diagnostic upload on passing PR builds, matching the shard result uploads.
       - name: Upload build results
-        if: always()
+        if: always() && !(github.event_name == 'pull_request' && job.status == 'success')
         uses: actions/upload-artifact@v4
         with:
           # A retry gets a new attempt number, keeping the failed attempt's evidence.
