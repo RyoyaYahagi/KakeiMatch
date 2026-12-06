@@ -120,7 +120,7 @@ PWAのレシート文言は `receiptMessage(isGuest:)` に対応する。contact
 
 ## 画像・音声の前処理
 
-**通常レシート**はPWAの送信前縮小・変換・自動マスキングが存在しない。保存時はJPEG/PNG/WebP・署名・10 MiB上限、送信時は元bytesをBase64化し6 MiB超を拒否する。iOS は送信前に画像を JPEG に描き直し、元画像のメタデータを除去する。端末内の文字・バーコード検出で機密情報を隠し、再検証に通った `KMRedactedReceiptImage` だけを送信する。マスクを検証できない場合は送信を停止する。設定の「レシートのマスキング」（`KMAppSettings.receiptMaskingEnabled`、既定オン）をオフにした場合に限り、この検出と再検証を行わず、`prepareReceipt` で JPEG に描き直しメタデータを除去しただけの画像を送る（`KMRedactedReceiptImage.prepare(maskingEnabled:)`）。HEIC は拒否する。[PWA (2026/10), local-receipts.ts:analyze; Security, Cloud account and AI]
+**通常レシート**はPWAの送信前縮小・変換・自動マスキングが存在しない。保存時はJPEG/PNG/WebP・署名・10 MiB上限、送信時はBase64化し6 MiB超を拒否する。iOS は送信前に画像を JPEG に描き直し、長辺を3200pxまでに縮小し（拡大はしない）、元画像のメタデータを除去する。6 MiBの判定は縮小後の画像に対して行う。端末内の文字・バーコード検出で機密情報を隠し、再検証に通った `KMRedactedReceiptImage` だけを送信する。マスクを検証できない場合は送信を停止する。設定の「レシートのマスキング」（`KMAppSettings.receiptMaskingEnabled`、既定オン）をオフにした場合に限り、この検出と再検証を行わず、`prepareReceipt` で JPEG に描き直しメタデータを除去しただけの画像を送る（`KMRedactedReceiptImage.prepare(maskingEnabled:)`）。HEIC は拒否する。[PWA (2026/10), local-receipts.ts:analyze; Security, Cloud account and AI]
 
 **給与明細**は `financial-image.ts` と同じく、JPEG/PNG/WebP・20 MiB以下を入力とし、向きを反映、長辺最大1800px、利用者指定の正規化座標の矩形を黒塗り、最小幅/高さ0.005、JPEG品質0.9で新しいラスタを作り6 MiB以下にする。`KMMaskedPayrollImage.prepare` は確認Boolなしに作れない。EXIF/GPSを引き継がない。自動個人情報検出はしない。`Features/Payroll/PayrollView` がマスキング画像・同意を表示し、送信後/失敗/画面移動時に画像を破棄する。SwiftのData/URLSessionのコピーを含む全メモリのゼロ消去は保証しない。CanvasとImageIOのJPEGは同一bytesではない。[PWA (2026/10), financial-image.ts / payroll-ui.ts; 実装: API/KMUploadMedia.swift / Features/Payroll/PayrollView.swift]
 
