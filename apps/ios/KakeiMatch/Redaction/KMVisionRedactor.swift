@@ -66,6 +66,8 @@ public enum KMVisionRedactor {
         public let maskRules: [Set<KMRedactionRule>]
         /// The rectangles of the same masks, in the same order as `maskRules`. Geometry only: no text.
         public let renderedMasks: [CGRect]
+        /// Pass 0 OCR confidences kept so evaluation diagnostics do not run Vision OCR twice per image.
+        public let initialOCRConfidences: [Float]
         public let detectionFailure: DetectionFailure?
 
         public init(
@@ -74,6 +76,7 @@ public enum KMVisionRedactor {
             stopReason: StopReason?,
             maskRules: [Set<KMRedactionRule>] = [],
             renderedMasks: [CGRect] = [],
+            initialOCRConfidences: [Float] = [],
             detectionFailure: DetectionFailure? = nil
         ) {
             self.acceptedPass = acceptedPass
@@ -81,6 +84,7 @@ public enum KMVisionRedactor {
             self.stopReason = stopReason
             self.maskRules = maskRules
             self.renderedMasks = renderedMasks
+            self.initialOCRConfidences = initialOCRConfidences
             self.detectionFailure = detectionFailure
         }
     }
@@ -119,6 +123,7 @@ public enum KMVisionRedactor {
         let regionTexts: [String]
         /// The mask kind of each entry of `regions`; defaults to `.text` when omitted.
         let regionKinds: [MaskKind]
+        let ocrConfidences: [Float]
 
         init(
             regions: [CGRect],
@@ -130,7 +135,8 @@ public enum KMVisionRedactor {
             medianCharHeight: CGFloat? = nil,
             regionRules: [KMRedactionRule] = [],
             regionTexts: [String] = [],
-            regionKinds: [MaskKind] = []
+            regionKinds: [MaskKind] = [],
+            ocrConfidences: [Float] = []
         ) {
             self.regionTexts = regionTexts
             self.regions = regions
@@ -142,6 +148,7 @@ public enum KMVisionRedactor {
             self.medianCharHeight = medianCharHeight
             self.regionRules = regionRules
             self.regionKinds = regionKinds
+            self.ocrConfidences = ocrConfidences
         }
 
         /// The rule set that made region `index`; empty when the detector gave no rule for it.
@@ -226,17 +233,19 @@ public enum KMVisionRedactor {
         // The mask rules and rectangles of `lastRendered`, kept in step with it for the diagnostics.
         var attemptRules: [Set<KMRedactionRule>] = []
         var attemptMasks: [CGRect] = []
+        var initialOCRConfidences: [Float] = []
         do {
             // Pass 0: initial OCR on original in-memory CGImage
             try Task.checkCancellation()
             ocrPasses = 1
             let initial = try await detect(original)
+            initialOCRConfidences = initial.ocrConfidences
             guard initial.readable else {
                 let preview = previewJPEG(for: original, preparedData: data)
                 return DiagnosticOutcome(
                     result: nil,
                     preview: preview,
-                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable)
+                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable, initialOCRConfidences: initialOCRConfidences)
                 )
             }
             if initial.regions.isEmpty {
@@ -245,13 +254,13 @@ public enum KMVisionRedactor {
                     return DiagnosticOutcome(
                         result: nil,
                         preview: preview,
-                        diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .oversize)
+                        diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .oversize, initialOCRConfidences: initialOCRConfidences)
                     )
                 }
                 return DiagnosticOutcome(
                     result: Result(data: data, masks: [], finalText: initial.text),
                     preview: nil,
-                    diagnostics: Diagnostics(acceptedPass: 0, ocrPasses: ocrPasses, stopReason: nil)
+                    diagnostics: Diagnostics(acceptedPass: 0, ocrPasses: ocrPasses, stopReason: nil, initialOCRConfidences: initialOCRConfidences)
                 )
             }
 
@@ -287,11 +296,11 @@ public enum KMVisionRedactor {
                 return DiagnosticOutcome(
                     result: nil,
                     preview: preview,
-                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable, maskRules: attemptRules, renderedMasks: attemptMasks)
+                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable, maskRules: attemptRules, renderedMasks: attemptMasks, initialOCRConfidences: initialOCRConfidences)
                 )
             }
             if pass1.regions.isEmpty {
-                return acceptRendered(rendered1, masks: masks, maskRules: attemptRules, finalText: pass1.text, acceptedPass: 1, ocrPasses: ocrPasses)
+                return acceptRendered(rendered1, masks: masks, maskRules: attemptRules, finalText: pass1.text, acceptedPass: 1, ocrPasses: ocrPasses, initialOCRConfidences: initialOCRConfidences)
             }
 
             // Pass 2: locally expand nearby/overlapping masks or add new token regions (monotonic)
@@ -317,11 +326,11 @@ public enum KMVisionRedactor {
                 return DiagnosticOutcome(
                     result: nil,
                     preview: preview,
-                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable, maskRules: attemptRules, renderedMasks: attemptMasks)
+                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable, maskRules: attemptRules, renderedMasks: attemptMasks, initialOCRConfidences: initialOCRConfidences)
                 )
             }
             if pass2.regions.isEmpty {
-                return acceptRendered(rendered2, masks: masks, maskRules: attemptRules, finalText: pass2.text, acceptedPass: 2, ocrPasses: ocrPasses)
+                return acceptRendered(rendered2, masks: masks, maskRules: attemptRules, finalText: pass2.text, acceptedPass: 2, ocrPasses: ocrPasses, initialOCRConfidences: initialOCRConfidences)
             }
 
             // Pass 3: mask only the observation lines belonging to Pass 2 residual regions (not all lines)
@@ -359,18 +368,18 @@ public enum KMVisionRedactor {
                 return DiagnosticOutcome(
                     result: nil,
                     preview: preview,
-                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable, maskRules: attemptRules, renderedMasks: attemptMasks)
+                    diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .unreadable, maskRules: attemptRules, renderedMasks: attemptMasks, initialOCRConfidences: initialOCRConfidences)
                 )
             }
             if pass3.regions.isEmpty {
-                return acceptRendered(rendered3, masks: masks, maskRules: attemptRules, finalText: pass3.text, acceptedPass: 3, ocrPasses: ocrPasses)
+                return acceptRendered(rendered3, masks: masks, maskRules: attemptRules, finalText: pass3.text, acceptedPass: 3, ocrPasses: ocrPasses, initialOCRConfidences: initialOCRConfidences)
             }
 
             let preview = try? encodeCleanJPEG(rendered3, width: rendered3.width, height: rendered3.height, quality: receiptJPEGQuality)
             return DiagnosticOutcome(
                 result: nil,
                 preview: preview,
-                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .residualSensitive, maskRules: attemptRules, renderedMasks: attemptMasks)
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .residualSensitive, maskRules: attemptRules, renderedMasks: attemptMasks, initialOCRConfidences: initialOCRConfidences)
             )
         } catch is CancellationError {
             throw CancellationError()
@@ -386,7 +395,7 @@ public enum KMVisionRedactor {
             return DiagnosticOutcome(
                 result: nil,
                 preview: preview,
-                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError, maskRules: attemptRules, renderedMasks: attemptMasks, detectionFailure: DetectionFailure(error))
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError, maskRules: attemptRules, renderedMasks: attemptMasks, initialOCRConfidences: initialOCRConfidences, detectionFailure: DetectionFailure(error))
             )
         }
     }
@@ -404,7 +413,8 @@ public enum KMVisionRedactor {
         maskRules: [Set<KMRedactionRule>],
         finalText: [String],
         acceptedPass: Int,
-        ocrPasses: Int
+        ocrPasses: Int,
+        initialOCRConfidences: [Float]
     ) -> DiagnosticOutcome {
         let output: Data
         do {
@@ -413,14 +423,14 @@ public enum KMVisionRedactor {
             return DiagnosticOutcome(
                 result: nil,
                 preview: nil,
-                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError, maskRules: maskRules, renderedMasks: masks, detectionFailure: DetectionFailure(error))
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError, maskRules: maskRules, renderedMasks: masks, initialOCRConfidences: initialOCRConfidences, detectionFailure: DetectionFailure(error))
             )
         }
         guard output.count <= maxUploadBytes else {
             return DiagnosticOutcome(
                 result: nil,
                 preview: output,
-                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .oversize, maskRules: maskRules, renderedMasks: masks)
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .oversize, maskRules: maskRules, renderedMasks: masks, initialOCRConfidences: initialOCRConfidences)
             )
         }
         guard let encodedSource = CGImageSourceCreateWithData(output as CFData, nil),
@@ -429,13 +439,13 @@ public enum KMVisionRedactor {
             return DiagnosticOutcome(
                 result: nil,
                 preview: output,
-                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .pixelGateFailed, maskRules: maskRules, renderedMasks: masks)
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .pixelGateFailed, maskRules: maskRules, renderedMasks: masks, initialOCRConfidences: initialOCRConfidences)
             )
         }
         return DiagnosticOutcome(
             result: Result(data: output, masks: masks, finalText: finalText),
             preview: nil,
-            diagnostics: Diagnostics(acceptedPass: acceptedPass, ocrPasses: ocrPasses, stopReason: nil, maskRules: maskRules, renderedMasks: masks)
+            diagnostics: Diagnostics(acceptedPass: acceptedPass, ocrPasses: ocrPasses, stopReason: nil, maskRules: maskRules, renderedMasks: masks, initialOCRConfidences: initialOCRConfidences)
         )
     }
 
@@ -606,7 +616,8 @@ public enum KMVisionRedactor {
             medianCharHeight: detected.medianCharHeight,
             regionRules: regionRules,
             regionTexts: regionTexts,
-            regionKinds: regionKinds
+            regionKinds: regionKinds,
+            ocrConfidences: ocrLines.map(\.confidence)
         )
     }
 
