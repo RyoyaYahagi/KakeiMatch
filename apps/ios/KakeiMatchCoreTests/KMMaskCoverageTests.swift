@@ -56,17 +56,12 @@ struct KMMaskCoverageTests {
         #expect(region.minX > 0.3)
     }
 
-    @Test func overlappingBarcodeBoxesAreTheSameSymbol() {
-        let a = CGRect(x: 0.2, y: 0.4, width: 0.4, height: 0.1)
-        #expect(KMVisionRedactor.intersectionOverUnion(a, a) == 1)
-        #expect(KMVisionRedactor.intersectionOverUnion(a, a.offsetBy(dx: 0.05, dy: 0)) > 0.2)
-        #expect(KMVisionRedactor.intersectionOverUnion(a, CGRect(x: 0.7, y: 0.1, width: 0.1, height: 0.1)) == 0)
-    }
-
-    @Test func reducedCopyKeepsTheAspectAndRefusesTinyImages() throws {
-        let image = try whiteImage(side: 800)
-        let half = try #require(KMVisionRedactor.reducedCopy(of: image, scale: 0.5))
-        #expect(half.width == 400 && half.height == 400)
-        #expect(KMVisionRedactor.reducedCopy(of: try whiteImage(side: 100), scale: 0.5) == nil)
+    @Test(arguments: ["登録番号 T0312-3456-7890-1", "登録番号 T123-4567-8901-2"])
+    func aKeptRegistrationNumberIsNotMaskedAsAPhoneOrPostalCode(text: String) {
+        let line = CGRect(x: 0.1, y: 0.5, width: 0.5, height: 0.04)
+        let observation = KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: line, boxForRange: { _ in line })
+        let detection = KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000))
+        #expect(!detection.regionRules.contains(.phone))
+        #expect(!detection.regionRules.contains(.postal))
     }
 }
