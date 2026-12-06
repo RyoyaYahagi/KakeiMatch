@@ -64,11 +64,22 @@ final class KMReceiptModel {
     /// After the first user edit, even returning to the original values must replace the draft.
     @ObservationIgnored private var draftSavedOnce = false
     @ObservationIgnored private var revision = UUID()
+    typealias ReceiptUploadPreparer = @Sendable (Data, String, Bool) async throws -> KMRedactedReceiptImage
+
     @ObservationIgnored private var api: KMWorkerAPI?
+    @ObservationIgnored private let prepareReceiptUpload: ReceiptUploadPreparer
     /// Item IDs whose category was manually assigned in this editing session, ordered by most recent edit.
     @ObservationIgnored private var manualCategoryItemOrder: [String] = []
 
-    init(api: KMWorkerAPI? = nil) { self.api = api }
+    init(
+        api: KMWorkerAPI? = nil,
+        prepareReceiptUpload: @escaping ReceiptUploadPreparer = {
+            try await KMRedactedReceiptImage.prepare(data: $0, contentType: $1, maskingEnabled: $2)
+        }
+    ) {
+        self.api = api
+        self.prepareReceiptUpload = prepareReceiptUpload
+    }
 
     var canSave: Bool { !loading && (!requiresExistingReceipt || receipt != nil) }
     var isReading: Bool { phase == .reading || phase == .categorizing }
@@ -569,8 +580,9 @@ final class KMReceiptModel {
                 let sourceType = image.contentType
                 // Read the switch per photo; an unreadable setting keeps the check on.
                 let maskingEnabled = (try? await repositories?.settings.settings())?.receiptMaskingEnabled ?? true
+                let prepareUpload = self.prepareReceiptUpload
                 let upload = try await Task.detached(priority: .userInitiated) {
-                    try await KMRedactedReceiptImage.prepare(data: sourceData, contentType: sourceType, maskingEnabled: maskingEnabled)
+                    try await prepareUpload(sourceData, sourceType, maskingEnabled)
                 }.value
                 try Task.checkCancellation()
                 guard revision == token else { return }
