@@ -27,6 +27,9 @@ jobs:
     # without billed minutes; when it is unset, GitHub-hosted runners are used.
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
+    env:
+      # Playwright has no Ubuntu 26.04 build yet; the 24.04 Chromium runs on both ubuntu-latest and self-hosted.
+      PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,24 +102,13 @@ jobs:
         run: npm run build --prefix workers/ai-gateway
       - name: Install Chromium headless shell
         if: steps.changes.outputs.run_worker == 'true'
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          # Playwright has no Ubuntu 26.04 build yet; only self-hosted Ubuntu 26.04 needs the 24.04 override.
-          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
-            export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64
-          fi
-          npm exec --prefix workers/ai-gateway -- playwright-core install --only-shell chromium
+        run: npm exec --prefix workers/ai-gateway -- playwright-core install --only-shell chromium
       - name: Test the admin screen with synthetic data
         if: steps.changes.outputs.run_worker == 'true'
         working-directory: workers/ai-gateway
         env:
           ADMIN_E2E_URL: http://127.0.0.1:5199
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
-            export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64
-          fi
           ./node_modules/.bin/vite preview --host 127.0.0.1 --port 5199 --strictPort > "$RUNNER_TEMP/kakeimatch-gateway.log" 2>&1 &
           gateway_pid=$!
           trap 'kill "$gateway_pid" 2>/dev/null || true' EXIT
