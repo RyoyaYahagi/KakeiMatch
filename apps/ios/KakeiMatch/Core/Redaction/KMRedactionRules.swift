@@ -71,6 +71,7 @@ public enum KMRedactionRule: String, CaseIterable, Sendable {
     case digitsGe12 = "digits_ge12"
     case digitsLeadingZero10To11 = "digits_leading_zero_10_11"
     case digits8To11 = "digits_8_11"
+    case digitGroups8To11 = "digit_groups_8_11"
     case barcode = "barcode"
     case barcodeDigits = "barcode_digits"
     case maskedPanInkPrefix = "masked_pan_ink_prefix"
@@ -220,6 +221,18 @@ enum KMRedactionRules {
         // 5. Priority 4 & Digit bands per token
         let isItem = (lineKind == .item) && !containsLabelBrandOrMask(line, labelMatches: labelMatches)
         let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
+
+        if !isItem {
+            let runs = spacedDigitGroupRuns(in: tokens) { idx in
+                let range = tokens[idx].rawRange
+                return !found.contains(where: { overlaps($0, range) })
+                    && !regRanges.contains(where: { overlaps($0, range) })
+                    && !protectedRanges.contains(where: { overlaps($0, range) })
+            }
+            for run in runs {
+                found.append(tokens[run.lowerBound].rawRange.lowerBound..<tokens[run.upperBound - 1].rawRange.upperBound)
+            }
+        }
 
         for (idx, token) in tokens.enumerated() {
             if found.contains(where: { overlaps($0, token.rawRange) }) { continue }
@@ -495,6 +508,21 @@ enum KMRedactionRules {
             let isAboveFooter = footerStartIndex.map { lineIdx < $0 } ?? false
             let isItem = isAboveFooter && isItemLine(line, labelMatches: lineLabels[lineIdx])
             let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
+
+            if !isItem {
+                let runs = spacedDigitGroupRuns(in: line.tokens) { tIdx in
+                    let token = line.tokens[tIdx]
+                    return !maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx))
+                        && !(allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
+                        && !(allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
+                }
+                for run in runs {
+                    let indices = Array(run)
+                    let unionRect = indices.reduce(CGRect.null) { $0.union(line.tokens[$1].rect) }
+                    maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: indices), rule: .digitGroups8To11)
+                    for tIdx in indices { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
+                }
+            }
 
             for (tIdx, token) in line.tokens.enumerated() {
                 if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
@@ -784,6 +812,48 @@ enum KMRedactionRules {
             end += 1
         }
         return end
+    }
+
+    /// The digit count of a word made only of digits (a lookalike letter in a mostly-numeric word counts as its digit).
+    private static func digitGroupLength(of token: Token) -> Int? {
+        let text = applyLookalikesIfNumericHeavy(token.normalizedText)
+        guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return text.count
+    }
+
+    /// A number written in space-separated groups: two groups of 4 digits, then at most one group of 1 to 3 digits (8 to 11
+    /// digits in all). Each group is too short for the single-word digit rule. The shape is the one a membership number is
+    /// printed in; other groupings (3-3-3, 4-2-2 dates, 5-4) are left alone, as are runs of 12 digits or more, which the
+    /// card-format rule judges.
+    private static func isSpacedDigitNumber(_ lengths: [Int]) -> Bool {
+        guard (2...3).contains(lengths.count), lengths[0] == 4, lengths[1] == 4 else { return false }
+        return lengths.count == 2 || (1...3).contains(lengths[2])
+    }
+
+    /// The runs of digit-only words, with no column break inside, that read as one `isSpacedDigitNumber`. Only a whole run
+    /// counts: a part of a longer run of groups is never taken. `isEligible` leaves out the words another rule has taken or
+    /// that are kept (dates, prices, a registration number); one such word ends the run.
+    private static func spacedDigitGroupRuns(in tokens: [Token], isEligible: (Int) -> Bool) -> [Range<Int>] {
+        var runs: [Range<Int>] = []
+        var start = 0
+        while start < tokens.count {
+            guard isEligible(start), let first = digitGroupLength(of: tokens[start]) else {
+                start += 1
+                continue
+            }
+            var lengths = [first]
+            var end = start + 1
+            while end < tokens.count,
+                  !tokens[end].isColumnBreakBefore,
+                  isEligible(end),
+                  let length = digitGroupLength(of: tokens[end]) {
+                lengths.append(length)
+                end += 1
+            }
+            if isSpacedDigitNumber(lengths) { runs.append(start..<end) }
+            start = end
+        }
+        return runs
     }
 
     /// A label value ends where the digit groups stop; an expiry stays a single word.
