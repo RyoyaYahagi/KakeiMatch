@@ -155,10 +155,23 @@ final class KMMoneyForwardModel {
     }
 
     init(api: KMWorkerAPI? = nil) { self.api = api }
+
+    /// The first AI use needs a guest session; the screen shows the same check dialog as the receipt reader.
     private(set) var needsGuestStart = false
-    func suggestionText(for key: String) -> String? { nil }
-    func confirmGuestStart() async {}
-    func cancelGuestStart() {}
+    /// Answers per source category, kept for the life of the loaded CSV so a second tap does not spend another use.
+    /// A failure is never stored, so it can be retried.
+    private enum Suggestion: Equatable { case category(name: String), none }
+    private var suggestions: [String: Suggestion] = [:]
+    @ObservationIgnored private var pendingSuggestionKey: String?
+
+    /// The candidate shown under its group row, so it stays next to the row it belongs to.
+    func suggestionText(for key: String) -> String? {
+        switch suggestions[key] {
+        case .category(let name)?: "候補: \(name)。確認して変換先を選んでください。"
+        case .none?: "候補を決められませんでした。手で選んでください。"
+        case nil: nil
+        }
+    }
 
     func suggestCategory(for key: String) async {
         guard case .unresolved? = mappings.categories[key] else {
@@ -166,25 +179,69 @@ final class KMMoneyForwardModel {
             return
         }
         guard let group = categoryGroups.first(where: { $0.key == key }) else { return }
+        if suggestions[key] != nil { statusMessage = nil; return }
         let available = categories.filter { !$0.hidden && $0.isIncome == (group.row.kind == .income) }
         statusMessage = "カテゴリ名と選択肢だけを送って候補を確認します…"
         isBusy = true
         defer { isBusy = false }
         do {
-            let client: KMWorkerAPI
-            if let api { client = api }
-            else { client = KMWorkerAPI(configuration: try KMAPIConfiguration()); api = client }
+            let client = try workerClient()
             let suggestion = try await client.suggestCategory(
-                sourceCategoryName: "\(group.row.majorCategory) / \(group.row.minorCategory)",
+                sourceCategoryName: KMMoneyForwardPresentation.suggestionSourceName(major: group.row.majorCategory, minor: group.row.minorCategory),
                 categories: available.map { .init(id: $0.id, name: $0.name) })
-            guard let proposed = available.first(where: { $0.id == suggestion.categoryId }) else {
-                statusMessage = "候補を決められませんでした。手で選んでください。"
+            if let proposed = available.first(where: { $0.id == suggestion.categoryId }) {
+                suggestions[key] = .category(name: proposed.name)
+            } else {
+                suggestions[key] = Suggestion.none
+            }
+            statusMessage = nil
+        } catch let failure as KMAPIError {
+            if KMAIFailureMessage.needsGuestStart(failure) {
+                pendingSuggestionKey = key
+                needsGuestStart = true
+                statusMessage = nil
                 return
             }
-            statusMessage = "候補: \(proposed.name)。確認して変換先を選んでください。"
+            let guest = await api?.isGuest() ?? false
+            statusMessage = KMAIFailureMessage.message(failure, isGuest: guest)
         } catch {
             statusMessage = "候補を確認できませんでした。手で選んでください。"
         }
+    }
+
+    /// Creates the guest session behind the dialog, then repeats the suggestion the person asked for.
+    func confirmGuestStart() async {
+        guard needsGuestStart else { return }
+        do {
+            try await workerClient().createNativeGuest()
+            guard needsGuestStart else { return }
+            needsGuestStart = false
+            if let key = pendingSuggestionKey {
+                pendingSuggestionKey = nil
+                await suggestCategory(for: key)
+            }
+        } catch let failure as KMAPIError {
+            guard needsGuestStart else { return }
+            needsGuestStart = false; pendingSuggestionKey = nil
+            statusMessage = KMAIFailureMessage.message(failure)
+        } catch {
+            guard needsGuestStart else { return }
+            needsGuestStart = false; pendingSuggestionKey = nil
+            statusMessage = "AI機能を準備できませんでした。手で選んでください。"
+        }
+    }
+
+    func cancelGuestStart() {
+        needsGuestStart = false
+        pendingSuggestionKey = nil
+        statusMessage = "候補の確認をやめました。手で選んでください。"
+    }
+
+    private func workerClient() throws -> KMWorkerAPI {
+        if let api { return api }
+        let client = try KMSharedWorkerAPI.current()
+        api = client
+        return client
     }
 
     func preview(_ repositories: KMRepositories?) async {
@@ -292,6 +349,7 @@ final class KMMoneyForwardModel {
         excludedRowCount = 0
         rowErrorCount = 0
         batchId = UUID().uuidString
+        suggestions = [:]; pendingSuggestionKey = nil; needsGuestStart = false
     }
 
     private func validateNewNames() -> Bool {

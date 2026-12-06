@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Observation
 import PhotosUI
 
@@ -49,15 +50,26 @@ final class KMPayrollModel {
     @ObservationIgnored private var api: KMWorkerAPI?
     @ObservationIgnored private var readTask: Task<Void, Never>?
 
-    var image: UIImage? { imageData.flatMap(UIImage.init(data:)) }
-    var hasPayrollWarnings: Bool {
-        guard let record = pendingRecord else { return false }
-        return KMPayrollPresentation.mismatch(record.confirmed) || !record.confirmed.warnings.isEmpty
-    }
+    /// Decoded once, off the main thread, and at screen size. The old computed property decoded the full photo
+    /// (up to 20 MiB) on the main thread every time the view body ran.
+    private(set) var previewImage: UIImage?
+    var hasPhoto: Bool { imageData != nil }
+    private var photoGeneration = 0
+    /// What the last AI reading flagged, kept after `pendingRecord` is cleared so the warning stays visible.
+    private struct ReadWarnings { var mismatch: Bool; var uncertain: Bool }
+    private var readWarnings: ReadWarnings?
+    private var extractionPromptVersion = "payroll-v1"
+
+    var hasPayrollWarnings: Bool { warningText != nil }
     var warningText: String? {
-        guard let record = pendingRecord else { return nil }
-        if KMPayrollPresentation.mismatch(record.confirmed) { return "△ 総支給額・控除合計・手取りが一致しません。印字された値を確認してください。" }
-        if !record.confirmed.warnings.isEmpty { return "△ 読み取りに不確かな項目があります。各項目を確認してください。" }
+        let mismatch: Bool, uncertain: Bool
+        if let record = pendingRecord {
+            mismatch = KMPayrollPresentation.mismatch(record.confirmed); uncertain = !record.confirmed.warnings.isEmpty
+        } else if let readWarnings {
+            mismatch = readWarnings.mismatch; uncertain = readWarnings.uncertain
+        } else { return nil }
+        if mismatch { return "△ 総支給額・控除合計・手取りが一致しません。印字された値を確認してください。" }
+        if uncertain { return "△ 読み取りに不確かな項目があります。各項目を確認してください。" }
         return nil
     }
 
@@ -107,6 +119,33 @@ final class KMPayrollModel {
         reviewed = false
         error = nil
         status = nil
+        readWarnings = nil
+        previewImage = nil
+        photoGeneration += 1
+        let generation = photoGeneration
+        Task {
+            let image = await Self.thumbnail(of: data)
+            guard generation == photoGeneration, imageData != nil else { return }
+            if let image { previewImage = image }
+            else {
+                // A photo that cannot be shown cannot be masked, so it is not kept.
+                imageData = nil
+                error = "写真を開けませんでした。もう一度選んでください。"
+            }
+        }
+    }
+
+    /// Same transform as `KMMaskedPayrollImage.prepare`, so the normalized mask rectangles line up with what is sent.
+    @concurrent
+    private static func thumbnail(of data: Data) async -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1800,
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 
     func addMaskPoint(_ point: CGPoint) {
@@ -123,9 +162,13 @@ final class KMPayrollModel {
     }
 
     init(api: KMWorkerAPI? = nil) { self.api = api }
+
+    /// The first AI use needs a guest session. The already masked photo is held in memory only while that
+    /// dialog is open (docs/LOCAL_PAYROLL.md: nothing is stored) and is dropped on cancel, failure or leaving the screen.
     private(set) var needsGuestStart = false
-    func confirmGuestStart() async {}
-    func cancelGuestStart() {}
+    @ObservationIgnored private var heldMasked: KMMaskedPayrollImage?
+
+    private static let discardNote = "写真は破棄しました。写真を選び直すか、手で入力してください。"
 
     @discardableResult
     func readImage() -> Task<Void, Never>? {
@@ -141,30 +184,93 @@ final class KMPayrollModel {
         let sourceType = contentType
         let rectangles = masks
         readTask = Task {
-            defer { reading = false; self.imageData = nil; masks = []; firstMaskPoint = nil }
             do {
-                let masked = try KMMaskedPayrollImage.prepare(data: source, contentType: sourceType,
-                                                              masks: rectangles, maskingConfirmed: true)
-                let client: KMWorkerAPI
-                if let api { client = api }
-                else { client = try KMWorkerAPI(configuration: KMAPIConfiguration()); api = client }
-                let result = try await client.readPayroll(image: masked, flowID: UUID())
-                guard !Task.isCancelled else { return }
-                guard result.extraction.documentKind == .paySlip else { throw KMAPIError.invalidResponse }
-                populate(confirmed(result.extraction), model: result.model)
-                pendingRecord = nil
-                reviewed = false
-                if KMPayrollPresentation.mismatch(confirmed(result.extraction)) {
-                    status = "△ 総支給額・控除合計・手取りが一致しません。印字された値を確認してください。"
-                } else if !result.extraction.warnings.isEmpty {
-                    status = "△ 読み取りに不確かな項目があります。各項目を確認してください。"
-                } else { status = "写真から読み取りました。内容を確認してください。" }
+                // Decoding and redrawing a photo of up to 20 MiB must not run on the main thread.
+                let masked = try await Task.detached(priority: .userInitiated) {
+                    try KMMaskedPayrollImage.prepare(data: source, contentType: sourceType, masks: rectangles, maskingConfirmed: true)
+                }.value
+                guard !Task.isCancelled else { reading = false; return }
+                await send(masked)
             } catch {
+                reading = false
+                discardPhoto()
                 guard !Task.isCancelled else { return }
-                self.error = "給与明細を読み取れませんでした。写真は破棄しました。写真を選び直すか、手で入力してください。"
+                self.error = "写真を読み込めませんでした。\(Self.discardNote)"
+                status = nil
             }
         }
         return readTask
+    }
+
+    /// Every end of a reading drops the photo; only the guest-check dialog keeps the masked copy, and only in memory.
+    private func discardPhoto() {
+        imageData = nil; previewImage = nil; masks = []; firstMaskPoint = nil
+        photoGeneration += 1
+    }
+
+    private func send(_ masked: KMMaskedPayrollImage) async {
+        var holding = false
+        defer { reading = false; if !holding { discardPhoto() } }
+        do {
+            let client = try workerClient()
+            let result = try await client.readPayroll(image: masked, flowID: UUID())
+            guard !Task.isCancelled else { return }
+            guard result.extraction.documentKind == .paySlip else { throw KMAPIError.invalidResponse }
+            populate(result.extraction, model: result.model, promptVersion: result.promptVersion)
+            pendingRecord = nil
+            reviewed = false
+        } catch let failure as KMAPIError where KMAIFailureMessage.needsGuestStart(failure) {
+            guard !Task.isCancelled else { return }
+            holding = true
+            heldMasked = masked
+            needsGuestStart = true
+            status = nil
+        } catch let failure as KMAPIError {
+            guard !Task.isCancelled else { return }
+            let guest = await api?.isGuest() ?? false
+            error = "\(KMAIFailureMessage.message(failure, isGuest: guest)) \(Self.discardNote)"
+            status = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.error = "給与明細を読み取れませんでした。\(Self.discardNote)"
+            status = nil
+        }
+    }
+
+    /// Creates the guest session behind the dialog, then sends the held photo.
+    func confirmGuestStart() async {
+        guard needsGuestStart, let masked = heldMasked else { return }
+        do {
+            try await workerClient().createNativeGuest()
+            guard needsGuestStart else { return }
+            needsGuestStart = false; heldMasked = nil
+            reading = true
+            status = "読み取り中です。"
+            await send(masked)
+        } catch let failure as KMAPIError {
+            guard needsGuestStart else { return }
+            needsGuestStart = false; heldMasked = nil; discardPhoto()
+            error = "\(KMAIFailureMessage.message(failure)) \(Self.discardNote)"
+            status = nil
+        } catch {
+            guard needsGuestStart else { return }
+            needsGuestStart = false; heldMasked = nil; discardPhoto()
+            self.error = "AI機能を準備できませんでした。家計簿の利用は続けられます。\(Self.discardNote)"
+            status = nil
+        }
+    }
+
+    /// "やめる": the photo is dropped, like every other end of a reading.
+    func cancelGuestStart() {
+        needsGuestStart = false; heldMasked = nil; discardPhoto()
+        status = Self.discardNote
+    }
+
+    private func workerClient() throws -> KMWorkerAPI {
+        if let api { return api }
+        let client = try KMSharedWorkerAPI.current()
+        api = client
+        return client
     }
 
     func save(allowDuplicate: Bool = false) async {
@@ -177,7 +283,8 @@ final class KMPayrollModel {
                 netPay: netPay, grossPay: grossPay, period: payPeriod, payType: payType,
                 deductions: deductions, allowances: allowances)
         } catch {
-            self.error = "勤務先・支給日・整数の手取り額を確認してください。個人識別情報は入力できません。"
+            // Each validation failure has its own fixed sentence; show it instead of one line for all of them.
+            self.error = (error as? KMDataError)?.errorDescription ?? "勤務先・支給日・整数の手取り額を確認してください。個人識別情報は入力できません。"
             return
         }
         guard reviewed else { error = "勤務先・支給日・手取りと内訳を確認してください。"; return }
@@ -201,7 +308,7 @@ final class KMPayrollModel {
         let previousPending = pendingRecord
         let record = previousPending ?? KMPayrollRecord(id: id, actualTransactionId: nil, status: .pending, confirmed: confirmed,
             categoryId: categoryId, accountId: accountId, extractionModel: extractionModel,
-            promptVersion: "payroll-v1", createdAt: timestamp, updatedAt: timestamp)
+            promptVersion: extractionPromptVersion, createdAt: timestamp, updatedAt: timestamp)
         let input = KMManualTransactionInput(kind: .income, amountYen: record.confirmed.netPayYen,
             date: record.confirmed.paymentDate, payeeName: record.confirmed.employerName,
             categoryId: record.categoryId, accountId: record.accountId, memo: nil,
@@ -238,6 +345,8 @@ final class KMPayrollModel {
     func cancel() {
         readTask?.cancel()
         readTask = nil
+        needsGuestStart = false; heldMasked = nil; reading = false
+        photoGeneration += 1; previewImage = nil
         imageData = nil
         masks = []
         firstMaskPoint = nil
@@ -268,6 +377,26 @@ final class KMPayrollModel {
         pendingRecord = record
     }
 
+    /// Unreadable values stay blank (docs/LOCAL_PAYROLL.md): no payment date from today and no net pay of 0.
+    private func populate(_ value: KMPayrollResponse.Extraction, model: String, promptVersion: String) {
+        employerName = value.employerName ?? ""
+        paymentDate = value.paymentDate?.rawValue ?? ""
+        netPay = value.netPayYen.map(String.init) ?? ""
+        grossPay = value.grossPayYen.map(String.init) ?? ""
+        payPeriod = value.payPeriod ?? ""
+        payType = value.payType
+        deductions = ["incomeTaxYen": value.deductions.incomeTaxYen, "residentTaxYen": value.deductions.residentTaxYen,
+            "healthInsuranceYen": value.deductions.healthInsuranceYen, "pensionYen": value.deductions.pensionYen,
+            "employmentInsuranceYen": value.deductions.employmentInsuranceYen, "otherYen": value.deductions.otherYen,
+            "totalYen": value.deductions.totalYen].mapValues { $0.map(String.init) ?? "" }
+        allowances = value.allowances.map { .init(name: $0.name, amount: $0.amountYen.map(String.init) ?? "") }
+        extractionModel = model
+        extractionPromptVersion = promptVersion
+        let mismatch = KMPayrollPresentation.mismatch(gross: value.grossPayYen, deductionTotal: value.deductions.totalYen, net: value.netPayYen)
+        readWarnings = .init(mismatch: mismatch, uncertain: !value.warnings.isEmpty)
+        status = warningText ?? "写真から読み取りました。内容を確認してください。"
+    }
+
     private func populate(_ value: KMPayrollRecord.Confirmed, model: String) {
         employerName = value.employerName
         paymentDate = value.paymentDate.rawValue
@@ -281,11 +410,5 @@ final class KMPayrollModel {
             "totalYen": value.deductions.totalYen].mapValues { $0.map(String.init) ?? "" }
         allowances = value.allowances.map { .init(name: $0.name, amount: $0.amountYen.map(String.init) ?? "") }
         extractionModel = model
-    }
-
-    private func confirmed(_ value: KMPayrollResponse.Extraction) -> KMPayrollRecord.Confirmed {
-        .init(documentKind: .paySlip, employerName: value.employerName ?? "", paymentDate: value.paymentDate ?? KMDate(instant: Date()),
-              payPeriod: value.payPeriod, payType: value.payType, grossPayYen: value.grossPayYen,
-              netPayYen: value.netPayYen ?? 0, deductions: value.deductions, allowances: value.allowances, warnings: value.warnings)
     }
 }

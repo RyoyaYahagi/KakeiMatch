@@ -58,6 +58,11 @@ struct KMMoneyForwardView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("moneyforward.screen")
         .safeAreaInset(edge: .bottom, spacing: 0) { pinnedActions }
+        .overlay {
+            if model.needsGuestStart {
+                KMGuestStartDialog(identifierPrefix: "moneyforward", cancel: { model.cancelGuestStart() }, start: { await model.confirmGuestStart() })
+            }
+        }
         .task {
             await model.load(repositories)
             #if DEBUG
@@ -320,6 +325,13 @@ struct KMMoneyForwardView: View {
                     .font(KMTypography.note)
                     .foregroundStyle(KMColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let suggestion = model.suggestionText(for: group.key) {
+                Text(suggestion)
+                    .font(KMTypography.note)
+                    .foregroundStyle(KMColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(identifier + ".suggestion")
             }
             if tag == "unresolved" {
                 Button("AIで候補を確認") {
