@@ -69,7 +69,7 @@ import Foundation
         let rows = try orderedTransactions(recentOrder: recentOrder, includeIncomingTransfers: includeIncomingTransfers).filter { row in
             let amount = abs(try KMYen.checked(row.amountYen))
             // Searchable text is only needed for a keyword search; building it per row made every list load pay for it.
-            func matchesKeyword() -> Bool {
+            let matchesKeyword = { () -> Bool in
                 let receipt = appliedReceipt[row.id]
                 let itemNames = receipt?.confirmedValue?.items?.map(\.name) ?? receipt?.extraction?.items.map(\.name) ?? []
                 let childValues = (row.splits ?? []).flatMap { [$0.memo ?? "", $0.payeeName ?? ""] }
