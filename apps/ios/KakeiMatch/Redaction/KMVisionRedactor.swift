@@ -824,8 +824,8 @@ public enum KMVisionRedactor {
 
         let h = effectiveCharHeightPx(for: mask, imageHeight: height, defaultCharHeightPx: defaultCharHeightPx)
         // EXP E1: 1D barcode margin proportional to the symbol, since the detector box is tight to the decoded bars.
-        let symbolPadX = kind == .barcode1D ? 0.25 * basePx.width : 0
-        let symbolPadY = kind == .barcode1D ? 0.7 * basePx.height : 0
+        let symbolPadX = kind == .barcode1D ? 0.6 * basePx.width : 0
+        let symbolPadY = kind == .barcode1D ? 0.35 * basePx.height : 0
         let rawPadLeft = max(2.0, 0.25 * h, symbolPadX)
         let rawPadRight = max(2.0, 0.25 * h, symbolPadX)
         let rawPadBottom = max(2.0, 0.15 * h, symbolPadY)
