@@ -480,16 +480,7 @@ enum KMRedactionRules {
                 }
                 let obsRanges = priorityOneRanges(in: obs.text, normalized: norm, tokens: [], includeTokenSpans: false)
                 for match in obsRanges {
-                    // EXP P2: a number inside a kept registration number is that number, not a phone or postal code
-                    // (Priority 1B and 4 already honour this; 1C did not).
-                    if match.rule == .phone || match.rule == .postal,
-                       (allObsRegRanges[obsIdx] ?? []).contains(where: { overlaps($0, match.range) }) { continue }
-                    var rect = obs.boxForRange(match.range) ?? obs.boundingBox
-                    // EXP P1: the character-range box of a phone number is the least reliable one (Vision trims its ends), so a
-                    // line that is mostly the number is covered whole.
-                    if match.rule == .phone, match.range.upperBound.utf16Offset(in: obs.text) - match.range.lowerBound.utf16Offset(in: obs.text) >= (obs.text.utf16.count * 6) / 10 {
-                        rect = obs.boundingBox
-                    }
+                    let rect = obs.boxForRange(match.range) ?? obs.boundingBox
                     maskRect(lineIdx, rect, observationLine: obs.boundingBox, rule: match.rule)
                     for (tIdx, tok) in line.tokens.enumerated() where tok.obsIndex == obsIdx && overlaps(tok.rawRange, match.range) {
                         maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx))

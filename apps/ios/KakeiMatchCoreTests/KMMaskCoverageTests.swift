@@ -1,0 +1,58 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import KakeiMatchCore
+
+/// Coverage of the masks that real receipts left partly uncovered: the margin of a 1D barcode, the box of a phone number
+/// that is most of its line, and the duplicate check of the extra reduced-size barcode pass.
+struct KMMaskCoverageTests {
+    private func whiteImage(side: Int = 1000) throws -> CGImage {
+        let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        return try #require(context.makeImage())
+    }
+
+    @Test func barcodeMarginFollowsTheSymbolNotTheCharacterHeight() throws {
+        let image = try whiteImage()
+        // 400 x 100 px symbol: the character-height margin is 25 px, a quarter of the width is 100 px.
+        let mask = CGRect(x: 0.3, y: 0.4, width: 0.4, height: 0.1)
+        let barcode = try KMVisionRedactor.padded(mask, for: image, kind: .barcode1D)
+        #expect(barcode.minX <= 0.2 + 0.002)
+        #expect(barcode.maxX >= 0.8 - 0.002)
+        #expect(barcode.minY <= 0.4 - 0.035 + 0.002)
+        #expect(barcode.maxY >= 0.5 + 0.035 - 0.002)
+    }
+
+    @Test func textAndTwoDimensionalMarginsAreNotWidened() throws {
+        let image = try whiteImage()
+        let mask = CGRect(x: 0.3, y: 0.4, width: 0.4, height: 0.1)
+        for kind in [KMVisionRedactor.MaskKind.text, .barcode2D] {
+            let padded = try KMVisionRedactor.padded(mask, for: image, kind: kind)
+            #expect(padded.minX > 0.26, "\(kind)")
+            #expect(padded.maxX < 0.74, "\(kind)")
+        }
+    }
+
+    private func phoneRegion(text: String, rangeBox: CGRect, lineBox: CGRect) -> CGRect? {
+        let observation = KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: lineBox, boxForRange: { _ in rangeBox })
+        let detection = KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000))
+        return zip(detection.regionRules, detection.regions).first { $0.0 == .phone }?.1
+    }
+
+    @Test func aPhoneNumberThatIsMostOfTheLineIsCoveredWholeLine() throws {
+        let line = CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.04)
+        // Vision trimmed the character-range box: the first and last digits are outside it.
+        let trimmed = CGRect(x: 0.18, y: 0.5, width: 0.2, height: 0.04)
+        let region = try #require(phoneRegion(text: "TEL 03-1234-5678", rangeBox: trimmed, lineBox: line))
+        #expect(region.contains(line))
+    }
+
+    @Test func aPhoneNumberInsideALongLineKeepsItsOwnBox() throws {
+        let line = CGRect(x: 0.05, y: 0.5, width: 0.9, height: 0.04)
+        let own = CGRect(x: 0.5, y: 0.5, width: 0.2, height: 0.04)
+        let region = try #require(phoneRegion(text: "ご来店ありがとうございました お問い合わせ 03-1234-5678 までどうぞ", rangeBox: own, lineBox: line))
+        #expect(region.minX > 0.3)
+    }
+}

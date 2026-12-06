@@ -4463,6 +4463,34 @@
       "status": "decided",
       "baseline": "pass",
       "note": "ラベルのない T＋13 桁でも、同じ行に会員番号ラベルがあれば隠す（既存の方針）"
+    },
+    {
+      "id": "f-09",
+      "group": "f_reg_format",
+      "text": "登録番号 T0312-3456-7890-1",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "T0312-3456-7890-1"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "登録番号の中の 0312-3456-7890 が電話番号の形に見える。ラベルのある登録番号は残す（優先度 1C が登録番号を除いていなかった）"
+    },
+    {
+      "id": "f-10",
+      "group": "f_reg_format",
+      "text": "登録番号 T123-4567-8901-2",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "T123-4567-8901-2"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "登録番号の中の 123-4567 が郵便番号の形に見える。ラベルのある登録番号は残す"
     }
   ]
 }
