@@ -2,6 +2,7 @@ import type { AccountEnv } from './account-db';
 import { parseStoreKitConfig, type StoreKitEnv } from './entitlements';
 import { readRequestBytes } from './request-body';
 import {
+  SIGNED_DATE_FUTURE_SKEW_MS,
   verifyStoreKitJws,
   verifyStoreKitTransactionJws,
   type StoreKitEnvironment,
@@ -120,7 +121,7 @@ function optionalTimestampMs(value: unknown): number | null {
 
 function parseRenewalInfoPayload(payload: Record<string, unknown>, nowMs: number): VerifiedRenewalInfo {
   const signedDateMs = optionalTimestampMs(payload.signedDate);
-  if (signedDateMs !== null && signedDateMs > nowMs) {
+  if (signedDateMs !== null && signedDateMs > nowMs + SIGNED_DATE_FUTURE_SKEW_MS) {
     throw new Error('future_signed_date');
   }
   let autoRenewStatus: 0 | 1 | null = null;
@@ -374,7 +375,7 @@ export async function handleStoreKitNotificationRequest(
     notificationType = requireNonEmptyString(outerPayload.notificationType, 64);
     subtype = optionalNonEmptyString(outerPayload.subtype, 64);
     signedDateMs = requireTimestampMs(outerPayload.signedDate);
-    if (signedDateMs > nowMs) {
+    if (signedDateMs > nowMs + SIGNED_DATE_FUTURE_SKEW_MS) {
       return json(403, { error: 'invalid_jws' });
     }
     if (!isPlainObject(outerPayload.data)) {

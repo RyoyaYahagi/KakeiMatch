@@ -163,9 +163,20 @@ function isRetiredPath(path: string): boolean {
 const appWorker = {
   async scheduled(event: { scheduledTime: number }, env: AppEnv): Promise<void> {
     const now = Math.floor(event.scheduledTime / 1000);
-    await purgeExpiredFeedback(env.ACCOUNT_DB, now);
-    await purgeNativeCredentials(env.ACCOUNT_DB, now);
-    await reconcileStoreSubscriptions(env, now);
+    // Independent tasks: a failing purge must not skip billing reconciliation. The failure is still surfaced
+    // afterwards so Cloudflare records the run as failed.
+    const tasks: Array<[string, () => Promise<unknown>]> = [
+      ['purge_expired_feedback', () => purgeExpiredFeedback(env.ACCOUNT_DB, now)],
+      ['purge_native_credentials', () => purgeNativeCredentials(env.ACCOUNT_DB, now)],
+      ['reconcile_store_subscriptions', async () => {
+        const summary = await reconcileStoreSubscriptions(env, now);
+        console.info(JSON.stringify({ event: 'storekit_reconcile_summary', ...summary }));
+      }],
+    ];
+    const settled = await Promise.allSettled(tasks.map(([, run]) => run()));
+    const failed = tasks.flatMap(([name], index) => settled[index].status === 'rejected' ? [name] : []);
+    for (const name of failed) console.error(JSON.stringify({ event: 'scheduled_task_failed', task: name }));
+    if (failed.length > 0) throw new Error(`scheduled_tasks_failed:${failed.join(',')}`);
   },
   async fetch(request: Request, env: AppEnv): Promise<Response> {
     const path = new URL(request.url).pathname;
