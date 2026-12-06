@@ -56,7 +56,7 @@ struct KMMaskCoverageTests {
         #expect(region.minX > 0.3)
     }
 
-    @Test(arguments: ["登録番号 T0312-3456-7890-1", "登録番号 T123-4567-8901-2"])
+    @Test(arguments: ["登録番号 T0312-3456-7890-1", "登録番号 T123-4567-8901-23"])
     func aKeptRegistrationNumberIsNotMaskedAsAPhoneOrPostalCode(text: String) {
         let line = CGRect(x: 0.1, y: 0.5, width: 0.5, height: 0.04)
         let observation = KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: line, boxForRange: { _ in line })
