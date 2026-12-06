@@ -27,9 +27,6 @@ jobs:
     # without billed minutes; when it is unset, GitHub-hosted runners are used.
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
-    env:
-      # Playwright has no Ubuntu 26.04 build yet; the 24.04 Chromium runs on the host.
-      PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,40 +74,56 @@ jobs:
       # Dependency-free, so it runs before the dependency install and on iOS-only PRs too.
       - name: Test the read-only snapshot CLI
         run: node --test 'tools/kakeimatch-read/*.test.mjs'
-      - if: steps.changes.outputs.skip_root != 'true'
+      - if: steps.changes.outputs.run_root == 'true'
         run: pnpm install --frozen-lockfile
-      - if: steps.changes.outputs.skip_root != 'true'
+      - if: steps.changes.outputs.run_root == 'true'
         run: pnpm lint
-      - if: steps.changes.outputs.skip_root != 'true'
+      - if: steps.changes.outputs.run_root == 'true'
         run: pnpm typecheck
-      - if: steps.changes.outputs.skip_root != 'true'
+      - if: steps.changes.outputs.run_root == 'true'
         run: pnpm test
-      - if: steps.changes.outputs.skip_root != 'true'
+      - if: steps.changes.outputs.run_root == 'true'
         run: pnpm eval:reconciliation
       - name: Run reconciliation property evaluation
-        if: steps.changes.outputs.skip_root != 'true'
+        if: steps.changes.outputs.run_root == 'true'
         run: pnpm eval:reconciliation-property
-      - name: Build the AI Gateway for the admin browser test
-        if: steps.changes.outputs.skip_root != 'true'
+      - name: Install AI Gateway dependencies
+        if: steps.changes.outputs.run_worker == 'true'
+        run: npm ci --prefix workers/ai-gateway
+      - name: Test AI Gateway
+        if: steps.changes.outputs.run_worker == 'true'
+        run: npm test --prefix workers/ai-gateway
+      # workers/ai-gateway build runs `tsc --noEmit && cf build`, covering typecheck and bundle in one step.
+      - name: Typecheck and build AI Gateway
+        if: steps.changes.outputs.run_worker == 'true'
+        run: npm run build --prefix workers/ai-gateway
+      - name: Install Chromium headless shell
+        if: steps.changes.outputs.run_worker == 'true'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          npm ci --prefix workers/ai-gateway
-          npm run build --prefix workers/ai-gateway
-      - name: Install Chromium
-        if: steps.changes.outputs.skip_root != 'true'
-        run: npm exec --prefix workers/ai-gateway -- playwright-core install chromium
+          # Playwright has no Ubuntu 26.04 build yet; only self-hosted Ubuntu 26.04 needs the 24.04 override.
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64
+          fi
+          npm exec --prefix workers/ai-gateway -- playwright-core install --only-shell chromium
       - name: Test the admin screen with synthetic data
-        if: steps.changes.outputs.skip_root != 'true'
+        if: steps.changes.outputs.run_worker == 'true'
         working-directory: workers/ai-gateway
         env:
           ADMIN_E2E_URL: http://127.0.0.1:5199
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64
+          fi
           ./node_modules/.bin/vite preview --host 127.0.0.1 --port 5199 --strictPort > "$RUNNER_TEMP/kakeimatch-gateway.log" 2>&1 &
           gateway_pid=$!
           trap 'kill "$gateway_pid" 2>/dev/null || true' EXIT
           curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 "$ADMIN_E2E_URL/api/native/config" > /dev/null
           timeout --signal=TERM --kill-after=10s 240s node test/admin-e2e.mjs
       - name: Upload Gateway preview logs
-        if: failure() && steps.changes.outputs.skip_root != 'true'
+        if: failure() && steps.changes.outputs.run_worker == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: gateway-preview-log
