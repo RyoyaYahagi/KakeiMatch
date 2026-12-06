@@ -53,18 +53,33 @@ struct KMSpacedDigitGroupsTests {
         #expect(Self.detectedOffsets(in: text).isEmpty, "detectRegions masked part of \(text)")
     }
 
-    /// An item line above the footer keeps its digits (a product code), as the single-word digit rule does. Only the
-    /// detection above a footer line knows an item line, so the footer is part of the input.
+    /// A number written in the margin of an item row shares the row with it, and its last group then reads as the row's price.
+    /// The row is an item line, where the digit rules stand down, so the number stayed readable (set C').
     @Test
-    func keepsTheDigitsOfAnItemLine() {
-        let text = "ﾎﾞｰﾙﾍﾟﾝ 4901 2345 ¥198"
-        #expect(KMRedactionRules.ranges(in: text, confidence: 0.98, afterLabel: false, lineKind: .item).isEmpty)
+    func masksARunOnAnItemLineAndKeepsTheItem() {
+        let text = "牛乳 198 5123 4567"
+        let ranges = KMRedactionRules.ranges(in: text, confidence: 0.98, afterLabel: false, lineKind: .item)
+        let masked = Self.maskedOffsets(ranges, in: text)
+        #expect(Self.offsets(of: "5123 4567", in: text).allSatisfy(masked.contains), "ranges leaks the number")
+        #expect(Self.offsets(of: "牛乳 198", in: text).allSatisfy { !masked.contains($0) }, "ranges masks the item")
+
+        let width = CGFloat(text.count) * 0.02
         let observations = [
-            KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: CGRect(x: 0.02, y: 0.5, width: 0.4, height: 0.04)),
+            KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: CGRect(x: 0.02, y: 0.5, width: width, height: 0.04)),
             KMOCRLineObservation(text: "合計 ¥198", confidence: 0.98, boundingBox: CGRect(x: 0.02, y: 0.4, width: 0.2, height: 0.04)),
         ]
         let detection = KMRedactionRules.detectRegions(in: observations, imageSize: CGSize(width: 1000, height: 1000))
-        #expect(detection.regions.isEmpty)
+        func covers(_ part: String) -> Bool {
+            Self.offsets(of: part, in: text).allSatisfy { offset in
+                let x = 0.02 + width * (CGFloat(offset) + 0.5) / CGFloat(text.count)
+                return detection.regions.contains { $0.minX <= x && x <= $0.maxX }
+            }
+        }
+        #expect(covers("5123 4567"), "detectRegions leaks the number")
+        #expect(!Self.offsets(of: "牛乳 198", in: text).contains { offset in
+            let x = 0.02 + width * (CGFloat(offset) + 0.5) / CGFloat(text.count)
+            return detection.regions.contains { $0.minX <= x && x <= $0.maxX }
+        }, "detectRegions masks the item")
     }
 
     /// The registration number's own digit groups are not a membership number.
