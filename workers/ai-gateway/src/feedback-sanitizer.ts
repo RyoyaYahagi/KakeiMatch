@@ -4,7 +4,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /["'](?:password|passwd|passphrase|パスワード|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|secret|token|cookie|set-cookie|authorization)["']\s*[:：=]\s*"(?:\\.|[^"\\])*"/gi,
   /["'](?:password|passwd|passphrase|パスワード|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|secret|token|cookie|set-cookie|authorization)["']\s*[:：=]\s*'(?:\\.|[^'\\])*'/gi,
   /\b(?:Bearer\s+)[A-Za-z0-9._~+/=-]+/gi,
-  /[\"']?(?:password|passwd|passphrase|パスワード|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|secret|token)[\"']?\s*[:：=]\s*[\"']?[^\s,;\"'}]+[\"']?/gi,
+  /["']?(?:password|passwd|passphrase|パスワード|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|secret|token)["']?\s*[:：=]\s*["']?[^\s,;"'}]+["']?/gi,
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
   /\bAIza[0-9A-Za-z_-]{30,}\b/g,
   /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b/g,
