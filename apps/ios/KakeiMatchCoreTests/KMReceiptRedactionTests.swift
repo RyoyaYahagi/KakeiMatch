@@ -283,6 +283,21 @@ struct KMReceiptRedactionTests {
         #expect(residual.preview != nil)
     }
 
+    /// A detection error keeps the error it threw, so a report can say why the sample stopped; the stop itself is unchanged.
+    @Test
+    func detectionErrorKeepsTheThrownError() async throws {
+        let data = try Self.receipt(degraded: false).data
+        let error = KMSyntheticDetectionFailure.textRequest
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in throw error }
+        #expect(outcome.diagnostics.stopReason == .detectionError)
+        #expect(outcome.diagnostics.ocrPasses == 1)
+        let failure = try #require(outcome.diagnostics.detectionFailure)
+        #expect(failure.typeName.hasSuffix("KMSyntheticDetectionFailure"))
+        #expect(failure.domain == (error as NSError).domain)
+        #expect(failure.code == (error as NSError).code)
+        #expect(failure.localizedDescription == (error as NSError).localizedDescription)
+    }
+
     /// The identifiers are written into reports, so they must not change when a rule is renamed.
     @Test
     func ruleIdentifiersAreStable() {
