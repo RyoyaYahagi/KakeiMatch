@@ -22,6 +22,44 @@ public enum EvalStopReason: String, Codable, CaseIterable, Sendable {
     case detectionError = "detection_error"
 }
 
+/// The error behind a `detection_error` stop, in the form a report may carry. The output check accepts only identifier-shaped
+/// strings and numbers, so each text is reduced to that form before it is stored.
+public struct EvalDetectionFailure: Codable, Equatable, Sendable {
+    /// The Swift type of the thrown error, qualified by its module.
+    public let errorType: String
+    /// The error domain.
+    public let domain: String
+    public let code: Int
+    /// The error's description, cut to 64 characters.
+    public let description: String
+    /// The OCR passes started when the request threw (the redactor's `ocrPasses`).
+    public let ocrPasses: Int
+
+    public init(errorType: String, domain: String, code: Int, description: String, ocrPasses: Int) {
+        self.errorType = Self.identifierForm(errorType, keepDots: true)
+        self.domain = Self.identifierForm(domain, keepDots: true)
+        self.code = code
+        self.description = Self.identifierForm(description, keepDots: false)
+        self.ocrPasses = ocrPasses
+    }
+
+    /// `[A-Za-z][A-Za-z0-9_-]{0,63}`, joined by `.` when `keepDots` is set. Other characters become `_`, because the check
+    /// rejects spaces and non-ASCII text. A segment that does not start with a letter gets an `x` in front of it.
+    static func identifierForm(_ text: String, keepDots: Bool) -> String {
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+        let parts = keepDots ? text.split(separator: ".").map(String.init) : [text]
+        let segments = parts.compactMap { part -> String? in
+            let mapped = String(part.map { allowed.contains($0) ? $0 : "_" })
+            guard let first = mapped.first else { return nil }
+            return first.isASCII && first.isLetter ? mapped : "x" + mapped
+        }
+        var form = String(segments.joined(separator: ".").prefix(64))
+        // Cutting can leave a separator at the end, which is not a valid identifier.
+        while form.hasSuffix(".") { form.removeLast() }
+        return form.isEmpty ? "unknown" : form
+    }
+}
+
 /// What the redactor produced for one sample, reduced to what scoring needs.
 public struct EvalOutcome: Sendable {
     public var stop: EvalStopReason?
@@ -38,6 +76,8 @@ public struct EvalOutcome: Sendable {
     public var maskRules: [Set<String>]?
     /// The rectangles of those masks, in the same order as `maskRules`; nil without diagnostics.
     public var renderedMasks: [CGRect]?
+    /// The error behind a `detection_error` stop; nil for any other outcome.
+    public var detectionFailure: EvalDetectionFailure?
 
     public init(
         stop: EvalStopReason?,
@@ -48,7 +88,8 @@ public struct EvalOutcome: Sendable {
         acceptedPass: Int? = nil,
         luminance: EvalLuminance? = nil,
         maskRules: [Set<String>]? = nil,
-        renderedMasks: [CGRect]? = nil
+        renderedMasks: [CGRect]? = nil,
+        detectionFailure: EvalDetectionFailure? = nil
     ) {
         self.stop = stop
         self.masks = masks
@@ -59,6 +100,7 @@ public struct EvalOutcome: Sendable {
         self.luminance = luminance
         self.maskRules = maskRules
         self.renderedMasks = renderedMasks
+        self.detectionFailure = detectionFailure
     }
 }
 
@@ -180,6 +222,8 @@ public struct EvalSampleRecord: Codable, Equatable, Sendable {
     public let regions: [EvalRegionRecord]
     /// How many masks of this sample carry each rule identifier; nil without diagnostics.
     public let maskRuleCounts: [String: Int]?
+    /// The error behind a `detection_error` stop of this sample; nil for any other stop.
+    public let detectionFailure: EvalDetectionFailure?
 
     public init(
         file: String,
@@ -190,7 +234,8 @@ public struct EvalSampleRecord: Codable, Equatable, Sendable {
         maskAreaRatio: Double?,
         seconds: Double,
         regions: [EvalRegionRecord] = [],
-        maskRuleCounts: [String: Int]? = nil
+        maskRuleCounts: [String: Int]? = nil,
+        detectionFailure: EvalDetectionFailure? = nil
     ) {
         self.file = file
         self.stop = stop
@@ -201,6 +246,7 @@ public struct EvalSampleRecord: Codable, Equatable, Sendable {
         self.seconds = seconds
         self.regions = regions
         self.maskRuleCounts = maskRuleCounts
+        self.detectionFailure = detectionFailure
     }
 }
 
@@ -422,7 +468,8 @@ public struct EvalAccumulator: Sendable {
         }
         records.append(EvalSampleRecord(file: sample.file, stop: outcome.stop, acceptedPass: outcome.acceptedPass,
                                         leakedClasses: leakedClasses, missedKinds: missed, maskAreaRatio: ratio,
-                                        seconds: outcome.seconds, regions: regions, maskRuleCounts: ruleCounts))
+                                        seconds: outcome.seconds, regions: regions, maskRuleCounts: ruleCounts,
+                                        detectionFailure: outcome.stop == .detectionError ? outcome.detectionFailure : nil))
     }
 
     public func finish(includeSamples: Bool = false, baseline: EvalBaseline? = nil) -> EvalReport {
