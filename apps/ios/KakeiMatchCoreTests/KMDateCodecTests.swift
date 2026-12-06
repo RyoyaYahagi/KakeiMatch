@@ -35,9 +35,9 @@ struct KMDateCodecTests {
     }
 
     @Test func instantUsesTokyoCalendarDay() {
-        // 2026-03-14T15:30:00Z is already the 15th in Asia/Tokyo.
-        #expect(KMDate(instant: Date(timeIntervalSince1970: 1_773_502_200)).rawValue == "2026-03-15")
-        #expect(KMDate(instant: Date(timeIntervalSince1970: 1_773_502_199)).rawValue == "2026-03-14")
+        // 15:00Z is midnight in Asia/Tokyo, so the day flips at exactly that instant.
+        #expect(KMDate(instant: Date(timeIntervalSince1970: 1_773_500_400)).rawValue == "2026-03-15")
+        #expect(KMDate(instant: Date(timeIntervalSince1970: 1_773_500_399)).rawValue == "2026-03-14")
     }
 
     @Test func decodesFractionalPlainAndOffsetTimestampsToTheSameInstant() throws {
