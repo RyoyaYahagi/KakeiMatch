@@ -64,4 +64,18 @@ struct KMMaskCoverageTests {
         #expect(!detection.regionRules.contains(.phone))
         #expect(!detection.regionRules.contains(.postal))
     }
+
+    @Test func overlappingBarcodeBoxesAreTheSameSymbol() {
+        let a = CGRect(x: 0.2, y: 0.4, width: 0.4, height: 0.1)
+        #expect(abs(KMVisionRedactor.intersectionOverUnion(a, a) - 1) < 1e-9)
+        #expect(KMVisionRedactor.intersectionOverUnion(a, a.offsetBy(dx: 0.05, dy: 0)) > 0.2)
+        #expect(KMVisionRedactor.intersectionOverUnion(a, CGRect(x: 0.7, y: 0.1, width: 0.1, height: 0.1)) == 0)
+    }
+
+    @Test func reducedCopyKeepsTheAspectAndRefusesTinyImages() throws {
+        let image = try whiteImage(side: 800)
+        let half = try #require(KMVisionRedactor.reducedCopy(of: image, scale: 0.5))
+        #expect(half.width == 400 && half.height == 400)
+        #expect(KMVisionRedactor.reducedCopy(of: try whiteImage(side: 100), scale: 0.5) == nil)
+    }
 }
