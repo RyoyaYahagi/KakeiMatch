@@ -1,17 +1,20 @@
 #if canImport(Vision)
 import CoreGraphics
 import Foundation
-import ImageIO
 import KakeiMatchCore
-import Vision
 
 /// Runs `KMVisionRedactor` over GT samples (macOS only: Vision is required).
 public enum EvalRunner {
+    /// Caps parallel Vision OCR tasks so CI runners do not oversubscribe CPU or memory.
+    public static var defaultBatchConcurrency: Int {
+        max(1, min(4, ProcessInfo.processInfo.activeProcessorCount))
+    }
+
     /// Redacts every sample and scores it. A redactor stop is recorded with its reason; any other error propagates and aborts the run.
-    /// With `diagnostics`, each image also records acceptance pass counts and goes through an OCR pass of its own (not timed) for confidences.
-    public static func run(directory: URL, samples: [EvalSample], diagnostics: Bool) async throws -> EvalAccumulator {
+    /// Defaults to serial execution so CLI `p95Seconds` latency gates are unaffected by CPU contention.
+    public static func run(directory: URL, samples: [EvalSample], diagnostics: Bool, maxConcurrency: Int = 1) async throws -> EvalAccumulator {
         var accumulator = EvalAccumulator()
-        try await redact(directory: directory, samples: samples, diagnostics: diagnostics) { sample, outcome in
+        try await redact(directory: directory, samples: samples, diagnostics: diagnostics, maxConcurrency: maxConcurrency) { sample, outcome in
             accumulator.add(sample, outcome)
         }
         return accumulator
@@ -20,9 +23,9 @@ public enum EvalRunner {
     /// Calibrates Δ on the sets of `known` (design §1.5). Only the luminance counts of each sensitive region are kept, never the images.
     /// The result is a separate report from the scoring: it gates nothing.
     public static func calibrate(directory: URL, samples: [EvalSample], known: EvalKnownRegions,
-                                 knownSHA256: String) async throws -> EvalCalibrationReport {
+                                 knownSHA256: String, maxConcurrency: Int = defaultBatchConcurrency) async throws -> EvalCalibrationReport {
         var regions: [EvalInkCalibration.Region] = []
-        try await redact(directory: directory, samples: samples, diagnostics: false) { sample, outcome in
+        try await redact(directory: directory, samples: samples, diagnostics: false, maxConcurrency: maxConcurrency) { sample, outcome in
             // A stopped sample has no sensitive region that leaks, so it has nothing to calibrate.
             guard outcome.stop == nil, let luminance = outcome.luminance else { return }
             let map = EvalInkMap(luminance: luminance, masks: outcome.masks)
@@ -43,44 +46,75 @@ public enum EvalRunner {
         return try EvalInkCalibration.calibrate(known: known, knownSHA256: knownSHA256, regions: regions)
     }
 
-    /// Redacts each sample in order and hands its outcome to `consume`.
-    private static func redact(directory: URL, samples: [EvalSample], diagnostics: Bool,
+    /// Redacts samples with bounded concurrency and delivers outcomes in input order for deterministic reports.
+    private static func redact(directory: URL, samples: [EvalSample], diagnostics: Bool, maxConcurrency: Int,
                                _ consume: (EvalSample, EvalOutcome) -> Void) async throws {
-        let clock = ContinuousClock()
-        for sample in samples {
-            guard let file = URL(string: sample.file, relativeTo: directory),
-                  file.isFileURL, file.standardizedFileURL.path.hasPrefix(directory.standardizedFileURL.path + "/") else {
-                throw CocoaError(.fileReadCorruptFile)
+        let concurrency = max(1, maxConcurrency)
+        if concurrency == 1 || samples.count <= 1 {
+            for sample in samples {
+                let outcome = try await evaluateSample(directory: directory, sample: sample, diagnostics: diagnostics)
+                consume(sample, outcome)
             }
-            let data = try Data(contentsOf: file)
-            let luminance = EvalImageLuminance.read(data)
-            let start = clock.now
-            let outcome = try await KMVisionRedactor.redactWithDiagnostics(data)
-            let elapsed = (clock.now - start).components
-            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-
-            let stop = outcome.diagnostics.stopReason.map(Self.mapStopReason)
-            // A sample that was not stopped must be measured by ink, so an unreadable input is an error, not a silent fallback.
-            if stop == nil, luminance == nil { throw CocoaError(.fileReadCorruptFile) }
-            var lines: [(text: String, confidence: Float)] = []
-            if diagnostics {
-                lines = try await recognize(data)
-            }
-            consume(
-                sample,
-                EvalOutcome(
-                    stop: stop,
-                    masks: outcome.result?.masks ?? [],
-                    finalText: outcome.result?.finalText ?? [],
-                    seconds: seconds,
-                    ocrConfidences: lines.map { $0.confidence },
-                    acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil,
-                    luminance: luminance,
-                    maskRules: diagnostics ? Self.ruleIdentifiers(outcome.diagnostics.maskRules) : nil,
-                    renderedMasks: diagnostics ? outcome.diagnostics.renderedMasks : nil
-                )
-            )
+            return
         }
+
+        var outcomes = Array<EvalOutcome?>(repeating: nil, count: samples.count)
+        try await withThrowingTaskGroup(of: (Int, EvalOutcome).self) { group in
+            var nextIndex = 0
+            while nextIndex < min(concurrency, samples.count) {
+                let index = nextIndex
+                let sample = samples[index]
+                group.addTask {
+                    (index, try await Self.evaluateSample(directory: directory, sample: sample, diagnostics: diagnostics))
+                }
+                nextIndex += 1
+            }
+            while let (index, outcome) = try await group.next() {
+                outcomes[index] = outcome
+                if nextIndex < samples.count {
+                    let index = nextIndex
+                    let sample = samples[index]
+                    group.addTask {
+                        (index, try await Self.evaluateSample(directory: directory, sample: sample, diagnostics: diagnostics))
+                    }
+                    nextIndex += 1
+                }
+            }
+        }
+        for (index, outcome) in outcomes.enumerated() {
+            if let outcome {
+                consume(samples[index], outcome)
+            }
+        }
+    }
+
+    private static func evaluateSample(directory: URL, sample: EvalSample, diagnostics: Bool) async throws -> EvalOutcome {
+        guard let file = URL(string: sample.file, relativeTo: directory),
+              file.isFileURL, file.standardizedFileURL.path.hasPrefix(directory.standardizedFileURL.path + "/") else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let data = try Data(contentsOf: file)
+        let luminance = EvalImageLuminance.read(data)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data)
+        let elapsed = (clock.now - start).components
+        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+
+        let stop = outcome.diagnostics.stopReason.map(Self.mapStopReason)
+        // A sample that was not stopped must be measured by ink, so an unreadable input is an error, not a silent fallback.
+        if stop == nil, luminance == nil { throw CocoaError(.fileReadCorruptFile) }
+        return EvalOutcome(
+            stop: stop,
+            masks: outcome.result?.masks ?? [],
+            finalText: outcome.result?.finalText ?? [],
+            seconds: seconds,
+            ocrConfidences: diagnostics ? outcome.diagnostics.initialOCRConfidences : [],
+            acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil,
+            luminance: luminance,
+            maskRules: diagnostics ? Self.ruleIdentifiers(outcome.diagnostics.maskRules) : nil,
+            renderedMasks: diagnostics ? outcome.diagnostics.renderedMasks : nil
+        )
     }
 
     /// Keeps only the rule identifiers (their raw values), so the scoring never sees a receipt string.
@@ -97,25 +131,6 @@ public enum EvalRunner {
         case .oversize: return .oversize
         case .detectionError: return .detectionError
         }
-    }
-
-    /// Recognizes text the way the redactor does, on the image as given (the redactor re-encodes it first).
-    private static func recognize(_ data: Data) async throws -> [(text: String, confidence: Float)] {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: max(width, height),
-              ] as CFDictionary) else { return [] }
-        var request = RecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "en-US")]
-        request.usesLanguageCorrection = false
-        let observations = try await request.perform(on: image)
-        return observations.compactMap { $0.topCandidates(1).first }.map { (text: $0.string, confidence: $0.confidence) }
     }
 }
 #endif
