@@ -1,0 +1,77 @@
+name: Cache maintenance
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/cache-maintenance.yml'
+  workflow_run:
+    workflows: ['iOS']
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-maintenance
+  cancel-in-progress: false
+
+jobs:
+  # Seed the pnpm store under refs/heads/main so every PR can restore it instead of saving duplicate per-PR caches.
+  seed-pnpm-cache:
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Get pnpm store directory
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Check existing pnpm store cache
+        id: pnpm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          lookup-only: true
+      - name: Fetch packages into pnpm store
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        run: pnpm fetch --frozen-lockfile
+      - name: Save pnpm store cache on main
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+  # Isolated job for actions:write so PR-executing workflows keep read-only permissions.
+  prune-caches:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.head_branch == 'main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Test cache pruning rules
+        run: node --test scripts/prune-actions-caches.test.mjs
+      - name: Prune superseded Actions caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/prune-actions-caches.mjs
