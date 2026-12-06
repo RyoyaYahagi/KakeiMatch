@@ -121,4 +121,19 @@ import Testing
         let sql = try KMSQLite(url: try databaseURL(reopened, in: directory))
         #expect(try sql.rows("SELECT id FROM artifacts").compactMap { $0.string("id") } == [secondBlob])
     }
+
+    /// After COMMIT the image lives in SQLite and is read by ID. Keeping the bytes in the published snapshot
+    /// held every saved receipt image (megabytes each) in memory until the app was restarted.
+    @Test func savedImageIsNotRetainedInPublishedSnapshot() async throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try KMSQLiteStore(directory: directory)
+        let receipt = try await store.saveReceiptImage(data: png, contentType: "image/png", at: timestamp)
+        let blobId = try #require(receipt.image?.blobId)
+
+        #expect(store.cachedImageByteCountForTesting == 0)
+        #expect(try await store.receiptImage(blobId: blobId) == png)
+        // A following write must not drop the artifact that is no longer held in memory.
+        _ = try await store.saveReceiptImage(data: otherPNG, contentType: "image/png", at: timestamp)
+        #expect(try await store.receiptImage(blobId: blobId) == png)
+    }
 }
