@@ -10,24 +10,37 @@ import UIKit
 @testable import KakeiMatch
 
 
-private func makeRedactedAPIReceipt() async throws -> KMRedactedReceiptImage {
-    let context = try #require(CGContext(data: nil, width: 640, height: 240, bitsPerComponent: 8,
-        bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-    context.setFillColor(gray: 1, alpha: 1)
-    context.fill(CGRect(x: 0, y: 0, width: 640, height: 240))
-    let font = CTFontCreateWithName("Helvetica" as CFString, 40, nil)
-    for (index, text) in ["Synthetic Market", "2026/11/24", "TOTAL 1200"].enumerated() {
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-        ]))
-        context.textPosition = CGPoint(x: 30, y: CGFloat(180 - index * 65))
-        CTLineDraw(line, context)
+private actor RedactedAPIReceiptCache {
+    static let shared = RedactedAPIReceiptCache()
+    private var cached: KMRedactedReceiptImage?
+
+    func image() async throws -> KMRedactedReceiptImage {
+        if let cached { return cached }
+        let context = try #require(CGContext(data: nil, width: 640, height: 240, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 640, height: 240))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 40, nil)
+        for (index, text) in ["Synthetic Market", "2026/11/24", "TOTAL 1200"].enumerated() {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+            ]))
+            context.textPosition = CGPoint(x: 30, y: CGFloat(180 - index * 65))
+            CTLineDraw(line, context)
+        }
+        let bytes = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        let prepared = try await KMRedactedReceiptImage.prepare(data: bytes as Data, contentType: "image/png")
+        cached = prepared
+        return prepared
     }
-    let bytes = NSMutableData()
-    let destination = try #require(CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil))
-    CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
-    #expect(CGImageDestinationFinalize(destination))
-    return try await KMRedactedReceiptImage.prepare(data: bytes as Data, contentType: "image/png")
+}
+
+/// Reuses one real Vision-redacted fixture across wire-contract cases to avoid repeating identical OCR on the simulator.
+private func makeRedactedAPIReceipt() async throws -> KMRedactedReceiptImage {
+    try await RedactedAPIReceiptCache.shared.image()
 }
 
 private final class APIStub: URLProtocol, @unchecked Sendable {

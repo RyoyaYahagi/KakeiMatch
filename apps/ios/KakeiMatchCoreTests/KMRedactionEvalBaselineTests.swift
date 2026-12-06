@@ -11,8 +11,10 @@ struct KMRedactionEvalBaselineTests {
     func recordsBaseline(_ set: String) async throws {
         let directory = KMRedactionSyntheticSetsTests.root.appendingPathComponent(set, isDirectory: true)
         let samples = try EvalGroundTruth.decode(Data(contentsOf: directory.appendingPathComponent("gt.json")))
+        // Bounded parallelism cuts macOS CI core-test wall time without changing sample ordering or assertions.
         let accumulator = try await EvalRunner.run(directory: directory.appendingPathComponent("images", isDirectory: true),
-                                                    samples: samples, diagnostics: true)
+                                                    samples: samples, diagnostics: true,
+                                                    maxConcurrency: EvalRunner.defaultBatchConcurrency)
         let report = accumulator.finish(includeSamples: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

@@ -97,6 +97,8 @@ export default function ReceiptUploadForm() {
 
           {previewUrl ? (
             <div className="receipt-preview-wrap">
+              {/* Local object URL preview is not supported by next/image. */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img className="receipt-preview" src={previewUrl} alt="選択したレシートのプレビュー" />
             </div>
           ) : null}

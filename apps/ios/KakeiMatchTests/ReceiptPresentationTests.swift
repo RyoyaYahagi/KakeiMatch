@@ -156,18 +156,17 @@ struct ReceiptPresentationTests {
         #expect(try await repositories.receipts.receiptImage(blobId: try #require(receipt.image?.blobId)) == Self.syntheticPNG)
     }
 
-    @Test func imageOverAILimitIsSavedButNotSent() async throws {
+    /// A saved photo over 6 MiB is shrunk before it is sent, so it is no longer refused up front.
+    @Test func imageOverSixMiBIsSavedAndReadingStarts() async throws {
         let repositories = try KMFixtureLoader.load(named: "migration")
         let model = KMReceiptModel(); await model.load(repositories, receiptID: nil)
         let large = Self.syntheticPNG + Data(repeating: 0, count: 7 * 1024 * 1024)
         await model.selectImage(large, contentType: "image/png")
         #expect(model.imageIsSaved)
         #expect(model.receipt?.image?.sizeBytes == large.count)
-        #expect(model.startReading() == nil)
-        #expect(model.phase == .failed(.invalidRequest))
-        #expect(model.error?.contains("6 MiB以下") == true)
-        let id = try #require(model.receipt?.id)
-        #expect(try await repositories.receipts.receipt(id: id)?.extraction == nil)
+        #expect(model.startReading() != nil)
+        #expect(model.phase == .reading)
+        model.stopWaiting()
     }
 
     @Test func unfinishedDraftRestoresAndIsRemovedAfterRegistration() async throws {
@@ -367,7 +366,8 @@ extension ReceiptModelTests {
 
     private func readingModel(response: String, guest: Bool = true,
                               attest: any KMAppAttesting = ReceiptSupportedAttest(),
-                              imageData: Data? = nil, contentType: String = "image/jpeg") async throws -> (KMReceiptModel, KMRepositories) {
+                              imageData: Data? = nil, contentType: String = "image/jpeg",
+                              useRealRedactor: Bool = false) async throws -> (KMReceiptModel, KMRepositories) {
         ReceiptHTTPStub.body.withLock { $0 = response }
         ReceiptHTTPStub.responses.withLock { $0 = [:] }
         ReceiptHTTPStub.requests.withLock { $0 = [] }
@@ -391,7 +391,15 @@ extension ReceiptModelTests {
         let store = try #require(repositories.receipts as? KMInMemoryStore)
         store.imageValues["synthetic-image"] = bytes
         try await store.saveReceipt(receipt)
-        let model = KMReceiptModel(api: api)
+        let model: KMReceiptModel
+        if useRealRedactor {
+            model = KMReceiptModel(api: api)
+        } else {
+            // Post-upload flow tests do not verify OCR itself, so skip repeated simulator Vision runs while keeping JPEG preparation.
+            model = KMReceiptModel(api: api) { data, type, _ in
+                try await KMRedactedReceiptImage.prepare(data: data, contentType: type, maskingEnabled: false)
+            }
+        }
         await model.load(repositories, receiptID: receipt.id)
         return (model, repositories)
     }
@@ -402,7 +410,7 @@ extension ReceiptModelTests {
             kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: "SYNTHETIC_RECEIPT_EXIF"],
             kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 35.68, kCGImagePropertyGPSLatitudeRef: "N"]
         ])
-        let (model, repositories) = try await readingModel(response: extraction, imageData: originalBytes, contentType: "image/jpeg")
+        let (model, repositories) = try await readingModel(response: extraction, imageData: originalBytes, contentType: "image/jpeg", useRealRedactor: true)
         await model.startReading()?.value
         #expect(model.error == nil)
 
@@ -425,7 +433,7 @@ extension ReceiptModelTests {
         #expect(try await repositories.receipts.receiptImage(blobId: "synthetic-image") == originalBytes)
 
         let originalPNG = try Self.readableReceiptImage(format: "public.png")
-        let (pngModel, pngRepositories) = try await readingModel(response: extraction, imageData: originalPNG, contentType: "image/png")
+        let (pngModel, pngRepositories) = try await readingModel(response: extraction, imageData: originalPNG, contentType: "image/png", useRealRedactor: true)
         await pngModel.startReading()?.value
         #expect(pngModel.error == nil)
         let pngRequest = try #require(ReceiptHTTPStub.requests.withLock { $0.first { $0.url?.path == "/api/native/ai/gemini" } })
@@ -439,7 +447,7 @@ extension ReceiptModelTests {
     }
 
     @Test func photoWithoutReadableTextIsNotSentAndShowsTheMaskedPreview() async throws {
-        let (model, _) = try await readingModel(response: "{}", imageData: try Self.syntheticJPEG())
+        let (model, _) = try await readingModel(response: "{}", imageData: try Self.syntheticJPEG(), useRealRedactor: true)
         await model.startReading()?.value
         #expect(model.phase == .idle)
         #expect(model.error == "隠した内容を確認できなかったため、写真の送信を止めました。写真を撮り直すか、手で入力してください。")
