@@ -41,20 +41,28 @@ jobs:
         with:
           node-version: 22
       - name: Test CI selection rules
-        run: node --test scripts/select-ci-tests.test.mjs
+        run: |
+          node --test scripts/select-ci-tests.test.mjs
+          node --test scripts/prune-actions-caches.test.mjs
       - name: Select checks from changed files
         id: changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/select-ci-tests.mjs
-      # iOS-only changes never install dependencies, so there is no store to save.
-      - name: Restore pnpm cache for root checks
+      # Restore the main-seeded pnpm store only; saving per-PR copies wastes cache quota because other PRs cannot read them.
+      - name: Get pnpm store directory
+        id: pnpm-store
         if: steps.changes.outputs.skip_root != 'true' && runner.environment == 'github-hosted'
-        uses: actions/setup-node@v4
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store cache for root checks
+        if: steps.changes.outputs.skip_root != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
         with:
-          node-version: 22
-          cache: pnpm
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
       - name: Validate TestFlight upload script
         run: |
           bash -n apps/ios/scripts/testflight.sh
