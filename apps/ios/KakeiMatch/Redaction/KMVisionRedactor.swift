@@ -7,7 +7,7 @@ public enum KMVisionRedactor {
     static let maxUploadBytes = 6 * 1024 * 1024
     static let maxReceiptInputBytes = 20 * 1024 * 1024
     /// A 12 MP original only adds upload time, Vision passes and Worker memory without making print easier to read.
-    static let receiptMaxLongEdge = 2400
+    static let receiptMaxLongEdge = 3200
     private static let maxReceiptPixelDimension = 20_000
     private static let maxReceiptPixelCount: Int64 = 100_000_000
     private static let receiptJPEGQuality: CGFloat = 0.9
