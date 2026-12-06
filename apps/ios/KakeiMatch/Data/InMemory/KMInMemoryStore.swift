@@ -74,7 +74,7 @@ import Foundation
                 let itemNames = receipt?.confirmedValue?.items?.map(\.name) ?? receipt?.extraction?.items.map(\.name) ?? []
                 let childValues = (row.splits ?? []).flatMap { [$0.memo ?? "", $0.payeeName ?? ""] }
                 let values = [row.payeeName ?? "", row.memo ?? ""] + itemNames + childValues
-                return values.contains { normalize($0).contains(keyword) }
+                return values.contains { self.normalize($0).contains(keyword) }
             }
             return (query.kind == nil || row.kind == query.kind)
                 && (query.startDate == nil || row.date >= query.startDate!) && (query.endDate == nil || row.date <= query.endDate!)
