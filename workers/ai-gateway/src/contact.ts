@@ -26,6 +26,8 @@ function record(value: unknown): value is Record<string, unknown> { return value
 export function parseClassification(text: string) {
   const value: unknown = JSON.parse(text);
   if (!record(value) || !['bug', 'improvement', 'question'].includes(String(value.kind)) ||
+      // Explicitly reject ASCII control characters in provider-returned titles.
+      // eslint-disable-next-line no-control-regex
       typeof value.title !== 'string' || !value.title.trim() || value.title.length > 100 || /[\r\n\x00-\x1f]/.test(value.title) ||
       typeof value.reply !== 'string' || !value.reply.trim() || value.reply.length > 2000 ||
       Object.keys(value).length !== 3) throw new Error('invalid_provider_response');
