@@ -55,23 +55,7 @@ import SQLite3
         // Do not expose SQLite messages: imported schema may contain household values.
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw storageError() }
         defer { sqlite3_finalize(statement) }
-        guard sqlite3_bind_parameter_count(statement) == bindings.count else { throw storageError() }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for (index, value) in bindings.enumerated() {
-            let position = Int32(index + 1)
-            let code: Int32
-            switch value {
-            case .text(let value):
-                code = value.withCString { sqlite3_bind_text(statement, position, $0, Int32(value.utf8.count), transient) }
-            case .integer(let value): code = sqlite3_bind_int64(statement, position, Int64(value))
-            case .blob(let value):
-                code = value.isEmpty ? sqlite3_bind_zeroblob(statement, position, 0) : value.withUnsafeBytes {
-                    sqlite3_bind_blob(statement, position, $0.baseAddress, Int32($0.count), transient)
-                }
-            case .null: code = sqlite3_bind_null(statement, position)
-            }
-            guard code == SQLITE_OK else { throw storageError() }
-        }
+        try bind(statement, bindings)
         var result: [Row] = []
         while true {
             let code = sqlite3_step(statement)
@@ -95,6 +79,39 @@ import SQLite3
                 }
             }
             result.append(Row(values: values))
+        }
+    }
+    /// Runs one statement for many rows with a single prepare. A full save writes every object of the ledger,
+    /// and preparing the same INSERT per row dominated the transaction time.
+    func executeMany(_ sql: String, _ rows: [[Value]]) throws {
+        guard !rows.isEmpty else { return }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw storageError() }
+        defer { sqlite3_finalize(statement) }
+        for bindings in rows {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+            try bind(statement, bindings)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw storageError() }
+        }
+    }
+    private func bind(_ statement: OpaquePointer, _ bindings: [Value]) throws {
+        guard sqlite3_bind_parameter_count(statement) == bindings.count else { throw storageError() }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (index, value) in bindings.enumerated() {
+            let position = Int32(index + 1)
+            let code: Int32
+            switch value {
+            case .text(let value):
+                code = value.withCString { sqlite3_bind_text(statement, position, $0, Int32(value.utf8.count), transient) }
+            case .integer(let value): code = sqlite3_bind_int64(statement, position, Int64(value))
+            case .blob(let value):
+                code = value.isEmpty ? sqlite3_bind_zeroblob(statement, position, 0) : value.withUnsafeBytes {
+                    sqlite3_bind_blob(statement, position, $0.baseAddress, Int32($0.count), transient)
+                }
+            case .null: code = sqlite3_bind_null(statement, position)
+            }
+            guard code == SQLITE_OK else { throw storageError() }
         }
     }
     func transaction<T>(_ operation: () throws -> T) throws -> T {

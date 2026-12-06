@@ -19,8 +19,24 @@ import Foundation
         return balance
     }
     func accounts(asOf date: KMDate, includeClosed: Bool = true) async throws -> [KMAccount] {
-        try accountValues.filter { includeClosed || !$0.closed }.map { account in
-            var value = account; value.balanceYen = try accountBalance(id: account.id, through: date); return value
+        // One pass over the ledger instead of one per account. Amounts are added in the same order as
+        // `accountBalance` (balance entries, then transactions) so overflow checks fail at the same point.
+        let wanted = accountValues.filter { includeClosed || !$0.closed }
+        let ids = Set(wanted.map(\.id))
+        var openingBalance: [String: Int] = [:]
+        for account in accountValues where openingBalance[account.id] == nil { openingBalance[account.id] = account.balanceYen }
+        var entryAmounts: [String: [Int]] = [:], rowAmounts: [String: [Int]] = [:]
+        for entry in masterWriteState.balanceEntries where entry.date <= date && ids.contains(entry.accountId) {
+            entryAmounts[entry.accountId, default: []].append(entry.amountYen)
+        }
+        for row in transactionValues where row.date <= date && ids.contains(row.accountId) {
+            rowAmounts[row.accountId, default: []].append(row.amountYen)
+        }
+        return try wanted.map { account in
+            var balance = try KMYen.checked(openingBalance[account.id]!)
+            for amount in entryAmounts[account.id] ?? [] { balance = try KMYen.add(balance, amount) }
+            for amount in rowAmounts[account.id] ?? [] { balance = try KMYen.add(balance, amount) }
+            var value = account; value.balanceYen = balance; return value
         }
     }
     func createAccount(_ account: KMAccount, startingBalanceYen: Int = 0, startingDate: KMDate) async throws {
