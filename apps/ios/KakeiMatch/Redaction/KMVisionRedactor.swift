@@ -6,6 +6,8 @@ import Vision
 public enum KMVisionRedactor {
     static let maxUploadBytes = 6 * 1024 * 1024
     static let maxReceiptInputBytes = 20 * 1024 * 1024
+    /// A 12 MP original only adds upload time, Vision passes and Worker memory without making print easier to read.
+    static let receiptMaxLongEdge = 2400
     private static let maxReceiptPixelDimension = 20_000
     private static let maxReceiptPixelCount: Int64 = 100_000_000
     private static let receiptJPEGQuality: CGFloat = 0.9
@@ -1344,7 +1346,8 @@ public enum KMVisionRedactor {
         return raster
     }
 
-    /// Redraws receipt JPEG/PNG/WebP into an upright JPEG raster without metadata, downscaling only if > maxBytes.
+    /// Redraws receipt JPEG/PNG/WebP into an upright JPEG raster without metadata, capped at `receiptMaxLongEdge`
+    /// and downscaled further only if the result is still > maxBytes.
     static func prepareJPEG(data: Data, contentType: String, maxBytes: Int = maxUploadBytes) throws -> Data {
         guard maxBytes > 0, maxBytes <= Self.maxUploadBytes,
               !data.isEmpty, data.count <= Self.maxReceiptInputBytes,
@@ -1364,7 +1367,8 @@ public enum KMVisionRedactor {
         guard let upright = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(rawWidth, rawHeight),
+            // ImageIO downsamples while decoding, so the full-size bitmap is never held; it never enlarges.
+            kCGImageSourceThumbnailMaxPixelSize: min(max(rawWidth, rawHeight), Self.receiptMaxLongEdge),
             kCGImageSourceShouldCacheImmediately: true
         ] as CFDictionary),
               upright.width > 0, upright.height > 0 else {
