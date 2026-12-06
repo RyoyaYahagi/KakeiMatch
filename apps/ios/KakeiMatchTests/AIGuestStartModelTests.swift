@@ -19,6 +19,7 @@ private final class AIStubProtocol: URLProtocol, @unchecked Sendable {
         switch path {
         case "/api/native/challenge":
             reply = (200, #"{"challengeId":"00000000-0000-4000-8000-000000000008","challenge":""# + KMNativeCrypto.base64URL(Data(repeating: 6, count: 32)) + #"","expiresAt":1800000060}"#)
+        case "/api/native/guest": reply = (201, #"{"sessionToken":""# + String(repeating: "S", count: 43) + #"","expiresAt":1800001000}"#)
         case "/api/native/ai/token": reply = (200, #"{"token":""# + String(repeating: "T", count: 43) + #"","expiresAt":1800000600}"#)
         case "/api/native/config": reply = (200, #"{"available":true,"rpId":"synthetic.example.test","appAttestEnvironment":"development"}"#)
         default: reply = Self.responses.withLock { $0[path] } ?? (200, "{}")
