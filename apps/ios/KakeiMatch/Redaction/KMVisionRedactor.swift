@@ -541,14 +541,48 @@ public enum KMVisionRedactor {
         }
     }
 
+    /// Vision misses small or fine-pitch 1D symbols at full resolution that it finds once the photo is reduced,
+    /// so the detector also runs on reduced copies. Boxes are normalized, so no mapping back is needed.
+    /// Only the full-size pass may throw: the extra passes cannot add a new failure.
+    private static func detectBarcodes(on image: CGImage) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)] {
+        var found = try await DetectBarcodesRequest().perform(on: image).map { ($0.boundingBox.cgRect, $0.symbology) }
+        for scale in [0.5, 0.25] as [CGFloat] {
+            guard let reduced = reducedCopy(of: image, scale: scale),
+                  let extra = try? await DetectBarcodesRequest().perform(on: reduced) else { continue }
+            for observation in extra {
+                let rect = observation.boundingBox.cgRect
+                if found.contains(where: { intersectionOverUnion($0.0, rect) > 0.2 }) { continue }
+                found.append((rect, observation.symbology))
+            }
+        }
+        return found.map { (rect: $0.0, symbology: $0.1) }
+    }
+
+    private static func reducedCopy(of image: CGImage, scale: CGFloat) -> CGImage? {
+        let width = Int(CGFloat(image.width) * scale), height = Int(CGFloat(image.height) * scale)
+        guard width >= 64, height >= 64,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+
+    private static func intersectionOverUnion(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let inter = a.intersection(b)
+        guard !inter.isNull, !inter.isEmpty else { return 0 }
+        let area = inter.width * inter.height
+        return area / (a.width * a.height + b.width * b.height - area)
+    }
+
     private static func detect(_ image: CGImage) async throws -> Detection {
         var textRequest = RecognizeTextRequest()
         textRequest.recognitionLevel = .accurate
         textRequest.recognitionLanguages = [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "en-US")]
         textRequest.usesLanguageCorrection = false
         let observations = try await textRequest.perform(on: image)
-        let barcodes = try await DetectBarcodesRequest().perform(on: image)
-        var regions = barcodes.map { $0.boundingBox.cgRect }
+        let barcodes = try await detectBarcodes(on: image)
+        var regions = barcodes.map(\.rect)
         var regionObservationLines = regions
         var lines = regions
         var regionRules = barcodes.map { _ in KMRedactionRule.barcode }
