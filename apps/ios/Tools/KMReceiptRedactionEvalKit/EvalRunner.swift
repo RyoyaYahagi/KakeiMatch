@@ -88,7 +88,8 @@ public enum EvalRunner {
                     acceptedPass: diagnostics ? outcome.diagnostics.acceptedPass : nil,
                     luminance: luminance,
                     maskRules: diagnostics ? Self.ruleIdentifiers(outcome.diagnostics.maskRules) : nil,
-                    renderedMasks: diagnostics ? outcome.diagnostics.renderedMasks : nil
+                    renderedMasks: diagnostics ? outcome.diagnostics.renderedMasks : nil,
+                    detectionFailure: Self.detectionFailure(outcome.diagnostics)
                 )
             )
         }
@@ -97,6 +98,18 @@ public enum EvalRunner {
     /// Keeps only the rule identifiers (their raw values), so the scoring never sees a receipt string.
     private static func ruleIdentifiers(_ masks: [Set<KMRedactionRule>]) -> [Set<String>] {
         masks.map { rules in Set(rules.map { $0.rawValue }) }
+    }
+
+    /// The error the redactor kept for a `detection_error` stop, in the report's form. Nil for any other stop.
+    static func detectionFailure(_ diagnostics: KMVisionRedactor.Diagnostics) -> EvalDetectionFailure? {
+        guard let failure = diagnostics.detectionFailure else { return nil }
+        return EvalDetectionFailure(
+            errorType: failure.typeName,
+            domain: failure.domain,
+            code: failure.code,
+            description: failure.localizedDescription,
+            ocrPasses: diagnostics.ocrPasses
+        )
     }
 
     private static func mapStopReason(_ reason: KMVisionRedactor.StopReason) -> EvalStopReason {

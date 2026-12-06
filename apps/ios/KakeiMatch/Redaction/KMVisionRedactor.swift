@@ -37,6 +37,24 @@ public enum KMVisionRedactor {
         case detectionError = "detection_error"
     }
 
+    /// The error a detection stopped on, as the evaluation reports it. Only `detectionError` stops set it, and the masks never read it:
+    /// it exists so that a report can say why a sample stopped.
+    public struct DetectionFailure: Sendable, Equatable {
+        /// The Swift type of the thrown error, qualified by its module.
+        public let typeName: String
+        public let domain: String
+        public let code: Int
+        public let localizedDescription: String
+
+        init(_ error: Error) {
+            let nsError = error as NSError
+            typeName = String(reflecting: type(of: error))
+            domain = nsError.domain
+            code = nsError.code
+            localizedDescription = nsError.localizedDescription
+        }
+    }
+
     public struct Diagnostics: Sendable, Equatable {
         public let acceptedPass: Int?
         public let ocrPasses: Int
@@ -46,19 +64,22 @@ public enum KMVisionRedactor {
         public let maskRules: [Set<KMRedactionRule>]
         /// The rectangles of the same masks, in the same order as `maskRules`. Geometry only: no text.
         public let renderedMasks: [CGRect]
+        public let detectionFailure: DetectionFailure?
 
         public init(
             acceptedPass: Int?,
             ocrPasses: Int,
             stopReason: StopReason?,
             maskRules: [Set<KMRedactionRule>] = [],
-            renderedMasks: [CGRect] = []
+            renderedMasks: [CGRect] = [],
+            detectionFailure: DetectionFailure? = nil
         ) {
             self.acceptedPass = acceptedPass
             self.ocrPasses = ocrPasses
             self.stopReason = stopReason
             self.maskRules = maskRules
             self.renderedMasks = renderedMasks
+            self.detectionFailure = detectionFailure
         }
     }
 
@@ -363,7 +384,7 @@ public enum KMVisionRedactor {
             return DiagnosticOutcome(
                 result: nil,
                 preview: preview,
-                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError, maskRules: attemptRules, renderedMasks: attemptMasks)
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError, maskRules: attemptRules, renderedMasks: attemptMasks, detectionFailure: DetectionFailure(error))
             )
         }
     }
@@ -390,7 +411,7 @@ public enum KMVisionRedactor {
             return DiagnosticOutcome(
                 result: nil,
                 preview: nil,
-                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError, maskRules: maskRules, renderedMasks: masks)
+                diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: ocrPasses, stopReason: .detectionError, maskRules: maskRules, renderedMasks: masks, detectionFailure: DetectionFailure(error))
             )
         }
         guard output.count <= maxUploadBytes else {
