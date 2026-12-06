@@ -46,12 +46,25 @@ struct KMSpacedDigitGroupsTests {
         ("1234 567", KMRedactionLineKind.plain),
         ("1234 56", KMRedactionLineKind.plain),
         ("5123 456", KMRedactionLineKind.plain),
-        ("ﾎﾞｰﾙﾍﾟﾝ 4901 2345 ¥198", KMRedactionLineKind.item),
     ])
     func keepsWhatIsNotOneNumber(_ text: String, _ lineKind: KMRedactionLineKind) {
         let ranges = KMRedactionRules.ranges(in: text, confidence: 0.98, afterLabel: false, lineKind: lineKind)
         #expect(ranges.isEmpty, "ranges masked \(ranges.map { String(text[$0]) }) in \(text)")
         #expect(Self.detectedOffsets(in: text).isEmpty, "detectRegions masked part of \(text)")
+    }
+
+    /// An item line above the footer keeps its digits (a product code), as the single-word digit rule does. Only the
+    /// detection above a footer line knows an item line, so the footer is part of the input.
+    @Test
+    func keepsTheDigitsOfAnItemLine() {
+        let text = "ﾎﾞｰﾙﾍﾟﾝ 4901 2345 ¥198"
+        #expect(KMRedactionRules.ranges(in: text, confidence: 0.98, afterLabel: false, lineKind: .item).isEmpty)
+        let observations = [
+            KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: CGRect(x: 0.02, y: 0.5, width: 0.4, height: 0.04)),
+            KMOCRLineObservation(text: "合計 ¥198", confidence: 0.98, boundingBox: CGRect(x: 0.02, y: 0.4, width: 0.2, height: 0.04)),
+        ]
+        let detection = KMRedactionRules.detectRegions(in: observations, imageSize: CGSize(width: 1000, height: 1000))
+        #expect(detection.regions.isEmpty)
     }
 
     /// The registration number's own digit groups are not a membership number.
