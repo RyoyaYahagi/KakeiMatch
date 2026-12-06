@@ -55,5 +55,7 @@
 
 ## 既知の限界
 
-- 停止理由は `KMVisionRedactor.StopReason` の6つ（`input_rejected`・`unreadable`・`residual_sensitive`・`pixel_gate_failed`・`oversize`・`detection_error`）を `EvalRunner` がそのまま写す。`verification_failed` は旧いレポートとの互換のために残っているが、いまは出ない。`--diagnostics` は、評価独自の OCR による信頼度（`ocrConfidence`）と、受け入れたパスの分布（`acceptedPassDistribution`）を足すだけで、停止理由には影響しない。
+- 停止理由は `KMVisionRedactor.StopReason` の6つ（`input_rejected`・`unreadable`・`residual_sensitive`・`pixel_gate_failed`・`oversize`・`detection_error`）を `EvalRunner` がそのまま写す。`verification_failed` は旧いレポートとの互換のために残っているが、いまは出ない。`--diagnostics` は、OCR の信頼度（`ocrConfidence`）と、受け入れたパスの分布（`acceptedPassDistribution`）を足すだけで、停止理由には影響しない。`ocrConfidence` は redactor の Pass 0 の OCR 結果で、評価が別に OCR を走らせて測るものではない（下の「`ocrConfidence` の測り方が変わった」）。
 - 登録番号（`T`＋13桁）と明細行の中の 13 桁の JAN は、GT の基準の「13〜19桁は隠す」と「明細行の品目コード・登録番号は残す」の両方に当たる。登録番号は残す側に決めてあり（C・D・E）、明細行の JAN は E の `undecided-01`・`02`・`05`（status は decided）で「隠す」と断言している。PR-3（#548）の裁定: きれいな T＋13 桁は、ラベルの有無にかかわらず残す（会員番号などに支配された行を除く）。接頭辞が崩れた形（7・I・1・l・D）と接頭辞のない 13 桁は、同じ行に `登録番号`／`適格請求書` のラベルがあるときだけ残す。品目行の 13 桁 JAN は隠す（利用者の決定、2026-12-04）。登録番号の支配ラベルは、数字の直前で一番近いラベルで決める（登録番号系なら残し、それ以外の機密ラベルなら隠す）。
+- `p95Seconds` に並列負荷が混ざる: `KMRedactionEvalBaselineTests` と `EvalRunner.calibrate` は最大 4 並列で画像を処理するため、そこで出る `p95Seconds` は CPU 競合を含み、直列で測った値より大きくなる。この変更の前後で c-attack の p95 が 2.78 秒から 3.02 秒になり、`gates.p95Seconds` が true から false になった。いまはこの項目をアサーションしていないので CI は落ちない。レイテンシ自体を比べるときは、既定が直列（`maxConcurrency: 1`）の CLI の値を使い、並列で測った値と混ぜない。
+- `ocrConfidence` の測り方が変わった: 以前は評価独自の OCR で測っていたが、いまは redactor が再エンコードした JPEG に対する Pass 0 の OCR で測る。そのため、この変更の前後で値は連続しない。d-synthetic は lines が 536 から 537、below06 が 240 から 245、c-attack は below06 が 190 から 192 になった。以前の報告と `ocrConfidence` を直接比べて劣化・改善と読まない。
