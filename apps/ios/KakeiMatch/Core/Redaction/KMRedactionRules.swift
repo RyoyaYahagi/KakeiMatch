@@ -132,8 +132,10 @@ enum KMRedactionRules {
     private static let registrationLabels = ["登録番号", "適格請求書"]
 
     /// Full dates and times, with the value ranges that make them real: a pattern's checked groups must be in range.
+    /// A hyphen-joined date is not one when another digit group hangs on it by a hyphen (1234-12-31-5678): the number is one number,
+    /// and taking the date out would leave a remainder too short for any digit rule to mask.
     private static let dateTimeSources: [(pattern: String, checks: [(group: Int, values: ClosedRange<Int>)])] = [
-        (#"(?<!\d)(\d{2,4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
+        (#"(?<!\d)(?<!\d-)(\d{2,4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})(?!\d)(?!-\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
         (#"(\d{2,4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
         (#"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{2,4})(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...12), (2, 1...31)]),
         (#"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)"#, [(1, 0...29), (2, 0...59), (3, 0...59)]),
@@ -143,7 +145,7 @@ enum KMRedactionRules {
         (#"(?<!\d)(\d{1,2})時(\d{1,2})分"#, [(1, 0...29), (2, 0...59)]),
     ]
     private static let protectedPatterns = [
-        #"(?i)(?<!\d)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
+        #"(?i)(?<!\d)(?<!\d-)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)(?!-\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?i)(?<!\d)\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?:令和|平成|昭和|[RHS])\s*\d{1,2}\s*[./年]\s*\d{1,2}\s*[./月]\s*\d{1,2}日?(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?<!\d)\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日(?:\s*[\(（][月火水木金土日][\)）])?"#,
@@ -1210,26 +1212,23 @@ enum KMRedactionRules {
         return lower..<upper
     }
 
-    /// Anchored forms of a complete date or date and time that is the whole of a text, with the values checked. A form that
-    /// has no separators (`needsNoSpace`) is only taken for a text without spaces, so a date and a number after it do not pass as one.
-    private static let completeDateTimeSources: [(pattern: String, checks: [(group: Int, values: ClosedRange<Int>)], needsNoSpace: Bool)] = [
+    /// Anchored forms of a complete date or date and time that is the whole of a text, with the values checked.
+    /// There is no form without separators: a bare run such as 20261201 reads the same as a transaction number, and a residual
+    /// that is let through here stays readable in the output.
+    private static let completeDateTimeSources: [(pattern: String, checks: [(group: Int, values: ClosedRange<Int>)])] = [
         (#"^(\d{2,4})[/.-](\d{1,2})[/.-](\d{1,2})(?:[\(（][月火水木金土日][\)）])?(?:(\d{1,2}):(\d{2})(?::(\d{2}))?)?$"#,
-         [(2, 1...12), (3, 1...31), (4, 0...29), (5, 0...59), (6, 0...59)], false),
+         [(2, 1...12), (3, 1...31), (4, 0...29), (5, 0...59), (6, 0...59)]),
         (#"^(\d{2,4})年(\d{1,2})月(\d{1,2})日(?:[\(（][月火水木金土日][\)）])?(?:(\d{1,2})時(\d{1,2})分)?$"#,
-         [(2, 1...12), (3, 1...31), (4, 0...29), (5, 0...59)], false),
-        (#"^(\d{4})(\d{2})(\d{2})$"#, [(2, 1...12), (3, 1...31)], true),
-        (#"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$"#, [(2, 1...12), (3, 1...31), (4, 0...29), (5, 0...59)], true),
+         [(2, 1...12), (3, 1...31), (4, 0...29), (5, 0...59)]),
     ]
 
     /// Whether `text` is one complete date, or a date and a time, whose values are in range (month 1–12, day 1–31, hour 0–29,
     /// minute and second 0–59). Used for a residual region of a re-read image, which may read a date and its time without a space.
     static func isCompleteDateTime(_ text: String) -> Bool {
-        let hasSpace = normalized(text).contains(where: \.isWhitespace)
         let compact = normalized(text).filter { !$0.isWhitespace }
         let whole = NSRange(compact.startIndex..., in: compact)
         return completeDateTimeSources.contains { source in
-            guard !(source.needsNoSpace && hasSpace),
-                  let expression = try? NSRegularExpression(pattern: source.pattern),
+            guard let expression = try? NSRegularExpression(pattern: source.pattern),
                   let match = expression.firstMatch(in: compact, range: whole) else { return false }
             return groupsInRange(match, source.checks, in: compact)
         }
