@@ -823,10 +823,13 @@ public enum KMVisionRedactor {
         guard !basePx.isEmpty, !basePx.isNull else { throw Failure(preview: nil) }
 
         let h = effectiveCharHeightPx(for: mask, imageHeight: height, defaultCharHeightPx: defaultCharHeightPx)
-        let rawPadLeft = max(2.0, 0.25 * h)
-        let rawPadRight = max(2.0, 0.25 * h)
-        let rawPadBottom = max(2.0, 0.15 * h)
-        let rawPadTop = max(2.0, 0.15 * h)
+        // EXP E1: 1D barcode margin proportional to the symbol, since the detector box is tight to the decoded bars.
+        let symbolPadX = kind == .barcode1D ? 0.08 * basePx.width : 0
+        let symbolPadY = kind == .barcode1D ? 0.12 * basePx.height : 0
+        let rawPadLeft = max(2.0, 0.25 * h, symbolPadX)
+        let rawPadRight = max(2.0, 0.25 * h, symbolPadX)
+        let rawPadBottom = max(2.0, 0.15 * h, symbolPadY)
+        let rawPadTop = max(2.0, 0.15 * h, symbolPadY)
         var padLeft = rawPadLeft
         var padRight = rawPadRight
         var padBottom = rawPadBottom
