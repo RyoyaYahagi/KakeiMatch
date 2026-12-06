@@ -44,6 +44,8 @@ import Foundation
         guard let revision = db.loadedRevision else { throw KMDataError.invalidData("端末DBの世代番号を確認できません。") }
         cachedProfileId = profileId; cachedDatabase = db; cachedStore = store; cachedRevision = revision
     }
+    /// Bytes of image payload the published snapshot keeps in memory; a test pins that it does not retain saved images.
+    var cachedImageByteCountForTesting: Int { cachedStore?.imageValues.values.reduce(0) { $0 + $1.count } ?? 0 }
     func profile() throws -> ProfilePointer { try KMJSON.decoder().decode(ProfilePointer.self, from: Data(contentsOf: pointerURL)) }
     private func profileDirectory(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString, isDirectory: true) }
     private func publish(_ pointer: ProfilePointer) throws {
@@ -87,6 +89,9 @@ import Foundation
                 // The pointer is the profile boundary. If another connection switched profiles,
                 // this working copy belongs to the superseded household and must not commit.
                 let next = try db.save(working, expectedRevision: revision, ifActive: { try self.profile().current == profileId })
+                // `save` committed the payloads to SQLite and receipts read them by ID, so holding the bytes
+                // here would keep every saved image in memory for the life of the process.
+                working.imageValues = [:]
                 cachedProfileId = profileId; cachedDatabase = db; cachedStore = working; cachedRevision = next
             }
             return value

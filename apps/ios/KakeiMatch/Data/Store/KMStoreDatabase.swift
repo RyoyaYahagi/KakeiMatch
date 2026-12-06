@@ -86,9 +86,10 @@ import Foundation
         }
     }
     private func values<T: Decodable>(_ collection: String, _: T.Type) throws -> [T] {
-        try sql.rows("SELECT json FROM objects WHERE collection=? ORDER BY ordinal", [.text(collection)]).map {
+        let decoder = KMJSON.decoder()
+        return try sql.rows("SELECT json FROM objects WHERE collection=? ORDER BY ordinal", [.text(collection)]).map {
             guard let data = $0.data("json") else { throw KMDataError.invalidData("端末DBの記録が不正です。") }
-            return try KMJSON.decoder().decode(T.self, from: data)
+            return try decoder.decode(T.self, from: data)
         }
     }
     private func singleton<T: Decodable>(_ collection: String, _: T.Type) throws -> T {
@@ -132,10 +133,11 @@ import Foundation
         try putKeyed(collection, values.enumerated().map { (String($0.offset), $0.element) })
     }
     private func putKeyed<T: Encodable>(_ collection: String, _ values: [(String, T)]) throws {
-        for (index, entry) in values.enumerated() {
-            try sql.execute("INSERT INTO objects(collection,id,ordinal,json) VALUES(?,?,?,?)",
-                [.text(collection), .text(entry.0), .integer(index), .blob(try KMJSON.encoder().encode(entry.1))])
+        let encoder = KMJSON.encoder()
+        let rows = try values.enumerated().map { index, entry in
+            [KMSQLite.Value.text(collection), .text(entry.0), .integer(index), .blob(try encoder.encode(entry.1))]
         }
+        try sql.executeMany("INSERT INTO objects(collection,id,ordinal,json) VALUES(?,?,?,?)", rows)
     }
     /// Commit the entire multi-repository change or nothing. No published in-memory mutation precedes COMMIT.
     /// `expectedRevision` defaults to the revision read by `load()`; a cache passes its own revision so a
