@@ -122,11 +122,17 @@ final class KMPayrollModel {
         status = "隠す範囲の右下をタップしてください。"
     }
 
-    func readImage() {
-        guard !reading, let imageData else { return }
+    init(api: KMWorkerAPI? = nil) { self.api = api }
+    private(set) var needsGuestStart = false
+    func confirmGuestStart() async {}
+    func cancelGuestStart() {}
+
+    @discardableResult
+    func readImage() -> Task<Void, Never>? {
+        guard !reading, let imageData else { return nil }
         guard reviewed, firstMaskPoint == nil else {
             error = "隠す範囲を確定し、個人情報を隠したことを確認してください。"
-            return
+            return nil
         }
         reading = true
         error = nil
@@ -158,6 +164,7 @@ final class KMPayrollModel {
                 self.error = "給与明細を読み取れませんでした。写真は破棄しました。写真を選び直すか、手で入力してください。"
             }
         }
+        return readTask
     }
 
     func save(allowDuplicate: Bool = false) async {

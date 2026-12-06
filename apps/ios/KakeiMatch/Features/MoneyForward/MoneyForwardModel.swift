@@ -154,6 +154,12 @@ final class KMMoneyForwardModel {
         if tag.isEmpty { recordTags[importedId] = nil } else { recordTags[importedId] = tag }
     }
 
+    init(api: KMWorkerAPI? = nil) { self.api = api }
+    private(set) var needsGuestStart = false
+    func suggestionText(for key: String) -> String? { nil }
+    func confirmGuestStart() async {}
+    func cancelGuestStart() {}
+
     func suggestCategory(for key: String) async {
         guard case .unresolved? = mappings.categories[key] else {
             statusMessage = "未対応のカテゴリだけ候補を確認できます。"
