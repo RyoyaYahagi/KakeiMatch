@@ -173,7 +173,7 @@ CI は `CODE_SIGNING_ALLOWED=NO` のため、Keychain の保存・更新・削�
 
 ## レシートのマスキング評価
 
-macOS で `swift run --package-path apps/ios km-receipt-redaction-eval IMAGE_DIRECTORY GT.json [--diagnostics] [--per-sample] [--baseline REPORT.json]` を実行する。Δ の校正は `--calibrate-ink KNOWN.json` を付けて別に実行する（後述）。評価の部品は `Tools/KMReceiptRedactionEvalKit`（GT の読み込み、インクの計算、採点は Foundation と CoreGraphics の矩形だけで動く。画像の復号と Vision を使う実行部は macOS だけ）で、CLI と CI のテストが同じものを使う。コーパスの分け方・合成セット・実画像の扱いは `eval/redaction/README.md` に書く。
+macOS で `swift run --package-path apps/ios km-receipt-redaction-eval IMAGE_DIRECTORY GT.json [--diagnostics] [--per-sample] [--baseline REPORT.json] [--ink-delta DELTA]` を実行する（`--ink-delta` は 16〜64 の整数で Δ を一時的に上書きし、未指定時は既定の 48 を使う）。Δ の校正は `--calibrate-ink KNOWN.json` を付けて別に実行する（後述、`--ink-delta` を併用するとその Δ のみを測る）。評価の部品は `Tools/KMReceiptRedactionEvalKit`（GT の読み込み、インクの計算、採点は Foundation と CoreGraphics の矩形だけで動く。画像の復号と Vision を使う実行部は macOS だけ）で、CLI と CI のテストが同じものを使う。コーパスの分け方・合成セット・実画像の扱いは `eval/redaction/README.md` に書く。
 
 GT は `file`（画像の相対パス）、`fields`、`sensitive` を持つ配列。矩形の JSON 形式は `[[x, y], [width, height]]`（左下原点、0〜1 の座標）で、`fields`・`sensitive` の各要素に任意の `rotation`（度）を付けられる。`rotation` は画像画素空間（左上原点、X 右・Y 下）で回転前の左上角 `(x * W, (1 - (y + height)) * H)` を中心とした時計回りの回転角（度。Label Studio の定義に一致）であり、省略時または `0`（360 の倍数を含む）のときは軸平行矩形として現行どおりに扱う。
 

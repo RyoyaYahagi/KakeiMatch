@@ -306,9 +306,9 @@ public struct EvalBaseline: Sendable {
 
     /// Throws when the report has no per-sample records (it must come from a run with `--per-sample`), or when it was measured
     /// with other ink constants or without them: its leaks would then mean something else.
-    public static func decode(_ data: Data) throws -> EvalBaseline {
+    public static func decode(_ data: Data, inkDelta: Int = EvalInk.delta) throws -> EvalBaseline {
         let report = try JSONDecoder().decode(Report.self, from: data)
-        guard report.inkParameters == EvalInk.parameters else { throw CocoaError(.fileReadCorruptFile) }
+        guard report.inkParameters == EvalInk.parameters(delta: inkDelta) else { throw CocoaError(.fileReadCorruptFile) }
         var leaking = Set<Key>()
         for sample in report.perSample {
             for region in sample.regions where EvalRegionKind(rawValue: region.kind)?.isLeak == true {
@@ -352,6 +352,7 @@ public struct EvalAccumulator: Sendable {
     public static let maxStopPercent = 2
     public static let maxP95Seconds = 3.0
 
+    private let inkDelta: Int
     private var report = EvalReport()
     private var durations: [Double] = []
     private var maskRatios: [Double] = []
@@ -366,7 +367,10 @@ public struct EvalAccumulator: Sendable {
     private var sawInk = false
     private var records: [EvalSampleRecord] = []
 
-    public init() {}
+    public init(inkDelta: Int = EvalInk.delta) {
+        self.inkDelta = inkDelta
+        self.report.inkParameters = EvalInk.parameters(delta: inkDelta)
+    }
 
     public mutating func add(_ sample: EvalSample, _ outcome: EvalOutcome) {
         report.samples += 1
@@ -393,7 +397,7 @@ public struct EvalAccumulator: Sendable {
                     strict = EvalGeometry.covered(box.rect, by: outcome.masks)
                 }
                 if !strict { report.leaksStrict += 1 }
-                kind = Self.classify(box, strictlyCovered: strict, map)
+                kind = Self.classify(box, strictlyCovered: strict, map, delta: inkDelta)
             } else {
                 kind = .stopped
             }
@@ -460,7 +464,7 @@ public struct EvalAccumulator: Sendable {
             ruleCounts = counts
             if let rects = outcome.renderedMasks, let luminance = outcome.luminance {
                 let fields = sample.fields.compactMap { field in field.orientedBox.map { (kind: field.kind.rawValue, box: $0) } }
-                let overlaps = EvalRuleFieldOverlap.counts(masks: rects, rules: masks, fields: fields, luminance: luminance)
+                let overlaps = EvalRuleFieldOverlap.counts(masks: rects, rules: masks, fields: fields, luminance: luminance, delta: inkDelta)
                 for (rule, kinds) in overlaps {
                     for (kind, count) in kinds { maskRuleFieldCounts[rule, default: [:]][kind, default: 0] += count }
                 }
@@ -524,14 +528,14 @@ public struct EvalAccumulator: Sendable {
 
     /// The kind of a sensitive region (design §1.2). `strictlyCovered` is the v1 answer: no point of the box is uncovered.
     /// Where the range cannot be judged by ink (§1.1), the v1 answer stands, so a region is never passed on no evidence.
-    static func classify(_ box: CGRect, strictlyCovered: Bool, _ map: EvalInkMap?) -> EvalRegionKind {
-        classify(EvalOrientedBox(rect: box), strictlyCovered: strictlyCovered, map)
+    static func classify(_ box: CGRect, strictlyCovered: Bool, _ map: EvalInkMap?, delta: Int = EvalInk.delta) -> EvalRegionKind {
+        classify(EvalOrientedBox(rect: box), strictlyCovered: strictlyCovered, map, delta: delta)
     }
 
-    static func classify(_ box: EvalOrientedBox, strictlyCovered: Bool, _ map: EvalInkMap?) -> EvalRegionKind {
+    static func classify(_ box: EvalOrientedBox, strictlyCovered: Bool, _ map: EvalInkMap?, delta: Int = EvalInk.delta) -> EvalRegionKind {
         if strictlyCovered { return .covered }
         guard let map, let region = EvalInkMap.rangePixelRegion(of: box, in: map.luminance) else { return .leakUnverifiable }
-        return map.profile(of: region).kind(EvalInk.delta)
+        return map.profile(of: region).kind(delta)
     }
 
     /// Masked area share for v1 comparison and ink-fallback: exact geometry when unrotated, pixel-center share when rotated.
@@ -568,7 +572,7 @@ public struct EvalAccumulator: Sendable {
     /// A range that cannot be judged by ink is judged by the area rule (v1) instead, and counted as such.
     private mutating func judgePiece(_ piece: EvalOrientedBox, kind: String, _ map: EvalInkMap?, _ masks: [CGRect]) -> Bool {
         if let map, let region = EvalInkMap.rangePixelRegion(of: piece, in: map.luminance) {
-            let stats = map.stats(of: region)
+            let stats = map.stats(of: region, delta: inkDelta)
             if stats.detectable {
                 return stats.covered * 100 <= EvalInk.maxCoveredPercent * stats.ink && !stats.columnFailed
             }
@@ -579,9 +583,10 @@ public struct EvalAccumulator: Sendable {
 
     private mutating func recordSelfCheck(_ sample: EvalSample, _ map: EvalInkMap) {
         sawInk = true
+        let delta = inkDelta
         func detected(_ box: EvalOrientedBox) -> Bool {
             guard let region = EvalInkMap.rangePixelRegion(of: box, in: map.luminance) else { return false }
-            return map.profile(of: region).detectable(EvalInk.delta)
+            return map.profile(of: region).detectable(delta)
         }
         for region in sample.sensitive {
             selfCheck.sensitive.total += 1
