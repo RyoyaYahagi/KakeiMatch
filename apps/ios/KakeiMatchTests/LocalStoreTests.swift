@@ -661,6 +661,36 @@ import ZIPFoundation
         #expect(try await migrated.accounts().first { $0.name == "現金" }?.balanceYen == 58340)
         #expect(try await migrated.transaction(id: "split")?.splits?.map(\.amountYen) == [-1000, -2000])
     }
+    @Test func actualReconciledFlagIsImportedForRegularAndSplitTransactions() async throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let editDirectory = try temporary(); defer { try? FileManager.default.removeItem(at: editDirectory) }
+        let bytes = try Data(contentsOf: fixture("synthetic", "kmb"))
+        let altered = try rewrite(bytes, actual: { zip in
+            try changeZIP(zip, in: editDirectory) { db in
+                let bank = try #require(try db.rows("SELECT id FROM accounts WHERE name='メイン口座'").first?.string("id"))
+                let food = try #require(try db.rows("SELECT id FROM categories WHERE name='食費'").first?.string("id"))
+                let daily = try #require(try db.rows("SELECT id FROM categories WHERE name='日用品'").first?.string("id"))
+                try db.execute("INSERT INTO transactions(id,acct,date,amount,category,cleared,reconciled) VALUES('rec-single',?,20261014,-1500,?,1,1)",
+                    [.text(bank), .text(food)])
+                try db.execute("INSERT INTO transactions(id,acct,date,amount,category,cleared,reconciled) VALUES('unrec-single',?,20261014,-1200,?,1,0)",
+                    [.text(bank), .text(food)])
+                try db.execute("INSERT INTO transactions(id,acct,date,amount,category,isParent,cleared,reconciled) VALUES('rec-split',?,20261014,-3000,NULL,1,1,1)",
+                    [.text(bank)])
+                try db.execute("INSERT INTO transactions(id,acct,date,amount,category,isChild,parent_id,cleared,reconciled) VALUES('rec-child-a',?,20261014,-1000,?,1,'rec-split',1,1)",
+                    [.text(bank), .text(food)])
+                try db.execute("INSERT INTO transactions(id,acct,date,amount,category,isChild,parent_id,cleared,reconciled) VALUES('rec-child-b',?,20261014,-2000,?,1,'rec-split',1,0)",
+                    [.text(bank), .text(daily)])
+            }
+        })
+        let file = directory.appendingPathComponent("reconciled.kmb"); try altered.write(to: file)
+        let store = try KMSQLiteStore(directory: directory); try await store.importBackup(from: file)
+        #expect(try await store.transaction(id: "rec-single")?.reconciled == true)
+        #expect(try await store.transaction(id: "unrec-single")?.reconciled == false)
+        let split = try #require(try await store.transaction(id: "rec-split"))
+        #expect(split.reconciled == true)
+        #expect(split.splits?.first { $0.id == "rec-child-a" }?.reconciled == true)
+        #expect(split.splits?.first { $0.id == "rec-child-b" }?.reconciled == false)
+    }
     @Test func failedActualStagingKeepsExistingDataAndCleansTarget() async throws {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let store = try KMSQLiteStore(directory: directory), row = try await seed(store), id = try store.profile().current
