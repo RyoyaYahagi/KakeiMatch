@@ -1,6 +1,6 @@
 import { emptyPayroll } from './payroll-schema';
 import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Miniflare } from "miniflare";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -43,7 +43,10 @@ const fetchOk = (value: unknown, status = 200): typeof fetch => vi.fn(async (_ur
   return Response.json(value, { status });
 }) as typeof fetch;
 const limits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
-const migrations = ["0001_auth.sql", "0002_entitlements_usage.sql", "0003_receipt_ai_flows.sql", "0004_ai_provider_costs.sql", "0005_ai_global_guardrails.sql", "0006_contact_submissions.sql", "0007_account_deletion.sql", "0014_guest_ai.sql", "0015_uncounted_provider_errors.sql", "0016_category_suggestion_flows.sql", "0017_jev_upstream_circuits.sql"].map(name => readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+const migrations = readdirSync(new URL("../migrations/", import.meta.url))
+  .filter(name => name.endsWith(".sql"))
+  .sort()
+  .map(name => readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
 function sqliteDb() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON");
@@ -51,6 +54,20 @@ function sqliteDb() {
   const db = sqliteD1(sqlite);
   return { db, dispose: async () => sqlite.close() };
 }
+
+it("applies every migration file from migrations/ in worker test DB", async () => {
+  const { db, dispose } = sqliteDb();
+  try {
+    const storekitTable = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='store_subscriptions'").bind().first<{ name: string }>();
+    expect(storekitTable?.name).toBe("store_subscriptions");
+    const removedSession = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='session'").bind().first<{ name: string }>();
+    expect(removedSession).toBeNull();
+    const auditIndex = await db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='admin_audit_log_created_idx'").bind().first<{ name: string }>();
+    expect(auditIndex?.name).toBe("admin_audit_log_created_idx");
+  } finally {
+    await dispose();
+  }
+});
 
 it("uses Tokyo month buckets across year and leap-year boundaries", () => {
   expect(monthKey(Date.parse("2026-12-31T14:59:59Z") / 1000)).toBe("2026-12");
@@ -225,6 +242,7 @@ describe.each(["SQLite", "D1"])("AI gateway receipt flows with %s", mode => {
   });
   it("does not add legacy provider rows to new usage, even in the cutover month", async () => {
     await grant(30);
+    await db.prepare("CREATE TABLE IF NOT EXISTS ai_usage (user_id TEXT NOT NULL, month TEXT NOT NULL, gemini_count INTEGER NOT NULL DEFAULT 0, jev_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, month))").bind().run();
     await db.prepare("INSERT INTO ai_usage VALUES (?, '2026-09', 40, 25)").bind("synthetic-user").run();
     expect(await usage()).toMatchObject({ used: 0, remaining: 30 });
     expect((await gemini()).status).toBe(200);

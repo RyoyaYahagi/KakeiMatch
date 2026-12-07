@@ -1,15 +1,12 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { ADMIN_OPERATOR_PRINCIPAL_ID, handleAdminRequest, type AdminEnv } from "./admin";
 import { sqliteD1 } from "./test-support/sqlite-d1";
 
-const migrationNames = [
-  "0001_auth.sql", "0002_entitlements_usage.sql", "0003_receipt_ai_flows.sql", "0004_ai_provider_costs.sql",
-  "0005_ai_global_guardrails.sql", "0006_contact_submissions.sql", "0007_account_deletion.sql", "0014_guest_ai.sql",
-  "0015_uncounted_provider_errors.sql", "0016_category_suggestion_flows.sql", "0016_feedback_inbox.sql",
-  "0017_jev_upstream_circuits.sql", "0018_native_app_auth.sql", "0019_admin_operator_principal.sql",
-];
+const migrationNames = readdirSync(new URL("../migrations/", import.meta.url))
+  .filter(name => name.endsWith(".sql"))
+  .sort();
 const origin = "https://kakeimatch.example";
 const teamDomain = "https://example.cloudflareaccess.com";
 const audience = "admin-aud";
@@ -49,6 +46,7 @@ async function createAccessFixture() {
 
 async function setup() {
   sqlite = new DatabaseSync(":memory:");
+  sqlite.exec("PRAGMA foreign_keys = ON");
   const db = sqliteD1(sqlite);
   const migrations = migrationNames.map(name => readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8")
     .replace(/^--.*$/gm, "").replace(/\s+/g, " ").trim()).join(" ");
@@ -195,5 +193,21 @@ describe("admin D1 APIs", () => {
     delete neitherEnv.CF_ACCESS_TEAM_DOMAIN;
     delete neitherEnv.CF_ACCESS_AUD;
     expect((await handleAdminRequest(get("/api/admin/feedback", validJwt), neitherEnv, options)).status).toBe(503);
+  });
+
+  it("applies every migration from migrations/ and enforces SQLite foreign keys", async () => {
+    const { db } = await setup();
+    const fk = await db.prepare("PRAGMA foreign_keys").bind().first<{ foreign_keys: number }>();
+    expect(fk?.foreign_keys).toBe(1);
+    await expect(
+      db.prepare("INSERT INTO account_entitlements(user_id,plan,monthly_ai_limit) VALUES ('missing-user','pro',10)").bind().run(),
+    ).rejects.toThrow(/FOREIGN KEY/i);
+
+    const storekitTable = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='store_subscriptions'").bind().first<{ name: string }>();
+    expect(storekitTable?.name).toBe("store_subscriptions");
+    const removedSession = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='session'").bind().first<{ name: string }>();
+    expect(removedSession).toBeNull();
+    const auditIndex = await db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='admin_audit_log_created_idx'").bind().first<{ name: string }>();
+    expect(auditIndex?.name).toBe("admin_audit_log_created_idx");
   });
 });
