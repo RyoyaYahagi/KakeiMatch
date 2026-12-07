@@ -52,6 +52,9 @@ function mapRepositoryError(error: unknown): never {
   if (code.includes("not_found") || code.includes("not_owned") || code.includes("candidate")) {
     throw new ReconciliationActionError("not_found", 404, "対象が見つかりません。");
   }
+  if (code.includes("already_used")) {
+    throw new ReconciliationActionError("receipt_already_used", 409, "このレシートはすでに別の明細と紐付けられています。画面を更新してください。");
+  }
   if (code.includes("conflict") || code.includes("resolved") || code.includes("rejected")) {
     throw new ReconciliationActionError("decision_conflict", 409, "この明細はすでに判断されています。画面を更新してください。");
   }
