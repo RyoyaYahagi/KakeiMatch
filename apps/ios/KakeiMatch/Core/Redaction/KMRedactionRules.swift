@@ -482,7 +482,26 @@ enum KMRedactionRules {
             for tIdx in brandLast4TokenIndices(in: line.tokens) {
                 maskToken(lineIdx, tIdx, rule: .brandLast4)
             }
+            func maskObservationMatch(_ obsIdx: Int, _ match: RuleMatch) {
+                let obs = observations[obsIdx]
+                // A number inside a kept registration number is that number, not a phone or postal code.
+                // Priority 1B and 4 already honour this; 1C did not, so a hyphenated T-number lost its digits.
+                if match.rule == .phone || match.rule == .postal,
+                   (allObsRegRanges[obsIdx] ?? []).contains(where: { overlaps($0, match.range) }) { return }
+                var rect = obs.boxForRange(match.range) ?? obs.boundingBox
+                // Vision trims the ends of a character-range box, and a phone number that loses its first or last digits
+                // still leaks. When the number is most of the line, the whole line box is the safer cover.
+                if match.rule == .phone, match.range.upperBound.utf16Offset(in: obs.text) - match.range.lowerBound.utf16Offset(in: obs.text) >= (obs.text.utf16.count * 6) / 10 {
+                    rect = obs.boundingBox
+                }
+                maskRect(lineIdx, rect, observationLine: obs.boundingBox, rule: match.rule)
+                for (tIdx, tok) in line.tokens.enumerated() where tok.obsIndex == obsIdx && overlaps(tok.rawRange, match.range) {
+                    maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx))
+                }
+            }
+
             let lineObsIndices = Set(line.tokens.map(\.obsIndex))
+            var ownMatches: [Int: [RuleMatch]] = [:]
             for obsIdx in lineObsIndices {
                 let obs = observations[obsIdx]
                 let norm = normalized(obs.text)
@@ -491,22 +510,17 @@ enum KMRedactionRules {
                     continue
                 }
                 let obsRanges = priorityOneRanges(in: obs.text, normalized: norm, tokens: [], includeTokenSpans: false)
-                for match in obsRanges {
-                    // A number inside a kept registration number is that number, not a phone or postal code.
-                    // Priority 1B and 4 already honour this; 1C did not, so a hyphenated T-number lost its digits.
-                    if match.rule == .phone || match.rule == .postal,
-                       (allObsRegRanges[obsIdx] ?? []).contains(where: { overlaps($0, match.range) }) { continue }
-                    var rect = obs.boxForRange(match.range) ?? obs.boundingBox
-                    // Vision trims the ends of a character-range box, and a phone number that loses its first or last digits
-                    // still leaks. When the number is most of the line, the whole line box is the safer cover.
-                    if match.rule == .phone, match.range.upperBound.utf16Offset(in: obs.text) - match.range.lowerBound.utf16Offset(in: obs.text) >= (obs.text.utf16.count * 6) / 10 {
-                        rect = obs.boundingBox
-                    }
-                    maskRect(lineIdx, rect, observationLine: obs.boundingBox, rule: match.rule)
-                    for (tIdx, tok) in line.tokens.enumerated() where tok.obsIndex == obsIdx && overlaps(tok.rawRange, match.range) {
-                        maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx))
-                    }
-                }
+                ownMatches[obsIdx] = obsRanges
+                for match in obsRanges { maskObservationMatch(obsIdx, match) }
+            }
+
+            // Vision may cut one printed line into several observations ("山田 太郎" | "様", "〒" | "1234567", "090-1234" | "-5678"),
+            // and no single piece then holds the whole value. The line is read once more as one text, and what that finds
+            // beyond what each piece already gave is masked on the pieces it falls in.
+            for match in lineTextMatches(of: line, observations: observations, imageWidth: width, imageHeight: height) {
+                let own = ownMatches[match.obsIndex] ?? []
+                if own.contains(where: { $0.rule == match.rule && $0.range.lowerBound <= match.range.lowerBound && match.range.upperBound <= $0.range.upperBound }) { continue }
+                maskObservationMatch(match.obsIndex, RuleMatch(rule: match.rule, range: match.range))
             }
         }
 
@@ -981,6 +995,61 @@ enum KMRedactionRules {
         return result
     }
 
+    /// A `priorityOneRanges` match that falls inside one observation of a line, found by reading the whole line as one text.
+    private struct LineTextMatch {
+        let obsIndex: Int
+        let rule: KMRedactionRule
+        let range: Range<String.Index>
+    }
+
+    /// The pieces of a line join with nothing between them when they touch, a space across a word gap and a line break across
+    /// a column gap, so a value can run from one piece into the next but never across columns.
+    private static func lineTextMatches(
+        of line: VisualLine,
+        observations: [KMOCRLineObservation],
+        imageWidth: CGFloat,
+        imageHeight: CGFloat
+    ) -> [LineTextMatch] {
+        var order: [Int] = []
+        for token in line.tokens where !order.contains(token.obsIndex) { order.append(token.obsIndex) }
+        guard order.count > 1 else { return [] }
+
+        var joined = ""
+        var segments: [(obsIndex: Int, lower: Int, upper: Int)] = []
+        var previousBox: CGRect?
+        for obsIdx in order {
+            let obs = observations[obsIdx]
+            let norm = normalized(obs.text)
+            if let previousBox {
+                let gapPx = (obs.boundingBox.minX - previousBox.maxX) * imageWidth
+                let charHeightPx = max(previousBox.height, obs.boundingBox.height) * imageHeight
+                joined += gapPx <= 0.5 * charHeightPx ? "" : (gapPx <= 1.35 * charHeightPx ? " " : "\n")
+            }
+            previousBox = obs.boundingBox
+            // A piece whose normalization changes its length cannot be mapped back; it is masked whole by its own pass.
+            guard norm.utf16.count == obs.text.utf16.count else { joined += "\n"; continue }
+            let lower = joined.utf16.count
+            joined += norm
+            segments.append((obsIdx, lower, joined.utf16.count))
+        }
+        guard segments.count > 1 else { return [] }
+
+        var result: [LineTextMatch] = []
+        for match in priorityOneRanges(in: joined, normalized: joined, tokens: [], includeTokenSpans: false) {
+            let span = NSRange(match.range, in: joined)
+            for segment in segments {
+                let lower = max(span.location, segment.lower)
+                let upper = min(span.location + span.length, segment.upper)
+                guard lower < upper else { continue }
+                let obs = observations[segment.obsIndex]
+                let start = String.Index(utf16Offset: lower - segment.lower, in: obs.text)
+                let end = String.Index(utf16Offset: upper - segment.lower, in: obs.text)
+                result.append(LineTextMatch(obsIndex: segment.obsIndex, rule: match.rule, range: start..<end))
+            }
+        }
+        return result
+    }
+
     private static func maskedPanTokenSpans(in tokens: [Token]) -> [[Int]] {
         var spans: [[Int]] = []
         var i = 0
@@ -1171,9 +1240,23 @@ enum KMRedactionRules {
         return String(token.map { lookalikeMap[$0] ?? $0 })
     }
 
+    /// Vision reads the hyphen of a thermal-printed number as any of these, and none of the digit rules look for them.
+    private static let hyphenLookalikes: Set<UInt32> = [0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212, 0xfe63]
+    /// A long-vowel mark is a letter in a word, so it counts as a hyphen only when a digit stands on both sides.
+    private static let longVowelMarks: Set<UInt32> = [0x30fc, 0xff70]
+
+    /// Length-preserving (one scalar to one scalar, all in the BMP): callers map ranges between the raw and the normalized text.
     private static func normalized(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
+        let scalars = Array(text.unicodeScalars)
+        func isDigit(_ index: Int) -> Bool {
+            guard scalars.indices.contains(index) else { return false }
+            let value = scalars[index].value
+            return (0x30...0x39).contains(value) || (0xff10...0xff19).contains(value)
+        }
+        return String(String.UnicodeScalarView(scalars.enumerated().map { index, scalar in
             if scalar.value == 0x3000 { return Unicode.Scalar(0x20)! }
+            if hyphenLookalikes.contains(scalar.value), isDigit(index - 1) || isDigit(index + 1) { return "-" }
+            if longVowelMarks.contains(scalar.value), isDigit(index - 1), isDigit(index + 1) { return "-" }
             return (0xff01...0xff5e).contains(scalar.value) ? Unicode.Scalar(scalar.value - 0xfee0)! : scalar
         }))
     }
