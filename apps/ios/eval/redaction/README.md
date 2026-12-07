@@ -11,7 +11,7 @@
 | C | 安全性の攻撃セット（合成）43枚 | `c-attack/` | CI（`KMRedactionEvalBaselineTests`）、macOS の CLI |
 | C' | 実画像の余白に偽の機密を描き込む | 手元だけ | 未作成（S1 の対象外） |
 | D | 回帰セット。合成 38枚はここ、Costco の実写真は手元だけ | `d-synthetic/` | C と同じ |
-| E | 規則単体（Vision なし）288件 | `rule-cases.json` | CI（`KMRedactionRuleCasesTests`）、Linux でも実行できる |
+| E | 規則単体（Vision なし）297件 | `rule-cases.json` | CI（`KMRedactionRuleCasesTests`）、Linux でも実行できる |
 
 実画像とその GT はコミットしない。合成の画像に写っている店名・氏名・番号・URL はすべて架空。
 
