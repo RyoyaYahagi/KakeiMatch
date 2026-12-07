@@ -240,6 +240,52 @@ describe('POST /api/storekit/notifications', () => {
     expect(await futureRes.json()).toEqual({ error: 'invalid_jws' });
   });
 
+  // The handler floors its clock to whole seconds, so same-second signatures must not look like the future.
+  it('accepts a notification signed within the same second as the receiver clock', async () => {
+    const outer = await signPayload(chain, {
+      notificationType: 'TEST',
+      notificationUUID: 'uuid-same-second',
+      signedDate: NOW * 1000 + 999,
+      data: { environment: 'Sandbox', bundleId: 'jp.kakeimatch.ios' },
+    });
+    const res = await handleStoreKitNotificationRequest(
+      postNotification({ signedPayload: outer }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it('applies a notification whose transaction and renewal info were all signed in the receiver\'s current second', async () => {
+    const sameSecondMs = NOW * 1000 + 500;
+    const tx = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: {
+        originalTransactionId: ORIG_TX_ID,
+        transactionId: '2000000000000011',
+        signedDate: sameSecondMs,
+        expiresDate: (NOW + 30 * 86400) * 1000,
+        appAccountToken: USER_UUID,
+      },
+    });
+    const signedRenewalInfo = await signPayload(chain, { originalTransactionId: ORIG_TX_ID, autoRenewStatus: 1, signedDate: sameSecondMs });
+    const signedPayload = await signPayload(chain, {
+      notificationType: 'SUBSCRIBED',
+      subtype: 'INITIAL_BUY',
+      notificationUUID: 'uuid-same-second-sub',
+      version: '2.0',
+      signedDate: sameSecondMs,
+      data: { bundleId: 'jp.kakeimatch.ios', environment: 'Sandbox', signedTransactionInfo: tx.jws, signedRenewalInfo },
+    });
+    const response = await handleStoreKitNotificationRequest(
+      postNotification({ signedPayload }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ received: true, outcome: 'applied', status: 'active' });
+  });
+
   it('inserts a new subscription on SUBSCRIBED via appAccountToken and stores timestamps in required units', async () => {
     const expiresSec = NOW + 30 * 86400;
     const notifSignedMs = (NOW - 10) * 1000;

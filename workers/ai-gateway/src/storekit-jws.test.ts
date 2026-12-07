@@ -125,9 +125,23 @@ describe('StoreKit JWS verification', () => {
     ).rejects.toThrow('invalid_jws_header');
   });
 
-  it('rejects a payload whose signedDate is in the future', async () => {
+  // Receivers floor their clock to whole seconds, so a JWS Apple signed moments ago can look up to 999ms ahead.
+  it.each([999, 30_000])('accepts a signedDate %ims ahead of the receiver clock', async (aheadMs) => {
     const fixture = await buildStoreKitJwsFixture({
-      payloadOverrides: { signedDate: storeKitTestNow.getTime() + 1000 },
+      payloadOverrides: { signedDate: storeKitTestNow.getTime() + aheadMs },
+    });
+
+    await expect(
+      verifyStoreKitTransactionJws(fixture.jws, {
+        now: fixture.now,
+        testTrustAnchor: fixture.trustAnchorDER,
+      }),
+    ).resolves.toMatchObject({ signedDateMs: storeKitTestNow.getTime() + aheadMs });
+  });
+
+  it('rejects a payload whose signedDate is in the future beyond the allowed skew', async () => {
+    const fixture = await buildStoreKitJwsFixture({
+      payloadOverrides: { signedDate: storeKitTestNow.getTime() + 30_001 },
     });
 
     await expect(

@@ -250,8 +250,19 @@ export async function createFeedbackIssue(input: FeedbackAdminInput & {
 }
 
 /** Called by a scheduled Worker handler; expired feedback and encrypted originals are deleted together. */
+// Bounded so one statement stays under D1's per-query time limit after a long gap; the next run continues.
+const PURGE_CHUNK_ROWS = 500;
+const PURGE_MAX_CHUNKS = 40;
+
 export async function purgeExpiredFeedback(db: AccountD1Database, now: number): Promise<number> {
-  const result = await db.prepare('DELETE FROM feedback_submissions WHERE retention_expires_at<=?').bind(now).run();
-  if (!result.success) throw new Error('temporarily_unavailable');
-  return result.meta?.changes ?? 0;
+  let total = 0;
+  for (let chunk = 0; chunk < PURGE_MAX_CHUNKS; chunk += 1) {
+    const result = await db.prepare('DELETE FROM feedback_submissions WHERE rowid IN (SELECT rowid FROM feedback_submissions WHERE retention_expires_at<=? LIMIT ?)')
+      .bind(now, PURGE_CHUNK_ROWS).run();
+    if (!result.success) throw new Error('temporarily_unavailable');
+    const changes = result.meta?.changes ?? 0;
+    total += changes;
+    if (changes < PURGE_CHUNK_ROWS) break;
+  }
+  return total;
 }
