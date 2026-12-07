@@ -73,6 +73,20 @@ enum KMMoneyForwardPresentation {
     static let undoFailureMessage = "一部の取引を取り消せませんでした。履歴からもう一度お試しください。"
     static let undoConfirmation = "この移行で登録した取引を削除します。移行後の編集も削除されます。追加したカテゴリと支払元は残ります。続けますか？"
 
+    /// The category name sent to the AI suggestion API.
+    /// Joined with " / " only when a minor category exists, and cut to the API's 200 UTF-16 unit limit on a character boundary.
+    static func suggestionSourceName(major: String, minor: String) -> String {
+        let major = major.trimmingCharacters(in: .whitespacesAndNewlines), minor = minor.trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = minor.isEmpty ? major : "\(major) / \(minor)"
+        var result = "", units = 0
+        for character in joined {
+            units += character.utf16.count
+            if units > 200 { break }
+            result.append(character)
+        }
+        return result
+    }
+
     /// Same grouping and order as `moneyforward-ui.ts` renderMappings.
     static func categoryGroups(_ rows: [KMMoneyForwardRow]) -> [CategoryGroup] {
         var order: [String] = []

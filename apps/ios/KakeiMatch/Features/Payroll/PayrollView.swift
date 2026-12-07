@@ -25,7 +25,8 @@ struct PayrollView: View {
                         ProgressView("給与明細を読み込んでいます。")
                     } else {
                         photoControls
-                        if let image = model.image {
+                        if model.hasPhoto {
+                          if let image = model.previewImage {
                             maskingPreview(image)
                             checkbox("不要な個人情報を隠しました。必要な部分をAIへ送信します", isOn: model.reviewed, toggle: { model.reviewed.toggle() }, id: "payroll.maskingConsent")
                             Button(model.reading ? "読み取り中…" : "AIで読み取る") {
@@ -34,9 +35,12 @@ struct PayrollView: View {
                                 .buttonStyle(KMButtonStyle(role: .secondary))
                                 .disabled(model.reading)
                                 .accessibilityIdentifier("payroll.aiButton")
+                          } else {
+                            ProgressView("写真を開いています。").frame(maxWidth: .infinity)
+                          }
                         }
                         feedback
-                        if model.image == nil { form }
+                        if !model.hasPhoto { form }
                     }
                 }
                 .foregroundStyle(KMColor.text)
@@ -47,6 +51,11 @@ struct PayrollView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("payroll.screen")
+        .overlay {
+            if model.needsGuestStart {
+                KMGuestStartDialog(identifierPrefix: "payroll", cancel: { model.cancelGuestStart() }, start: { await model.confirmGuestStart() })
+            }
+        }
         .task { await model.load(repositories) }
         .onDisappear { if !showsCamera { model.cancel() } }
         .onChange(of: model.reviewFingerprint) { _, _ in
@@ -166,7 +175,7 @@ struct PayrollView: View {
                     }
                 }
                 .buttonStyle(KMButtonStyle(role: .primary))
-                .disabled(model.saving || model.loading || model.reading || model.image != nil || !model.reviewed)
+                .disabled(model.saving || model.loading || model.reading || model.hasPhoto || !model.reviewed)
                 .accessibilityIdentifier("payroll.saveButton")
             }
         }
