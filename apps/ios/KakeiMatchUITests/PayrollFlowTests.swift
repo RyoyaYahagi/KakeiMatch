@@ -2,10 +2,11 @@ import XCTest
 
 final class PayrollFlowTests: XCTestCase {
     @MainActor
-    private func openPayroll(appearance: String, draft: Bool = false) -> XCUIApplication {
+    private func openPayroll(appearance: String, draft: Bool = false, photoOpening: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-UITestFixture", "payroll", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
         if draft { app.launchArguments.append("-PayrollDraft") }
+        if photoOpening { app.launchArguments.append("-PayrollPhotoOpening") }
         app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = appearance
         app.launch()
         XCTAssertTrue(app.buttons["add-record"].waitForExistence(timeout: 10))
@@ -14,7 +15,11 @@ final class PayrollFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["income.payrollButton"].waitForExistence(timeout: 5))
         app.buttons["income.payrollButton"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["payroll.screen"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.textFields["payroll.employerName"].waitForExistence(timeout: 5))
+        if photoOpening {
+            XCTAssertTrue(app.descendants(matching: .any)["写真を開いています。"].waitForExistence(timeout: 5))
+        } else {
+            XCTAssertTrue(app.textFields["payroll.employerName"].waitForExistence(timeout: 5))
+        }
         return app
     }
 
@@ -58,6 +63,19 @@ final class PayrollFlowTests: XCTestCase {
     @MainActor func testPayrollInitialDarkScreenshot() { capture(appearance: "dark", name: "payroll-initial-dark") }
     @MainActor func testPayrollConfirmLightScreenshot() { capture(appearance: "light", name: "payroll-confirm-light", bottom: true) }
     @MainActor func testPayrollConfirmDarkScreenshot() { capture(appearance: "dark", name: "payroll-confirm-dark", bottom: true) }
+
+    @MainActor func testPayrollPhotoOpeningScreenshotsLightAndDark() {
+        continueAfterFailure = false
+        for appearance in ["light", "dark"] {
+            let app = openPayroll(appearance: appearance, photoOpening: true)
+            XCTAssertFalse(app.textFields["payroll.employerName"].exists)
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = "payroll-photo-opening-\(appearance)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            app.terminate()
+        }
+    }
 
     @MainActor private func capture(appearance: String, name: String, bottom: Bool = false) {
         continueAfterFailure = false
