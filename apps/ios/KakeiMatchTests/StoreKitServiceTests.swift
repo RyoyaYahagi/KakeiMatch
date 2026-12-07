@@ -95,6 +95,7 @@ private actor FakeStoreKitService: KMStoreKitServicing {
     private(set) var fetchCount = 0
     private(set) var finishedTransactionIDs: [UInt64] = []
     private(set) var observerStarted = false
+    private var updateHandler: (@Sendable (KMStoreKitVerifiedTransaction) async -> Void)?
 
     init(
         sandbox: Bool = true,
@@ -148,12 +149,18 @@ private actor FakeStoreKitService: KMStoreKitServicing {
         finishedTransactionIDs.append(id)
     }
 
-    func startObservingUpdates(onTransaction _: @escaping @Sendable (KMStoreKitVerifiedTransaction) async -> Void) {
+    func startObservingUpdates(onTransaction: @escaping @Sendable (KMStoreKitVerifiedTransaction) async -> Void) {
         observerStarted = true
+        updateHandler = onTransaction
     }
 
     func stopObservingUpdates() {
         observerStarted = false
+        updateHandler = nil
+    }
+
+    func emitObservedTransaction(_ transaction: KMStoreKitVerifiedTransaction) async {
+        await updateHandler?(transaction)
     }
 }
 
@@ -457,6 +464,58 @@ struct StoreKitNativeAuthModelTests {
         await staleModel.loadStoreKitSandboxIfNeeded()
         await staleModel.purchaseStoreKitProduct(id: KMStoreKitConfiguration.proMonthlyProductID)
         #expect(staleModel.storeKitStatusMessage == "より新しい取引が既に反映されています。")
+    }
+
+    @Test(arguments: [
+        KMStoreKitTransactionResponse(synced: false, status: .active, expiresAt: nil, productId: KMStoreKitConfiguration.proMonthlyProductID, reason: nil),
+        KMStoreKitTransactionResponse(synced: false, reason: .ownerChangeRateLimited),
+        KMStoreKitTransactionResponse(synced: false, reason: .staleOwnerTransfer),
+        KMStoreKitTransactionResponse(synced: false, reason: .staleTransaction),
+    ])
+    func unsyncedResponseDoesNotFinishTransactionOnPurchaseRestoreOrObservedUpdate(
+        response: KMStoreKitTransactionResponse
+    ) async {
+        let purchaseStoreKit = FakeStoreKitService(sandbox: true)
+        let purchaseModel = KMNativeAuthModel(
+            service: UnsyncedResponseAuthService(response: response),
+            storeKit: purchaseStoreKit,
+            storeKitSandboxFlagEnabled: true
+        )
+        await purchaseModel.loadStoreKitSandboxIfNeeded()
+        await purchaseModel.purchaseStoreKitProduct(id: KMStoreKitConfiguration.proMonthlyProductID)
+        #expect(await purchaseStoreKit.finishedTransactionIDs.isEmpty)
+
+        let restoredTx = KMStoreKitVerifiedTransaction(
+            transactionID: 3003,
+            productID: KMStoreKitConfiguration.proMonthlyProductID,
+            jwsRepresentation: "unsynced.restore.jws",
+            isSandboxOrXcode: true
+        )
+        let restoreStoreKit = FakeStoreKitService(sandbox: true, entitlements: [restoredTx])
+        let restoreModel = KMNativeAuthModel(
+            service: UnsyncedResponseAuthService(response: response),
+            storeKit: restoreStoreKit,
+            storeKitSandboxFlagEnabled: true
+        )
+        await restoreModel.loadStoreKitSandboxIfNeeded()
+        await restoreModel.restoreStoreKitPurchases()
+        #expect(await restoreStoreKit.finishedTransactionIDs.isEmpty)
+
+        let observedTx = KMStoreKitVerifiedTransaction(
+            transactionID: 4004,
+            productID: KMStoreKitConfiguration.proMonthlyProductID,
+            jwsRepresentation: "unsynced.observed.jws",
+            isSandboxOrXcode: true
+        )
+        let observedStoreKit = FakeStoreKitService(sandbox: true)
+        let observedModel = KMNativeAuthModel(
+            service: UnsyncedResponseAuthService(response: response),
+            storeKit: observedStoreKit,
+            storeKitSandboxFlagEnabled: true
+        )
+        await observedModel.loadStoreKitSandboxIfNeeded()
+        await observedStoreKit.emitObservedTransaction(observedTx)
+        #expect(await observedStoreKit.finishedTransactionIDs.isEmpty)
     }
 }
 
