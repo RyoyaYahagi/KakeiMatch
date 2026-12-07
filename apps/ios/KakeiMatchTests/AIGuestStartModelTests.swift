@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Observation
 import Synchronization
 import Testing
 @testable import KakeiMatch
@@ -88,6 +89,31 @@ struct AIGuestStartModelTests {
 
         await model.confirmGuestStart()
         #expect(!model.needsGuestStart)
+        #expect(AIStubProtocol.count("/api/native/ai/category-suggestion") == 1)
+        #expect(model.suggestionText(for: key) != nil)
+    }
+
+    @Test func categorySuggestionContinuesWhenGuestDialogTaskIsCancelledOnDismiss() async throws {
+        let (model, key) = try await moneyForward(guest: false)
+        AIStubProtocol.responses.withLock { $0["/api/native/ai/category-suggestion"] = (200, #"{"categoryId":null}"#) }
+        await model.suggestCategory(for: key)
+        #expect(model.needsGuestStart)
+
+        // Simulate SwiftUI cancelling KMGuestStartDialog's `.task` as soon as `needsGuestStart` flips to `false`.
+        let dialogTask = Mutex<Task<Void, Never>?>(nil)
+        withObservationTracking {
+            _ = model.needsGuestStart
+        } onChange: {
+            dialogTask.withLock { $0 }?.cancel()
+        }
+        let task = Task { @MainActor in
+            await model.confirmGuestStart()
+        }
+        dialogTask.withLock { $0 = task }
+        await task.value
+
+        #expect(!model.needsGuestStart)
+        #expect(model.statusMessage == nil)
         #expect(AIStubProtocol.count("/api/native/ai/category-suggestion") == 1)
         #expect(model.suggestionText(for: key) != nil)
     }
