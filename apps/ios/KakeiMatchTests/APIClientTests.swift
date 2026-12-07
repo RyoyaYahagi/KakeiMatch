@@ -1394,6 +1394,22 @@ struct APIClientTests {
         #expect(APIStub.state.withLock { $0.requests.filter { $0.url?.path == "/api/native/ai/gemini" }.count } == 1)
     }
 
+    @Test(arguments: [
+        ("Unauthorized", "text/plain"),
+        (#"{"error":"unauthorized","detail":"expired"}"#, "application/json; charset=utf-8"),
+        ("not-json", "application/json; charset=utf-8"),
+    ])
+    func bearer401DropsTokenRegardlessOfResponseFormat(body: String, contentType: String) async throws {
+        let store = Self.nativeCredentials()
+        APIStub.reset { request in
+            request.url?.path == "/api/native/ai/gemini"
+                ? .init(status: 401, body: body, contentType: contentType)
+                : Self.aiReply(request, body: Self.token)
+        }
+        await #expect(throws: KMAPIError.invalidResponse) { try await perform(.receipt, client: client(credentials: store)) }
+        #expect(store.read("ai-token") == nil)
+    }
+
     @Test
     func cancellationIsNotConvertedToNetworkFailure() async throws {
         APIStub.reset { _ in throw URLError(.cancelled) }
