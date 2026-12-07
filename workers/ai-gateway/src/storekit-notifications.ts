@@ -2,6 +2,7 @@ import type { AccountEnv } from './account-db';
 import { parseStoreKitConfig, type StoreKitEnv } from './entitlements';
 import { readRequestBytes } from './request-body';
 import {
+  SIGNED_DATE_FUTURE_SKEW_MS,
   verifyStoreKitJws,
   verifyStoreKitTransactionJws,
   type StoreKitEnvironment,
@@ -120,7 +121,7 @@ function optionalTimestampMs(value: unknown): number | null {
 
 function parseRenewalInfoPayload(payload: Record<string, unknown>, nowMs: number): VerifiedRenewalInfo {
   const signedDateMs = optionalTimestampMs(payload.signedDate);
-  if (signedDateMs !== null && signedDateMs > nowMs) {
+  if (signedDateMs !== null && signedDateMs > nowMs + SIGNED_DATE_FUTURE_SKEW_MS) {
     throw new Error('future_signed_date');
   }
   let autoRenewStatus: 0 | 1 | null = null;
@@ -305,6 +306,30 @@ async function recordNotification(
   return (result.meta?.changes ?? 0) === 1;
 }
 
+// Only the idempotency check reads this table, and Apple stops redelivering a notification long before this age,
+// (its retries span days, not months) so a row older than the retention is not expected to be replayed. Keep it in one place so the purge and tests agree.
+export const STORE_NOTIFICATION_RETENTION_SECONDS = 180 * 24 * 60 * 60;
+
+const PURGE_CHUNK_ROWS = 500;
+const PURGE_MAX_CHUNKS = 40;
+
+/** Deletes in small chunks because one unbounded DELETE can exceed the D1 per-statement time limit after a long outage. */
+export async function purgeExpiredStoreNotifications(db: Db, now: number): Promise<number> {
+  const cutoff = now - STORE_NOTIFICATION_RETENTION_SECONDS;
+  let total = 0;
+  for (let chunk = 0; chunk < PURGE_MAX_CHUNKS; chunk += 1) {
+    const result = await db
+      .prepare('DELETE FROM store_notifications WHERE rowid IN (SELECT rowid FROM store_notifications WHERE received_at<=? LIMIT ?)')
+      .bind(cutoff, PURGE_CHUNK_ROWS)
+      .run();
+    if (!result.success) throw new Error('storekit_notification_purge_failed');
+    const changes = result.meta?.changes ?? 0;
+    total += changes;
+    if (changes < PURGE_CHUNK_ROWS) break;
+  }
+  return total;
+}
+
 /**
  * Handles POST /api/storekit/notifications (App Store Server Notifications V2).
  *
@@ -374,7 +399,7 @@ export async function handleStoreKitNotificationRequest(
     notificationType = requireNonEmptyString(outerPayload.notificationType, 64);
     subtype = optionalNonEmptyString(outerPayload.subtype, 64);
     signedDateMs = requireTimestampMs(outerPayload.signedDate);
-    if (signedDateMs > nowMs) {
+    if (signedDateMs > nowMs + SIGNED_DATE_FUTURE_SKEW_MS) {
       return json(403, { error: 'invalid_jws' });
     }
     if (!isPlainObject(outerPayload.data)) {

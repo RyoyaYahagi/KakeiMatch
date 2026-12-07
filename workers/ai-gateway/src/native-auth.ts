@@ -293,11 +293,19 @@ async function authenticatedRequest(request: Request, env: NativeEnv & { ACCOUNT
 }
 
 /** Scheduled cleanup is independent of household data and never revives expired credentials. */
+// Bounded so one statement stays under D1's per-query time limit after a long gap; the next run continues.
+const PURGE_CHUNK_ROWS = 500;
+const PURGE_MAX_CHUNKS = 40;
+
 export async function purgeNativeCredentials(db: Db, now: number): Promise<void> {
-  const results = await db.batch<AccountD1BatchResult>([
-    db.prepare('DELETE FROM native_challenges WHERE expires_at<=?').bind(now),
-    db.prepare('DELETE FROM native_ai_tokens WHERE expires_at<=?').bind(now),
-    db.prepare('DELETE FROM native_sessions WHERE expires_at<=?').bind(now),
-  ]);
-  if (results.some(result => !result.success)) throw new Error('native_cleanup_failed');
+  const chunked = (table: string) => db
+    .prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE expires_at<=? LIMIT ?)`)
+    .bind(now, PURGE_CHUNK_ROWS);
+  for (let chunk = 0; chunk < PURGE_MAX_CHUNKS; chunk += 1) {
+    const results = await db.batch<AccountD1BatchResult>([
+      chunked('native_challenges'), chunked('native_ai_tokens'), chunked('native_sessions'),
+    ]);
+    if (results.some(result => !result.success)) throw new Error('native_cleanup_failed');
+    if (results.every(result => (result.meta?.changes ?? 0) < PURGE_CHUNK_ROWS)) break;
+  }
 }
