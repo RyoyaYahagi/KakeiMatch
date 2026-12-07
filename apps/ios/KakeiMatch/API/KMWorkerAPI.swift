@@ -587,14 +587,15 @@ actor KMWorkerAPI {
         }
         try Task.checkCancellation()
         guard revision == credentialRevision else { throw CancellationError() }
-        guard let http = response as? HTTPURLResponse, http.url == request.url,
-              data.count <= 1024 * 1024,
+        guard let http = response as? HTTPURLResponse, http.url == request.url else { throw KMAPIError.invalidResponse }
+        if http.statusCode == 401, authorization?.hasPrefix("Bearer ") == true {
+            try clearAccessToken()
+        }
+        guard data.count <= 1024 * 1024,
               http.value(forHTTPHeaderField: "Content-Type")?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == "application/json" else { throw KMAPIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             let code = try KMAPIValidation.decode(Failure.self, data: data, shape: .object(["error": .text(max: 100)])).error
-            let error = KMAPIError.from(status: http.statusCode, code: code)
-            if http.statusCode == 401, authorization?.hasPrefix("Bearer ") == true { try clearAccessToken() }
-            throw error
+            throw KMAPIError.from(status: http.statusCode, code: code)
         }
         return try KMAPIValidation.decode(T.self, data: data, shape: shape)
     }
