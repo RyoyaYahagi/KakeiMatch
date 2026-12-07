@@ -170,8 +170,8 @@ export function validateCoverage(tests, shards) {
   }
 }
 
-// Shard 0 also runs the Swift Testing unit tests; kept at the recent macos-26 median (256 to 344 seconds across runs 47623108711, 47547173036, 47511036785, 47457034182) so shard 0 does not bottleneck the matrix.
-export const unitTestSeconds = 312;
+// Shard 0 also runs the Swift Testing unit tests; kept at the recent macos-26 median of the "Swift Testing" step on main (186 to 232 seconds across runs 47725743795, 47719404302, 47715073823, 47650106759, 47647550586, after #567 and #568) so shard 0 does not bottleneck the matrix.
+export const unitTestSeconds = 224;
 
 // firstShardSeconds is time that shard 0 spends before its UI tests start.
 // A selection smaller than count leaves some shards empty; ui-tests still needs every matrix entry.
