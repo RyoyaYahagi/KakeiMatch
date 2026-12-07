@@ -13,6 +13,16 @@ test('keeps the newest three ios-deriveddata caches and prunes older generations
   assert.deepEqual(selectCachesToPrune(caches).map(c => c.id).sort((a, b) => a - b), [1, 4]);
 });
 
+test('keeps the newest two ios-spm-build caches and leaves ios-deriveddata generations to their own rule', () => {
+  const caches = [
+    { id: 30, key: 'ios-spm-build-v1-old', ref: 'refs/heads/main', created_at: '2026-12-01T00:00:00Z' },
+    { id: 31, key: 'ios-spm-build-v1-mid', ref: 'refs/pull/575/merge', created_at: '2026-12-02T00:00:00Z' },
+    { id: 32, key: 'ios-spm-build-v1-new', ref: 'refs/heads/main', created_at: '2026-12-03T00:00:00Z' },
+    { id: 33, key: 'ios-deriveddata-v1-a', ref: 'refs/heads/main', created_at: '2026-12-01T00:00:00Z' },
+  ];
+  assert.deepEqual(selectCachesToPrune(caches).map(c => c.id), [30]);
+});
+
 test('keeps the newest two pnpm-store caches and prunes older ones', () => {
   const caches = [
     { id: 10, key: 'pnpm-store-Linux-a', ref: 'refs/heads/main', created_at: '2026-12-01T00:00:00Z' },

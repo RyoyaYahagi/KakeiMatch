@@ -190,6 +190,20 @@ jobs:
             echo "- Exact cache hit: \`${hit:-false}\`"
             echo "- Matched key: \`${matched:-none}\`"
           } >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Restore SwiftPM build cache
+        id: spm-cache
+        if: steps.cache-env.outputs.xcode != '' && steps.cache-env.outputs.macos != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/ios/.build
+          key: ios-spm-build-v1-${{ runner.os }}-${{ steps.cache-env.outputs.macos }}-${{ steps.cache-env.outputs.xcode }}-${{ hashFiles('apps/ios/Package.swift') }}-${{ hashFiles('apps/ios/KakeiMatch/**', 'apps/ios/KakeiMatchCoreTests/**', 'apps/ios/Tools/**') }}
+          restore-keys: |
+            ios-spm-build-v1-${{ runner.os }}-${{ steps.cache-env.outputs.macos }}-${{ steps.cache-env.outputs.xcode }}-${{ hashFiles('apps/ios/Package.swift') }}-
+      - name: Discard partial SwiftPM build after cache restore failure
+        if: steps.spm-cache.outcome == 'failure'
+        continue-on-error: true
+        run: rm -rf .build
       - name: Run macOS core tests without a simulator
         run: swift test --package-path .
       - name: Validate UI shard coverage
@@ -313,6 +327,13 @@ jobs:
         with:
           path: apps/ios/DerivedData
           key: ${{ steps.deriveddata-cache.outputs.cache-primary-key }}
+      - name: Save SwiftPM build cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-primary-key != '' && steps.spm-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: apps/ios/.build
+          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
 
   # Shard 0 also runs the Swift Testing unit tests on its simulator. A separate job
   # waited for another macOS runner and booted another simulator for about two minutes of tests.
@@ -637,8 +658,13 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      # Spotlight indexing (mds/mdworker) competes with xcodebuild for CPU on the hosted runner.
+      - name: Disable Spotlight indexing
+        continue-on-error: true
+        run: sudo mdutil -a -i off || true
+      # release-build builds for generic/platform=iOS only, so skip simctl discovery that costs 8-49s on cold CoreSimulator.
       - name: Select Xcode
-        run: bash scripts/ci-simulator.sh select
+        run: bash scripts/ci-simulator.sh select-xcode
       - name: Generate Xcode project
         run: |
           curl --fail --location --silent --show-error --retry 3 \
@@ -655,14 +681,22 @@ jobs:
       - name: Verify the Release build has the release flavor
         run: bash scripts/verify-build-flavor.sh DerivedData/Build/Products/Release-iphoneos/KakeiMatch.app release
       # A build that lacks a key, or carries a changed one, must fail the check, or the check proves nothing.
+      # The real binary was already verified above; use a minimal bundle with the real plists so strings/nm is not repeated 7 times on the full Mach-O binary.
       - name: Verify the flavor check rejects a changed or incomplete app
         run: |
           app=DerivedData/Build/Products/Release-iphoneos/KakeiMatch.app
+          executable="$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Info.plist")"
+          base="$RUNNER_TEMP/tampered-base/KakeiMatch.app"
+          rm -rf "$RUNNER_TEMP/tampered-base"
+          mkdir -p "$base"
+          cp "$app/Info.plist" "$app/PrivacyInfo.xcprivacy" "$base/"
+          printf 'clean\n' > "$base/$executable"
+          bash scripts/verify-build-flavor.sh "$base" release
           reject() {
             local label="$1"; shift
             rm -rf "$RUNNER_TEMP/tampered"
             mkdir "$RUNNER_TEMP/tampered"
-            cp -R "$app" "$RUNNER_TEMP/tampered/KakeiMatch.app"
+            cp -R "$base" "$RUNNER_TEMP/tampered/KakeiMatch.app"
             "$@"
             if bash scripts/verify-build-flavor.sh "$RUNNER_TEMP/tampered/KakeiMatch.app" release > "$RUNNER_TEMP/tampered.log" 2>&1; then
               echo "the check accepted: $label" >&2
@@ -673,6 +707,7 @@ jobs:
           }
           plist="$RUNNER_TEMP/tampered/KakeiMatch.app/Info.plist"
           manifest="$RUNNER_TEMP/tampered/KakeiMatch.app/PrivacyInfo.xcprivacy"
+          binary="$RUNNER_TEMP/tampered/KakeiMatch.app/$executable"
           reject "a changed privacy manifest" plutil -replace NSPrivacyTracking -bool YES "$manifest"
           reject "no KMNativeAPIHost" plutil -remove KMNativeAPIHost "$plist"
           reject "no KMBuildFlavor" plutil -remove KMBuildFlavor "$plist"
@@ -680,6 +715,7 @@ jobs:
           reject "KMStoreKitSandboxUI true in a release build" plutil -replace KMStoreKitSandboxUI -bool YES "$plist"
           reject "KMStoreKitSandboxUI as a string" plutil -replace KMStoreKitSandboxUI -string false "$plist"
           reject "a different KMNativeAPIHost" plutil -replace KMNativeAPIHost -string example.invalid "$plist"
+          reject "a leaked Muse symbol in the binary" bash -c 'printf "KMMuseExport\n" > "$1"' _ "$binary"
       - name: Build Personal for devices without signing
         if: ${{ github.event_name != 'pull_request' }}
         run: |

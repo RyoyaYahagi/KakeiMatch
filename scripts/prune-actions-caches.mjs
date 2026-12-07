@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 const RETENTION_RULES = [
   // Main builds save one DerivedData cache per source hash; keep only the newest entries so total usage stays well under the 10 GiB limit.
   { prefix: 'ios-deriveddata-v1-', keep: 3, mainOnly: false },
+  // The SwiftPM .build cache is keyed by source hash like DerivedData, so generations pile up on every source change; two are enough because only the latest hash or its prefix fallback is ever restored.
+  { prefix: 'ios-spm-build-v1-', keep: 2, mainOnly: false },
   { prefix: 'pnpm-store-', keep: 2, mainOnly: false },
   // Legacy setup-node pnpm caches saved under PR refs cannot be reused by other PRs and previously consumed ~4.9 GB.
   { prefix: 'node-cache-Linux-x64-pnpm-', keep: 1, mainOnly: true },
