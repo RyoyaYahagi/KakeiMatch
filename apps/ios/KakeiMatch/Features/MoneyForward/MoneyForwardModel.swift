@@ -212,6 +212,10 @@ final class KMMoneyForwardModel {
     /// Creates the guest session behind the dialog, then repeats the suggestion the person asked for.
     func confirmGuestStart() async {
         guard needsGuestStart else { return }
+        #if DEBUG
+        // Simulator cannot complete App Attest, so return early to keep the dialog open for screenshot capture.
+        if KMMoneyForwardFixture.scenario == "guestStart" { return }
+        #endif
         do {
             try await workerClient().createNativeGuest()
             guard needsGuestStart else { return }
@@ -455,8 +459,12 @@ extension KMMoneyForwardModel {
     /// Opt-in synthetic state for XCUITest. Only available with an in-memory fixture.
     func loadScenarioIfNeeded(_ repositories: KMRepositories?) async {
         guard let repositories, repositories.fixtureName != nil, phase == .select, parsed == nil,
-              KMMoneyForwardFixture.scenario == "sample" else { return }
+              let scenario = KMMoneyForwardFixture.scenario,
+              scenario == "sample" || scenario == "guestStart" else { return }
         await loadCSV(data: Data(KMMoneyForwardFixture.csv.utf8), name: "synthetic.csv", repositories: repositories)
+        if scenario == "guestStart" {
+            needsGuestStart = true
+        }
     }
 }
 #endif
