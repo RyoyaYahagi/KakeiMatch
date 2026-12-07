@@ -216,6 +216,8 @@ export async function createFeedbackIssue(input: FeedbackAdminInput & {
   if (!row.kind) throw new Error('invalid_feedback');
   if (row.github_issue_state === 'done' && row.github_issue_number && row.github_issue_url) return { issueNumber: row.github_issue_number, issueUrl: row.github_issue_url };
   if (row.github_issue_state === 'unknown' || row.github_issue_state === 'in_progress') throw new Error('issue_submission_unknown');
+  // Explicitly strip ASCII control characters before passing issue titles to GitHub.
+  // eslint-disable-next-line no-control-regex
   const title = sanitizeFeedbackMessage(input.draft.title).replace(/[\r\n\x00-\x1f]/g, ' ').trim();
   const draftBody = sanitizeFeedbackMessage(input.draft.body);
   if (!title || title.length > 120 || !draftBody.trim() || draftBody.length > 8000) throw new Error('invalid_issue_draft');

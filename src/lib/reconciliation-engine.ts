@@ -82,7 +82,7 @@ export type ReconciliationEngineResult = {
   receiptResults: ReconciliationReceiptResult[];
 };
 
-const GENERAL_SEPARATOR = /[-‐‑‒–—―・,，.．/／\\:：;；|｜_＿()（）\[\]［］{}｛｝「」『』【】]+/gu;
+const GENERAL_SEPARATOR = /[-‐‑‒–—―・,，.．/／\\:：;；|｜_＿()（）[\]［］{}｛｝「」『』【】]+/gu;
 
 const CORPORATE_FORM = /^(?:株式会社|\(株\)|カブシキガイシャ)|(?:株式会社|\(株\)|カブシキガイシャ)$/u;
 

@@ -221,4 +221,19 @@ struct MoneyForwardPresentationTests {
     private func key(_ row: KMMoneyForwardRow) -> String {
         KMMoneyForwardParser.categoryKey(kind: row.kind, major: row.majorCategory, minor: row.minorCategory)
     }
+
+    @Test func suggestionNameJoinsMajorAndMinorOnlyWhenMinorExists() {
+        #expect(KMMoneyForwardPresentation.suggestionSourceName(major: "食費", minor: "外食") == "食費 / 外食")
+        #expect(KMMoneyForwardPresentation.suggestionSourceName(major: "食費", minor: "") == "食費")
+        #expect(KMMoneyForwardPresentation.suggestionSourceName(major: " 食費 ", minor: "  ") == "食費")
+    }
+
+    @Test func suggestionNameStaysWithinTheApiLimitWithoutSplittingACharacter() {
+        let long = KMMoneyForwardPresentation.suggestionSourceName(major: String(repeating: "あ", count: 150), minor: String(repeating: "い", count: 150))
+        #expect(long.utf16.count <= 200)
+        // Surrogate pairs count as two UTF-16 units; the cut must not leave half of one.
+        let emoji = KMMoneyForwardPresentation.suggestionSourceName(major: String(repeating: "😀", count: 120), minor: "")
+        #expect(emoji.utf16.count <= 200)
+        #expect(emoji.allSatisfy { $0 == "😀" })
+    }
 }

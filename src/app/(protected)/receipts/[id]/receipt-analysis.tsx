@@ -163,6 +163,8 @@ export default function ReceiptAnalysis({ receiptId }: { receiptId: string }) {
 
   return (
     <section className="receipt-review" aria-label="レシート読み取り結果">
+      {/* Authenticated API route image cannot go through the Next.js image optimizer. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="receipt-preview receipt-detail-image" src={`/api/receipts/${encodedId}/image`} alt="保存したレシート" />
 
       {loading ? (

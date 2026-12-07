@@ -283,6 +283,40 @@ struct KMReceiptRedactionTests {
         #expect(residual.preview != nil)
     }
 
+    @Test
+    func diagnosticsPreservePass0OCRConfidencesAcrossPasses() async throws {
+        let data = try Self.receipt(degraded: false).data
+        let region = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1)
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            calls += 1
+            if calls == 1 {
+                return .init(regions: [region], lines: [region], text: ["Synthetic Market 2026/11/24"],
+                             readable: true, regionObservationLines: [region], regionRules: [.email],
+                             ocrConfidences: [0.95, 0.72])
+            }
+            return .init(regions: [], lines: [], text: ["Synthetic Market 2026/11/24"],
+                         readable: true, ocrConfidences: [0.11])
+        }
+        #expect(outcome.diagnostics.acceptedPass == 1)
+        #expect(outcome.diagnostics.initialOCRConfidences == [0.95, 0.72])
+    }
+
+    /// A detection error keeps the error it threw, so a report can say why the sample stopped; the stop itself is unchanged.
+    @Test
+    func detectionErrorKeepsTheThrownError() async throws {
+        let data = try Self.receipt(degraded: false).data
+        let error = KMSyntheticDetectionFailure.textRequest
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in throw error }
+        #expect(outcome.diagnostics.stopReason == .detectionError)
+        #expect(outcome.diagnostics.ocrPasses == 1)
+        let failure = try #require(outcome.diagnostics.detectionFailure)
+        #expect(failure.typeName.hasSuffix("KMSyntheticDetectionFailure"))
+        #expect(failure.domain == (error as NSError).domain)
+        #expect(failure.code == (error as NSError).code)
+        #expect(failure.localizedDescription == (error as NSError).localizedDescription)
+    }
+
     /// The identifiers are written into reports, so they must not change when a rule is renamed.
     @Test
     func ruleIdentifiersAreStable() {

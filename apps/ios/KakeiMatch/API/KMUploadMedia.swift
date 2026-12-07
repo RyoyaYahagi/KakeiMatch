@@ -37,8 +37,8 @@ struct KMMaskedPayrollImage: Sendable {
     private init(upload: KMUploadImage) { self.upload = upload }
 
     /// Same normalized two-corner rectangles as financial-image.ts. No OCR/redaction guesswork.
-    @MainActor
-    static func prepare(data: Data, contentType: String, masks: [CGRect], maskingConfirmed: Bool) throws -> Self {
+    /// Not main-actor: decoding and redrawing a 20 MiB photo blocked the UI, so callers run it off the main thread.
+    nonisolated static func prepare(data: Data, contentType: String, masks: [CGRect], maskingConfirmed: Bool) throws -> Self {
         let normalizedMasks = masks.map(\.standardized)
         guard maskingConfirmed, !data.isEmpty, data.count <= 20 * 1024 * 1024,
               KMUploadImage.matches(data, contentType: contentType), masks.count <= 100,
