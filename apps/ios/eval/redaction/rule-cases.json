@@ -4501,7 +4501,7 @@
     {
       "id": "usep-03",
       "group": "l_unicode_sep",
-      "text": "TEL 03‐1234‐5678",
+      "text": "03‐1234‐5678",
       "confidence": 0.98,
       "lineKind": "plain",
       "mask": [

@@ -60,8 +60,8 @@ struct KMSplitObservationLineTests {
     /// Pieces that sit in different columns are not one line of text: nothing joins them.
     @Test
     func keepsPiecesInSeparateColumns() {
-        let left = Self.piece("090-1234", x: 0.02)
-        let right = Self.piece("5678", x: 0.7)
+        let left = Self.piece("090", x: 0.02)
+        let right = Self.piece("-5678", x: 0.7)
         #expect(Self.regions([left, right]).isEmpty)
         let item = Self.piece("牛乳", x: 0.02)
         let honorific = Self.piece("様", x: 0.7)
