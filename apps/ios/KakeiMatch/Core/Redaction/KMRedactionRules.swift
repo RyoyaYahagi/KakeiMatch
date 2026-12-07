@@ -71,6 +71,7 @@ public enum KMRedactionRule: String, CaseIterable, Sendable {
     case digitsGe12 = "digits_ge12"
     case digitsLeadingZero10To11 = "digits_leading_zero_10_11"
     case digits8To11 = "digits_8_11"
+    case digitGroups8To11 = "digit_groups_8_11"
     case barcode = "barcode"
     case barcodeDigits = "barcode_digits"
     case maskedPanInkPrefix = "masked_pan_ink_prefix"
@@ -220,6 +221,17 @@ enum KMRedactionRules {
         // 5. Priority 4 & Digit bands per token
         let isItem = (lineKind == .item) && !containsLabelBrandOrMask(line, labelMatches: labelMatches)
         let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
+
+        // Not skipped on an item line: a number written in a row's margin makes its last group look like the row's price.
+        let runs = spacedDigitGroupRuns(in: tokens) { idx in
+            let range = tokens[idx].rawRange
+            return !found.contains(where: { overlaps($0, range) })
+                && !regRanges.contains(where: { overlaps($0, range) })
+                && !protectedRanges.contains(where: { overlaps($0, range) })
+        }
+        for run in runs {
+            found.append(tokens[run.lowerBound].rawRange.lowerBound..<tokens[run.upperBound - 1].rawRange.upperBound)
+        }
 
         for (idx, token) in tokens.enumerated() {
             if found.contains(where: { overlaps($0, token.rawRange) }) { continue }
@@ -480,7 +492,16 @@ enum KMRedactionRules {
                 }
                 let obsRanges = priorityOneRanges(in: obs.text, normalized: norm, tokens: [], includeTokenSpans: false)
                 for match in obsRanges {
-                    let rect = obs.boxForRange(match.range) ?? obs.boundingBox
+                    // A number inside a kept registration number is that number, not a phone or postal code.
+                    // Priority 1B and 4 already honour this; 1C did not, so a hyphenated T-number lost its digits.
+                    if match.rule == .phone || match.rule == .postal,
+                       (allObsRegRanges[obsIdx] ?? []).contains(where: { overlaps($0, match.range) }) { continue }
+                    var rect = obs.boxForRange(match.range) ?? obs.boundingBox
+                    // Vision trims the ends of a character-range box, and a phone number that loses its first or last digits
+                    // still leaks. When the number is most of the line, the whole line box is the safer cover.
+                    if match.rule == .phone, match.range.upperBound.utf16Offset(in: obs.text) - match.range.lowerBound.utf16Offset(in: obs.text) >= (obs.text.utf16.count * 6) / 10 {
+                        rect = obs.boundingBox
+                    }
                     maskRect(lineIdx, rect, observationLine: obs.boundingBox, rule: match.rule)
                     for (tIdx, tok) in line.tokens.enumerated() where tok.obsIndex == obsIdx && overlaps(tok.rawRange, match.range) {
                         maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx))
@@ -495,6 +516,20 @@ enum KMRedactionRules {
             let isAboveFooter = footerStartIndex.map { lineIdx < $0 } ?? false
             let isItem = isAboveFooter && isItemLine(line, labelMatches: lineLabels[lineIdx])
             let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
+
+            // Not skipped on an item line, for the same reason as in `ranges`.
+            let groupRuns = spacedDigitGroupRuns(in: line.tokens) { tIdx in
+                let token = line.tokens[tIdx]
+                return !maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx))
+                    && !(allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
+                    && !(allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
+            }
+            for run in groupRuns {
+                let indices = Array(run)
+                let unionRect = indices.reduce(CGRect.null) { $0.union(line.tokens[$1].rect) }
+                maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: indices), rule: .digitGroups8To11)
+                for tIdx in indices { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
+            }
 
             for (tIdx, token) in line.tokens.enumerated() {
                 if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
@@ -784,6 +819,43 @@ enum KMRedactionRules {
             end += 1
         }
         return end
+    }
+
+    private static func digitGroupLength(of token: Token) -> Int? {
+        let text = applyLookalikesIfNumericHeavy(token.normalizedText)
+        guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return text.count
+    }
+
+    /// Narrow on purpose: this is the shape membership numbers are printed in. Dates (4-2-2), amounts (3-3-3) and 5-4 groupings
+    /// would mask fields the receipt must keep, and 12 digits or more are the card-format rule's to judge.
+    private static func isSpacedDigitNumber(_ lengths: [Int]) -> Bool {
+        guard (2...3).contains(lengths.count), lengths[0] == 4, lengths[1] == 4 else { return false }
+        return lengths.count == 2 || (1...3).contains(lengths[2])
+    }
+
+    /// Only a whole run counts: a part of a longer run of groups belongs to some other number, and masking it would cut that number.
+    private static func spacedDigitGroupRuns(in tokens: [Token], isEligible: (Int) -> Bool) -> [Range<Int>] {
+        var runs: [Range<Int>] = []
+        var start = 0
+        while start < tokens.count {
+            guard isEligible(start), let first = digitGroupLength(of: tokens[start]) else {
+                start += 1
+                continue
+            }
+            var lengths = [first]
+            var end = start + 1
+            while end < tokens.count,
+                  !tokens[end].isColumnBreakBefore,
+                  isEligible(end),
+                  let length = digitGroupLength(of: tokens[end]) {
+                lengths.append(length)
+                end += 1
+            }
+            if isSpacedDigitNumber(lengths) { runs.append(start..<end) }
+            start = end
+        }
+        return runs
     }
 
     /// A label value ends where the digit groups stop; an expiry stays a single word.
