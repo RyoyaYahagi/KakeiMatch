@@ -1,0 +1,78 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import KakeiMatchCore
+
+/// Vision may cut one printed line into several observations. The regex rules that read a name, a postal code or a phone
+/// number have to read the line, not one piece of it (Issue #548). The names and numbers are made up.
+struct KMSplitObservationLineTests {
+    static let imageSize = CGSize(width: 1000, height: 1000)
+    static let y: CGFloat = 0.5
+    static let height: CGFloat = 0.04
+
+    /// A piece that is as wide as its characters (0.02 each), starting at `x`.
+    private static func piece(_ text: String, x: CGFloat) -> KMOCRLineObservation {
+        KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: CGRect(x: x, y: y, width: CGFloat(text.count) * 0.02, height: height))
+    }
+
+    private static func regions(_ pieces: [KMOCRLineObservation]) -> [CGRect] {
+        KMRedactionRules.detectRegions(in: pieces, imageSize: imageSize).regions
+    }
+
+    private static func covers(_ regions: [CGRect], _ box: CGRect) -> Bool {
+        regions.contains { $0.minX <= box.minX + 0.001 && $0.maxX >= box.maxX - 0.001 }
+    }
+
+    @Test
+    func masksANameWhoseHonorificIsAnotherPiece() {
+        let name = piece("山田 太郎", x: 0.02)
+        let honorific = piece("様", x: name.boundingBox.maxX + 0.01)
+        let found = Self.regions([name, honorific])
+        #expect(Self.covers(found, name.boundingBox), "the name stays readable")
+        #expect(Self.regions([honorific, name]).count == found.count, "the order of the pieces changes the result")
+    }
+
+    @Test
+    func masksAPostalCodeWhoseSymbolIsAnotherPiece() {
+        let symbol = piece("〒", x: 0.02)
+        let digits = piece("1234567", x: symbol.boundingBox.maxX + 0.005)
+        #expect(Self.covers(Self.regions([symbol, digits]), digits.boundingBox), "the postal code stays readable")
+    }
+
+    @Test
+    func masksAPhoneNumberCutAtTheHyphen() {
+        let head = piece("090-1234", x: 0.02)
+        let tail = piece("-5678", x: head.boundingBox.maxX + 0.002)
+        let found = Self.regions([head, tail])
+        #expect(Self.covers(found, head.boundingBox), "the head stays readable")
+        #expect(Self.covers(found, tail.boundingBox), "the tail stays readable")
+    }
+
+    @Test
+    func masksAPhoneNumberCutAtTheHyphenWithADash() {
+        let head = piece("090\u{2212}1234", x: 0.02)
+        let tail = piece("\u{2212}5678", x: head.boundingBox.maxX + 0.002)
+        let found = Self.regions([head, tail])
+        #expect(Self.covers(found, head.boundingBox), "the head stays readable")
+        #expect(Self.covers(found, tail.boundingBox), "the tail stays readable")
+    }
+
+    /// Pieces that sit in different columns are not one line of text: nothing joins them.
+    @Test
+    func keepsPiecesInSeparateColumns() {
+        let left = piece("090-1234", x: 0.02)
+        let right = piece("5678", x: 0.7)
+        #expect(Self.regions([left, right]).isEmpty)
+        let item = piece("牛乳", x: 0.02)
+        let honorific = piece("様", x: 0.7)
+        #expect(Self.regions([item, honorific]).isEmpty)
+    }
+
+    @Test
+    func keepsAnItemRowWhosePricesAreSeparatePieces() {
+        let name = piece("牛乳", x: 0.02)
+        let quantity = piece("2", x: 0.3)
+        let price = piece("¥198", x: 0.6)
+        #expect(Self.regions([name, quantity, price]).isEmpty)
+    }
+}
