@@ -743,7 +743,7 @@ final class KMReceiptModel {
 
     private func workerClient() throws -> KMWorkerAPI {
         if let api { return api }
-        let client = KMWorkerAPI(configuration: try KMAPIConfiguration())
+        let client = try KMSharedWorkerAPI.current()
         api = client
         return client
     }
