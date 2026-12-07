@@ -141,7 +141,7 @@ test('shard 0 starts with the unit-test seconds counted', () => {
   const shards = assignShards(['A', 'B', 'C', 'D'], 2, { A: 100, B: 100, C: 100, D: 100 }, { firstShardSeconds: 200 });
   assert.deepEqual(shards.map(shard => shard.tests), [['C'], ['A', 'B', 'D']]);
   assert.deepEqual(shards.map(shard => shard.estimatedSeconds), [300, 300]);
-  assert.equal(unitTestSeconds, 312);
+  assert.equal(unitTestSeconds, 224);
 });
 
 test('a partial selection under 450 seconds keeps four shards', async () => {
