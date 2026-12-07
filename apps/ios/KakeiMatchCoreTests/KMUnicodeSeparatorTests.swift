@@ -53,6 +53,13 @@ struct KMUnicodeSeparatorTests {
         #expect(ranges.isEmpty, "\(text) was masked as \(ranges.map { String(text[$0]) })")
     }
 
+    /// A minus sign or dash with a digit on one side only is a discount or a note, not the hyphen of a number.
+    @Test(arguments: ["割引 \u{2212}100", "値引 \u{2212}1,000", "5ー", "\u{2014}1234"])
+    func keepsADashWithADigitOnOneSideOnly(_ text: String) {
+        let ranges = KMRedactionRules.ranges(in: text, confidence: 0.98, afterLabel: false)
+        #expect(ranges.isEmpty, "\(text) was masked as \(ranges.map { String(text[$0]) })")
+    }
+
     private static func coversAll(_ text: String) -> Bool {
         KMRedactionRules.ranges(in: text, confidence: 0.98, afterLabel: false)
             .contains { $0.lowerBound == text.startIndex && $0.upperBound == text.endIndex }

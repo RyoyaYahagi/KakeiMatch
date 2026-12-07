@@ -1002,6 +1002,11 @@ enum KMRedactionRules {
         let range: Range<String.Index>
     }
 
+    /// The rules that read a value Vision may have cut in two. A masked card number and a brand with its last four digits are
+    /// already read across the whole line by the token rules, and joined text made them take the dots and bullets of a
+    /// decoration for a card number (a date lost its box, Issue #548).
+    private static let lineJoinedRules: Set<KMRedactionRule> = [.phone, .postal, .postalSymbol, .personName, .email, .url]
+
     /// The pieces of a line join with nothing between them when they touch, a space across a word gap and a line break across
     /// a column gap, so a value can run from one piece into the next but never across columns.
     private static func lineTextMatches(
@@ -1016,10 +1021,10 @@ enum KMRedactionRules {
 
         var joined = ""
         var segments: [(obsIndex: Int, lower: Int, upper: Int)] = []
+        // The pieces are joined as read and normalized together, so a hyphen at the edge of one piece sees the digit in the next.
         var previousBox: CGRect?
         for obsIdx in order {
             let obs = observations[obsIdx]
-            let norm = normalized(obs.text)
             if let previousBox {
                 let gapPx = (obs.boundingBox.minX - previousBox.maxX) * imageWidth
                 let charHeightPx = max(previousBox.height, obs.boundingBox.height) * imageHeight
@@ -1027,15 +1032,16 @@ enum KMRedactionRules {
             }
             previousBox = obs.boundingBox
             // A piece whose normalization changes its length cannot be mapped back; it is masked whole by its own pass.
-            guard norm.utf16.count == obs.text.utf16.count else { joined += "\n"; continue }
+            guard normalized(obs.text).utf16.count == obs.text.utf16.count else { joined += "\n"; continue }
             let lower = joined.utf16.count
-            joined += norm
+            joined += obs.text
             segments.append((obsIdx, lower, joined.utf16.count))
         }
         guard segments.count > 1 else { return [] }
 
         var result: [LineTextMatch] = []
-        for match in priorityOneRanges(in: joined, normalized: joined, tokens: [], includeTokenSpans: false) {
+        for match in priorityOneRanges(in: joined, normalized: normalized(joined), tokens: [], includeTokenSpans: false)
+        where lineJoinedRules.contains(match.rule) {
             let span = NSRange(match.range, in: joined)
             for segment in segments {
                 let lower = max(span.location, segment.lower)
@@ -1241,9 +1247,9 @@ enum KMRedactionRules {
     }
 
     /// Vision reads the hyphen of a thermal-printed number as any of these, and none of the digit rules look for them.
-    private static let hyphenLookalikes: Set<UInt32> = [0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212, 0xfe63]
-    /// A long-vowel mark is a letter in a word, so it counts as a hyphen only when a digit stands on both sides.
-    private static let longVowelMarks: Set<UInt32> = [0x30fc, 0xff70]
+    /// The first group also stands for a minus sign or a dash in prose, so each counts as a hyphen only between two digits;
+    /// a discount ("−100") and a long-vowel mark in a word ("コーヒー") stay as printed.
+    private static let hyphenLookalikes: Set<UInt32> = [0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212, 0xfe63, 0x30fc, 0xff70]
 
     /// Length-preserving (one scalar to one scalar, all in the BMP): callers map ranges between the raw and the normalized text.
     private static func normalized(_ text: String) -> String {
@@ -1255,8 +1261,7 @@ enum KMRedactionRules {
         }
         return String(String.UnicodeScalarView(scalars.enumerated().map { index, scalar in
             if scalar.value == 0x3000 { return Unicode.Scalar(0x20)! }
-            if hyphenLookalikes.contains(scalar.value), isDigit(index - 1) || isDigit(index + 1) { return "-" }
-            if longVowelMarks.contains(scalar.value), isDigit(index - 1), isDigit(index + 1) { return "-" }
+            if hyphenLookalikes.contains(scalar.value), isDigit(index - 1), isDigit(index + 1) { return "-" }
             return (0xff01...0xff5e).contains(scalar.value) ? Unicode.Scalar(scalar.value - 0xfee0)! : scalar
         }))
     }
