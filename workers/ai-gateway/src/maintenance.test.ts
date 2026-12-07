@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { purgeExpiredFeedback } from './feedback';
 import { purgeNativeCredentials } from './native-auth';
+import { STORE_NOTIFICATION_RETENTION_SECONDS, purgeExpiredStoreNotifications } from './storekit-notifications';
 import { sqliteD1 } from './test-support/sqlite-d1';
 
 function migratedDatabase(): DatabaseSync {
@@ -100,8 +101,61 @@ describe('scheduled purges stay bounded', () => {
   });
 });
 
+describe('store notification retention', () => {
+  const NOW = 1_800_000_000;
+  const insert = (sqlite: DatabaseSync) => sqlite.prepare(`INSERT INTO store_notifications(notification_uuid, notification_type, environment, signed_date, outcome, received_at)
+    VALUES (?, 'DID_RENEW', 'Production', 1, 'applied', ?)`);
+
+  it('keeps 180 days of notifications', () => {
+    expect(STORE_NOTIFICATION_RETENTION_SECONDS).toBe(180 * 24 * 60 * 60);
+  });
+
+  it('removes rows older than the retention and keeps the newer ones, boundary included', async () => {
+    const sqlite = migratedDatabase();
+    const add = insert(sqlite);
+    const cutoff = NOW - STORE_NOTIFICATION_RETENTION_SECONDS;
+    add.run('old', cutoff - 1);
+    add.run('at-cutoff', cutoff);
+    add.run('just-inside', cutoff + 1);
+    add.run('recent', NOW - 60);
+
+    expect(await purgeExpiredStoreNotifications(sqliteD1(sqlite), NOW)).toBe(2);
+    const left = sqlite.prepare('SELECT notification_uuid AS id FROM store_notifications ORDER BY id').all().map(row => String(row.id));
+    expect(left).toEqual(['just-inside', 'recent']);
+  });
+
+  it('deletes in chunks and removes every expired row eventually', async () => {
+    const sqlite = migratedDatabase();
+    const add = insert(sqlite);
+    sqlite.exec('BEGIN');
+    for (let i = 0; i < 1200; i += 1) add.run(`n${i}`, i < 1100 ? 10 : NOW);
+    sqlite.exec('COMMIT');
+    const { db, changes } = (() => {
+      const wrapped = sqliteD1(sqlite);
+      const seen: number[] = [];
+      const prepare = wrapped.prepare.bind(wrapped);
+      wrapped.prepare = ((sql: string) => {
+        const statement = prepare(sql);
+        return {
+          bind: (...values: unknown[]) => {
+            const bound = statement.bind(...values);
+            const run = bound.run.bind(bound);
+            bound.run = async () => { const result = await run(); if (/^\s*DELETE/i.test(sql)) seen.push(result.meta?.changes ?? 0); return result; };
+            return bound;
+          },
+        };
+      }) as typeof wrapped.prepare;
+      return { db: wrapped, changes: seen };
+    })();
+
+    expect(await purgeExpiredStoreNotifications(db, NOW)).toBe(1100);
+    expect(count(sqlite, 'store_notifications')).toBe(100);
+    expect(Math.max(...changes)).toBeLessThanOrEqual(500);
+  });
+});
+
 describe('scheduled() isolates maintenance tasks', () => {
-  async function loadWorker(failures: { feedback?: boolean; native?: boolean; reconcile?: boolean }) {
+  async function loadWorker(failures: { feedback?: boolean; native?: boolean; reconcile?: boolean; notifications?: boolean }) {
     vi.resetModules();
     const calls: string[] = [];
     vi.doMock('./feedback', () => ({
@@ -110,6 +164,10 @@ describe('scheduled() isolates maintenance tasks', () => {
     vi.doMock('./native-auth', () => ({
       handleNativeRequest: vi.fn(), appleAppSiteAssociation: vi.fn(),
       purgeNativeCredentials: vi.fn(async () => { calls.push('native'); if (failures.native) throw new Error('boom-native'); }),
+    }));
+    vi.doMock('./storekit-notifications', async importOriginal => ({
+      ...(await importOriginal<typeof import('./storekit-notifications')>()),
+      purgeExpiredStoreNotifications: vi.fn(async () => { calls.push('notifications'); if (failures.notifications) throw new Error('boom-notifications'); return 0; }),
     }));
     vi.doMock('./storekit-reconcile', () => ({
       reconcileStoreSubscriptions: vi.fn(async () => { calls.push('reconcile'); if (failures.reconcile) throw new Error('boom-reconcile'); return { skipped: false, checked: 3, updated: 1, unchanged: 2, errors: 0 }; }),
@@ -122,7 +180,16 @@ describe('scheduled() isolates maintenance tasks', () => {
     const { worker, calls } = await loadWorker({ feedback: true });
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     await expect(worker.scheduled({ scheduledTime: 1_800_000_000_000 }, { ACCOUNT_DB: {} } as never)).rejects.toThrow('scheduled_tasks_failed:purge_expired_feedback');
-    expect(calls.sort()).toEqual(['feedback', 'native', 'reconcile']);
+    expect(calls.sort()).toEqual(['feedback', 'native', 'notifications', 'reconcile']);
+    error.mockRestore();
+  });
+
+  it('purges old store notifications even when another task fails, and reports its own failure by name', async () => {
+    const { worker, calls } = await loadWorker({ native: true, notifications: true });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(worker.scheduled({ scheduledTime: 1_800_000_000_000 }, { ACCOUNT_DB: {} } as never))
+      .rejects.toThrow('scheduled_tasks_failed:purge_native_credentials,purge_store_notifications');
+    expect(calls.sort()).toEqual(['feedback', 'native', 'notifications', 'reconcile']);
     error.mockRestore();
   });
 

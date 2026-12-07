@@ -5,7 +5,7 @@ import { handleAdminGatewayRequest } from './worker';
 import { purgeExpiredFeedback } from './feedback';
 import { PWA_CONTENT_SECURITY_POLICY } from './security-policy';
 import { appleAppSiteAssociation, handleNativeRequest, purgeNativeCredentials, type NativeEnv } from './native-auth';
-import { handleStoreKitNotificationRequest, type StoreKitNotificationsEnv } from './storekit-notifications';
+import { handleStoreKitNotificationRequest, purgeExpiredStoreNotifications, type StoreKitNotificationsEnv } from './storekit-notifications';
 import { reconcileStoreSubscriptions, type StoreKitReconcileEnv } from './storekit-reconcile';
 
 type AppEnv = AccountEnv & Parameters<typeof handleAiRequest>[1] & AdminEnv & NativeEnv & StoreKitNotificationsEnv & StoreKitReconcileEnv & {
@@ -168,6 +168,7 @@ const appWorker = {
     const tasks: Array<[string, () => Promise<unknown>]> = [
       ['purge_expired_feedback', () => purgeExpiredFeedback(env.ACCOUNT_DB, now)],
       ['purge_native_credentials', () => purgeNativeCredentials(env.ACCOUNT_DB, now)],
+      ['purge_store_notifications', () => purgeExpiredStoreNotifications(env.ACCOUNT_DB, now)],
       ['reconcile_store_subscriptions', async () => {
         const summary = await reconcileStoreSubscriptions(env, now);
         console.info(JSON.stringify({ event: 'storekit_reconcile_summary', ...summary }));
