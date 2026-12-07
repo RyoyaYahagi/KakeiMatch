@@ -23,13 +23,12 @@ struct KMSplitObservationLineTests {
         regions.contains { $0.minX <= box.minX + 0.001 && $0.maxX >= box.maxX - 0.001 }
     }
 
+    /// A name is read inside one observation only: joining pieces masked words that are not a name (a transport receipt).
+    /// This replaces a test that expected a name cut from its honorific to be joined.
     @Test
-    func masksANameWhoseHonorificIsAnotherPiece() {
-        let name = Self.piece("山田 太郎", x: 0.02)
-        let honorific = Self.piece("様", x: name.boundingBox.maxX + 0.01)
-        let found = Self.regions([name, honorific])
-        #expect(Self.covers(found, name.boundingBox), "the name stays readable")
-        #expect(Self.regions([honorific, name]).count == found.count, "the order of the pieces changes the result")
+    func masksANameWithItsHonorificInOneObservation() {
+        let observation = Self.piece("山田 太郎 様", x: 0.02)
+        #expect(Self.covers(Self.regions([observation]), observation.boundingBox), "the name stays readable")
     }
 
     @Test

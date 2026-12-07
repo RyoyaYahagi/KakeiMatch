@@ -1002,10 +1002,11 @@ enum KMRedactionRules {
         let range: Range<String.Index>
     }
 
-    /// The rules that read a value Vision may have cut in two. A masked card number and a brand with its last four digits are
-    /// already read across the whole line by the token rules, and joined text made them take the dots and bullets of a
-    /// decoration for a card number (a date lost its box, Issue #548).
-    private static let lineJoinedRules: Set<KMRedactionRule> = [.phone, .postal, .postalSymbol, .personName, .email, .url]
+    /// The rules that read a value Vision may have cut in two, and only the number rules: a card number and a brand with its
+    /// last four digits are read across the line by the token rules already, and joined text made them take the dots and bullets
+    /// of a decoration for a card number (a date lost its box). A name, an email and a URL stay per observation, because a
+    /// joined name masked words that are not one on a transport receipt (Issue #548).
+    private static let lineJoinedRules: Set<KMRedactionRule> = [.phone, .postal, .postalSymbol]
 
     /// The pieces of a line join with nothing between them when they touch, a space across a word gap and a line break across
     /// a column gap, so a value can run from one piece into the next but never across columns.
