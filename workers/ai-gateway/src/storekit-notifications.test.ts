@@ -1066,4 +1066,130 @@ describe('POST /api/storekit/notifications', () => {
     );
     expect(await unknownUserRes.json()).toEqual({ received: true, outcome: 'ignored_unknown_user' });
   });
+
+  it('accepts summary-only and appData-only ASSN V2 notifications and records them idempotently', async () => {
+    // 1. summary-only notification (RENEWAL_EXTENSION / SUMMARY) -> 200 ignored_non_tx
+    const summaryNotif = await signPayload(chain, {
+      notificationType: 'RENEWAL_EXTENSION',
+      subtype: 'SUMMARY',
+      notificationUUID: 'uuid-summary-only',
+      version: '2.0',
+      signedDate: (NOW - 10) * 1000,
+      summary: {
+        environment: 'Sandbox',
+        bundleId: 'jp.kakeimatch.ios',
+        productId: 'jp.kakeimatch.pro.monthly',
+        requestIdentifier: 'req-summary-1',
+        succeededCount: 2,
+        failedCount: 0,
+      },
+    });
+    const summaryRes = await handleStoreKitNotificationRequest(
+      postNotification({ signedPayload: summaryNotif }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(summaryRes.status).toBe(200);
+    expect(await summaryRes.json()).toEqual({ received: true, outcome: 'ignored_non_tx' });
+
+    // Redelivery of the same summary notification is idempotent.
+    const dupSummaryRes = await handleStoreKitNotificationRequest(
+      postNotification({ signedPayload: summaryNotif }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(dupSummaryRes.status).toBe(200);
+    expect(await dupSummaryRes.json()).toEqual({ received: true, duplicate: true, outcome: 'ignored_non_tx' });
+
+    // 2. appData-only notification (e.g., RESCIND_CONSENT) -> 200 ignored_non_tx
+    const appDataNotif = await signPayload(chain, {
+      notificationType: 'RESCIND_CONSENT',
+      notificationUUID: 'uuid-appdata-only',
+      version: '2.0',
+      signedDate: (NOW - 9) * 1000,
+      appData: {
+        environment: 'Sandbox',
+        bundleId: 'jp.kakeimatch.ios',
+        appAppleId: 123456789,
+      },
+    });
+    const appDataRes = await handleStoreKitNotificationRequest(
+      postNotification({ signedPayload: appDataNotif }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(appDataRes.status).toBe(200);
+    expect(await appDataRes.json()).toEqual({ received: true, outcome: 'ignored_non_tx' });
+
+    // 3. summary-only notification for a disallowed environment -> 200 ignored_env
+    const prodSummaryNotif = await signPayload(chain, {
+      notificationType: 'RENEWAL_EXTENSION',
+      subtype: 'SUMMARY',
+      notificationUUID: 'uuid-summary-prod',
+      version: '2.0',
+      signedDate: (NOW - 8) * 1000,
+      summary: {
+        environment: 'Production',
+        bundleId: 'jp.kakeimatch.ios',
+      },
+    });
+    const prodSummaryRes = await handleStoreKitNotificationRequest(
+      postNotification({ signedPayload: prodSummaryNotif }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(prodSummaryRes.status).toBe(200);
+    expect(await prodSummaryRes.json()).toEqual({ received: true, outcome: 'ignored_env' });
+  });
+
+  it('rejects ASSN V2 notifications with none or multiple mutually exclusive payload fields', async () => {
+    // 1. None of data / summary / appData
+    const noneNotif = await signPayload(chain, {
+      notificationType: 'TEST',
+      notificationUUID: 'uuid-none-exclusive',
+      version: '2.0',
+      signedDate: (NOW - 10) * 1000,
+    });
+    const noneRes = await handleStoreKitNotificationRequest(
+      postNotification({ signedPayload: noneNotif }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(noneRes.status).toBe(400);
+    expect(await noneRes.json()).toEqual({ error: 'invalid_payload' });
+
+    // 2. Both data and summary present simultaneously
+    const bothDataAndSummary = await signPayload(chain, {
+      notificationType: 'RENEWAL_EXTENSION',
+      notificationUUID: 'uuid-both-data-summary',
+      version: '2.0',
+      signedDate: (NOW - 10) * 1000,
+      data: { environment: 'Sandbox', bundleId: 'jp.kakeimatch.ios' },
+      summary: { environment: 'Sandbox', bundleId: 'jp.kakeimatch.ios' },
+    });
+    const bothRes = await handleStoreKitNotificationRequest(
+      postNotification({ signedPayload: bothDataAndSummary }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(bothRes.status).toBe(400);
+    expect(await bothRes.json()).toEqual({ error: 'invalid_payload' });
+
+    // 3. Both summary and appData present simultaneously
+    const bothSummaryAndAppData = await signPayload(chain, {
+      notificationType: 'RESCIND_CONSENT',
+      notificationUUID: 'uuid-both-summary-appdata',
+      version: '2.0',
+      signedDate: (NOW - 10) * 1000,
+      summary: { environment: 'Sandbox', bundleId: 'jp.kakeimatch.ios' },
+      appData: { environment: 'Sandbox', bundleId: 'jp.kakeimatch.ios' },
+    });
+    const both2Res = await handleStoreKitNotificationRequest(
+      postNotification({ signedPayload: bothSummaryAndAppData }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(both2Res.status).toBe(400);
+    expect(await both2Res.json()).toEqual({ error: 'invalid_payload' });
+  });
 });
