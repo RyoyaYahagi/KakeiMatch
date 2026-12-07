@@ -183,6 +183,31 @@ struct AIGuestStartModelTests {
         #expect(AIStubProtocol.count("/api/native/ai/payroll") == 1)
     }
 
+    @Test func payrollReadingContinuesWhenGuestDialogTaskIsCancelledOnDismiss() async throws {
+        let model = try await payroll(guest: false)
+        AIStubProtocol.responses.withLock { $0["/api/native/ai/payroll"] = (200, Self.blankPayroll) }
+        await model.readImage()?.value
+        #expect(model.needsGuestStart)
+
+        // Simulate SwiftUI cancelling KMGuestStartDialog's `.task` as soon as `needsGuestStart` flips to `false`.
+        let dialogTask = Mutex<Task<Void, Never>?>(nil)
+        withObservationTracking {
+            _ = model.needsGuestStart
+        } onChange: {
+            dialogTask.withLock { $0 }?.cancel()
+        }
+        let task = Task { @MainActor in
+            await model.confirmGuestStart()
+        }
+        dialogTask.withLock { $0 = task }
+        await task.value
+
+        #expect(!model.needsGuestStart)
+        #expect(model.error == nil)
+        #expect(AIStubProtocol.count("/api/native/ai/payroll") == 1)
+        #expect(model.grossPay == "310000")
+    }
+
     @Test func cancellingThePayrollGuestCheckDiscardsThePhoto() async throws {
         let model = try await payroll(guest: false)
         await model.readImage()?.value
