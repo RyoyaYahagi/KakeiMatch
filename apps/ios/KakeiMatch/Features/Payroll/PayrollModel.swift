@@ -176,6 +176,7 @@ final class KMPayrollModel {
     /// dialog is open (docs/LOCAL_PAYROLL.md: nothing is stored) and is dropped on cancel, failure or leaving the screen.
     private(set) var needsGuestStart = false
     @ObservationIgnored private var heldMasked: KMMaskedPayrollImage?
+    @ObservationIgnored private var startingGuest = false
 
     private static let discardNote = "写真は破棄しました。写真を選び直すか、手で入力してください。"
 
@@ -248,14 +249,20 @@ final class KMPayrollModel {
 
     /// Creates the guest session behind the dialog, then sends the held photo.
     func confirmGuestStart() async {
-        guard needsGuestStart, let masked = heldMasked else { return }
+        guard !startingGuest, needsGuestStart, let masked = heldMasked else { return }
+        startingGuest = true
+        defer { startingGuest = false }
         do {
             try await workerClient().createNativeGuest()
             guard needsGuestStart else { return }
             needsGuestStart = false; heldMasked = nil
             reading = true
             status = "読み取り中です。"
-            await send(masked)
+            // Closing KMGuestStartDialog cancels its `.task`, so run the AI read in a screen-owned task
+            // (`readTask`) that survives dialog dismissal and is still cancelled by `cancel()` on disappear.
+            let task = Task { await self.send(masked) }
+            readTask = task
+            await task.value
         } catch let failure as KMAPIError {
             guard needsGuestStart else { return }
             needsGuestStart = false; heldMasked = nil; discardPhoto()
