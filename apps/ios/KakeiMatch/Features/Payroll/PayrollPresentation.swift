@@ -66,16 +66,27 @@ enum KMPayrollPresentation {
 
     static func amountText(_ amount: Int?) -> String {
         guard let amount else { return "未記載" }
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "ja_JP")
-        formatter.numberStyle = .decimal
-        return "¥\(formatter.string(from: NSNumber(value: amount)) ?? String(amount))"
+        // Grouped by hand: a NumberFormatter per amount was built for every line of every breakdown.
+        let digits = String(amount.magnitude)
+        var grouped = ""
+        for (offset, character) in digits.enumerated() {
+            if offset > 0, (digits.count - offset) % 3 == 0 { grouped.append(",") }
+            grouped.append(character)
+        }
+        return "¥\(amount < 0 ? "-" : "")\(grouped)"
+    }
+
+    /// For a read result whose net pay may be unreadable.
+    static func mismatch(gross: Int?, deductionTotal: Int?, net: Int?) -> Bool {
+        guard let gross, let deductionTotal else { return false }
+        let (expected, overflow) = gross.subtractingReportingOverflow(deductionTotal)
+        // An unreadable net pay is left blank for the person to fill in; it must not be compared as 0.
+        guard let net else { return false }
+        return overflow || expected != net
     }
 
     static func mismatch(_ value: KMPayrollRecord.Confirmed) -> Bool {
-        guard let gross = value.grossPayYen, let deductions = value.deductions.totalYen else { return false }
-        let (expected, overflow) = gross.subtractingReportingOverflow(deductions)
-        return overflow || expected != value.netPayYen
+        mismatch(gross: value.grossPayYen, deductionTotal: value.deductions.totalYen, net: value.netPayYen)
     }
 
     static func validate(employer: String, paymentDate: String, netPay: String,
@@ -107,9 +118,10 @@ enum KMPayrollPresentation {
             guard !name.isEmpty, name.utf16.count <= 120 else { throw KMDataError.invalidData("支給項目名を1〜120文字で入力してください。") }
             guard safePayrollText(name) else { throw KMDataError.invalidData("個人識別情報を含む値は保存できません。") }
             let amount: Int?
-            if row.amount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { amount = nil }
+            let rawAmount = row.amount.trimmingCharacters(in: .whitespacesAndNewlines)
+            if rawAmount.isEmpty { amount = nil }
             else {
-                guard let value = Int(row.amount), value >= 0, value <= KMYen.maxSafe else { throw KMDataError.invalidData("支給額は0円以上の整数で入力してください。") }
+                guard let value = Int(rawAmount), value >= 0, value <= KMYen.maxSafe else { throw KMDataError.invalidData("支給額は0円以上の整数で入力してください。") }
                 amount = value
             }
             return .init(name: name, amountYen: amount)
@@ -131,11 +143,12 @@ enum KMPayrollPresentation {
         return confirmed
     }
 
+    // Compiled once; the pattern is a constant, so a failure here is a programming error.
+    private static let personalInfoExpression = try! NSRegularExpression(
+        pattern: #"(?:\d[\s-]*){7,}|マイナンバー|個人番号|社員番号|従業員番号|口座番号|生年月日|住所|氏名|https?:|@"#, options: [.caseInsensitive])
     private static func safePayrollText(_ value: String) -> Bool {
         let normalized = value.precomposedStringWithCompatibilityMapping
-        let pattern = #"(?:\d[\s-]*){7,}|マイナンバー|個人番号|社員番号|従業員番号|口座番号|生年月日|住所|氏名|https?:|@"#
-        let expression = try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-        return expression.firstMatch(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)) == nil
+        return personalInfoExpression.firstMatch(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)) == nil
     }
 }
 
