@@ -13,7 +13,7 @@ public struct EvalCLIOptions: Equatable, Sendable {
     /// Explicit `--ink-delta` supplied on the command line; `nil` when omitted.
     public let requestedInkDelta: Int?
 
-    /// Effective Δ for evaluation scoring: `requestedInkDelta ?? EvalInk.delta` (48).
+    /// Effective Δ for evaluation scoring: `requestedInkDelta ?? EvalInk.delta` (36).
     public var inkDelta: Int { requestedInkDelta ?? EvalInk.delta }
 
     public static func parse(_ rawArguments: [String]) throws -> EvalCLIOptions {

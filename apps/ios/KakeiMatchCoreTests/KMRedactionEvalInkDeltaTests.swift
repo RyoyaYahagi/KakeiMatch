@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import KMReceiptRedactionEvalKit
 
-/// `--ink-delta` overrides Δ (within 16...64) for evaluation scoring and calibration while keeping 48 as the default.
+/// `--ink-delta` overrides Δ (within 16...64) for evaluation scoring and calibration while keeping 36 as the default.
 struct KMRedactionEvalInkDeltaTests {
     /// Builds a 20x10 luminance image where paper=230, darkest ink=100 (contrast=130, so depth is uncapped up to 65),
     /// and the unmasked right half holds 10 pixels at luminance 185 (depth 45 below paper).
@@ -44,15 +44,15 @@ struct KMRedactionEvalInkDeltaTests {
     }
 
     @Test
-    func omittedInkDeltaDefaultsTo48() throws {
+    func omittedInkDeltaDefaultsTo36() throws {
         let options = try EvalCLIOptions.parse(["images", "gt.json"])
         #expect(options.requestedInkDelta == nil)
-        #expect(options.inkDelta == 48)
+        #expect(options.inkDelta == 36)
 
         let report = EvalAccumulator().finish()
         let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
         let parameters = try #require(object["inkParameters"] as? [String: Any])
-        #expect(parameters["delta"] as? Int == 48)
+        #expect(parameters["delta"] as? Int == 36)
     }
 
     @Test
@@ -128,10 +128,10 @@ struct KMRedactionEvalInkDeltaTests {
 
     @Test
     func baselineRequiresMatchingInkDelta() throws {
-        let report36 = EvalAccumulator(inkDelta: 36).finish(includeSamples: true)
-        let encoded = try JSONEncoder().encode(report36)
+        let report48 = EvalAccumulator(inkDelta: 48).finish(includeSamples: true)
+        let encoded = try JSONEncoder().encode(report48)
 
-        _ = try EvalBaseline.decode(encoded, inkDelta: 36)
+        _ = try EvalBaseline.decode(encoded, inkDelta: 48)
         #expect(throws: (any Error).self) { try EvalBaseline.decode(encoded) }
         #expect(throws: (any Error).self) { try EvalBaseline.decode(encoded, inkDelta: 60) }
     }
