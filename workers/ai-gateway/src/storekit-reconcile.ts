@@ -6,6 +6,7 @@ import {
   type StoreKitApiEnv,
 } from './storekit-api';
 import {
+  SIGNED_DATE_FUTURE_SKEW_MS,
   verifyStoreKitJws,
   verifyStoreKitTransactionJws,
   type StoreKitEnvironment,
@@ -77,7 +78,7 @@ function parseRenewalInfo(payload: Record<string, unknown>, nowMs: number): Pars
     if (typeof payload.signedDate !== 'number' || !Number.isSafeInteger(payload.signedDate) || payload.signedDate < 0) {
       throw new Error('invalid_renewal_payload');
     }
-    if (payload.signedDate > nowMs) {
+    if (payload.signedDate > nowMs + SIGNED_DATE_FUTURE_SKEW_MS) {
       throw new Error('future_signed_date');
     }
     signedDateMs = payload.signedDate;

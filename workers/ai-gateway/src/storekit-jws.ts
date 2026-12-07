@@ -35,6 +35,9 @@ export interface VerifyStoreKitJwsOptions {
 }
 
 const DEFAULT_BUNDLE_ID = 'jp.kakeimatch.ios';
+// Receivers floor their clock to whole seconds and Apple's clock is not ours, so a freshly signed JWS can look
+// slightly ahead of "now". Matches the 30s tolerance admin.ts already grants Access JWTs.
+export const SIGNED_DATE_FUTURE_SKEW_MS = 30_000;
 const MAX_JWS_LENGTH = 48 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -236,7 +239,7 @@ export async function verifyStoreKitTransactionJws(
   }
 
   const signedDateMs = requireTimestampMs(payload.signedDate);
-  if (signedDateMs > now.getTime()) {
+  if (signedDateMs > now.getTime() + SIGNED_DATE_FUTURE_SKEW_MS) {
     throw new Error('future_signed_date');
   }
 
