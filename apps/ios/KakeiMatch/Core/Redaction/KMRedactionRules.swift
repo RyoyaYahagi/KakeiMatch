@@ -1005,7 +1005,7 @@ enum KMRedactionRules {
     /// The rules that read a value Vision may have cut in two. A masked card number and a brand with its last four digits are
     /// already read across the whole line by the token rules, and joined text made them take the dots and bullets of a
     /// decoration for a card number (a date lost its box, Issue #548).
-    private static let lineJoinedRules: Set<KMRedactionRule> = []
+    private static let lineJoinedRules: Set<KMRedactionRule> = [.phone, .postal, .postalSymbol, .personName, .email, .url]
 
     /// The pieces of a line join with nothing between them when they touch, a space across a word gap and a line break across
     /// a column gap, so a value can run from one piece into the next but never across columns.
