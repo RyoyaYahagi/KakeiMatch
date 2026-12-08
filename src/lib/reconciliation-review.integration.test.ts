@@ -85,4 +85,38 @@ describe("reconciliation review summary", () => {
     expect(rejected?.summary.unmatchedStatement).toBe(3);
     expect(await review.getPendingReconciliationCount("user-a")).toBe(0);
   });
+
+  it("excludes receipts already linked by same_expense from other statements' review candidates and pending count", async () => {
+    insertStatement("shared-1");
+    insertStatement("shared-2");
+    insertReceipt("shared-receipt");
+    const runId = await repository.saveReconciliationRun({
+      userId: "user-a",
+      ruleVersion: "test-v1",
+      candidates: [
+        { statementTransactionId: "shared-1", receiptId: "shared-receipt", rank: 1, score: 0.85, amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 0.8, reasons: ["amount_exact"] },
+        { statementTransactionId: "shared-2", receiptId: "shared-receipt", rank: 1, score: 0.80, amountDeltaYen: 0, dateDistanceDays: 1, merchantSimilarity: 0.7, reasons: ["amount_exact"] },
+      ],
+      statementResults: [
+        { statementTransactionId: "shared-1", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+        { statementTransactionId: "shared-2", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+      ],
+      receiptResults: [
+        { receiptId: "shared-receipt", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+      ],
+    });
+    expect(await review.getPendingReconciliationCount("user-a")).toBe(2);
+
+    await repository.createResolution({
+      userId: "user-a", runId, statementTransactionId: "shared-1",
+      resolution: "same_expense", source: "user", receiptId: "shared-receipt", statementAmountYen: 1000,
+    });
+
+    const after = await review.getReconciliationReview("user-a");
+    const secondItem = after?.items.find((item) => item.statementTransactionId === "shared-2");
+    expect(secondItem?.candidates).toEqual([]);
+    expect(secondItem?.status).toBe("unmatched_statement");
+    expect(after?.summary.needsReview).toBe(0);
+    expect(await review.getPendingReconciliationCount("user-a")).toBe(0);
+  });
 });
