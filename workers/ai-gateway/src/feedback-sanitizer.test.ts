@@ -6,6 +6,35 @@ it('removes quoted credential values containing spaces before encrypted persiste
   for (const secret of ['secret phrase', 'private cookie', 'private header']) expect(clean).not.toContain(secret);
   expect(clean).toContain('報告');
 });
+it('removes fullwidth secrets via NFKC normalization before encrypted persistence', () => {
+  const message = [
+    '報告 ｐａｓｓｗｏｒｄ：ｓｅｃｒｅｔ１２３',
+    'ａｐｉ＿ｋｅｙ＝ｔｏｐｓｅｃｒｅｔｋｅｙ',
+    'Ａｕｔｈｏｒｉｚａｔｉｏｎ：　Ｂｅａｒｅｒ　ａｂｃ．ｄｅｆ．ｇｈｉ',
+    'Ｇｏｏｇｌｅ　ＡＩｚａ１２３４５６７８９０１２３４５６７８９０１２３４５６７８９０',
+    'ＯｐｅｎＡＩ　ｓｋ－ｐｒｏｊ－１２３４５６７８９０１２３４５６７８９０１２３４５６７８９０',
+    '連絡先 test@example.com',
+  ].join('\n');
+  const clean = removeFeedbackSecrets(message);
+
+  for (const leaked of [
+    'secret123',
+    'ｓｅｃｒｅｔ１２３',
+    'topsecretkey',
+    'ｔｏｐｓｅｃｒｅｔｋｅｙ',
+    'abc.def.ghi',
+    'ａｂｃ．ｄｅｆ．ｇｈｉ',
+    'AIza',
+    'ＡＩｚａ',
+    'sk-proj-',
+    'ｓｋ－ｐｒｏｊ－',
+  ]) {
+    expect(clean).not.toContain(leaked);
+  }
+  expect(clean).toContain('[秘密情報を削除]');
+  expect(clean).toContain('報告');
+  expect(clean).toContain('test@example.com');
+});
 it('drops unknown diagnostic keys instead of persisting free-form data', () => {
   expect(sanitizeFeedbackDiagnostics({ version: 1, currentScreen: 'records', network: 'online', events: [], merchant: 'private merchant' })).toBeNull();
 });
