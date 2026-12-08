@@ -114,4 +114,52 @@ import Testing
         #expect(rows.map(\.date) == [KMDate(rawValue: "2026-10-01")])
         #expect(rows.first?.excludedFromSpending == true)
     }
+
+    @Test func noOpRunRecurringSkipsSQLiteWriteWhileDueRunPersists() async throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let memory = KMInMemoryStore(accounts: [.init(id: "bank", name: "銀行", accountType: .bank)],
+                                     categories: [.init(id: "food", name: "食費")])
+        let store = try KMSQLiteStore(directory: directory)
+        try database(store).save(memory)
+        let value = KMRecurringTransaction(id: "synthetic-schedule", name: "合成定期", kind: .expense, amountYen: 1_700,
+            categoryId: "food", accountId: "bank", frequency: .monthly, startDate: KMDate(rawValue: "2026-08-01"),
+            postsTransaction: true, nextDate: nil, completed: false, editable: true)
+        let today = KMDate(instant: now)
+
+        try await store.saveRecurringForCatchUp(value, at: now)
+        try await store.catchUpRecurring(id: value.id, dates: [KMDate(rawValue: "2026-10-01")], through: today, at: now)
+        let revisionBefore = try database(store).revision()
+
+        // Same-day run has no due occurrence and no nextDate change, so SQLite revision stays unchanged.
+        try await store.runRecurring(through: today, at: now)
+        #expect(try database(store).revision() == revisionBefore)
+
+        // Next month has a due occurrence and must commit and survive reopen.
+        let nextMonthInstant = ISO8601DateFormatter().date(from: "2026-11-02T03:30:00Z")!
+        let nextMonthDay = KMDate(instant: nextMonthInstant)
+        try await store.runRecurring(through: nextMonthDay, at: nextMonthInstant)
+        #expect(try database(store).revision() == revisionBefore + 1)
+
+        let reopened = try KMSQLiteStore(directory: directory)
+        let rows = try await reopened.transactions(matching: .init(limit: nil))
+        #expect(rows.map(\.date.rawValue).sorted() == ["2026-10-01", "2026-11-01"])
+        #expect(try await reopened.recurringTransactions().first?.nextDate == KMDate(rawValue: "2026-12-01"))
+
+        // A schedule that only advances nextDate (postsTransaction == false) must also persist without posting rows.
+        try await reopened.deleteRecurring(id: value.id)
+        let reminder = KMRecurringTransaction(id: "synthetic-reminder", name: "合成リマインダー", kind: .expense, amountYen: 500,
+            categoryId: "food", accountId: "bank", frequency: .monthly, startDate: KMDate(rawValue: "2026-10-01"),
+            postsTransaction: false, nextDate: nil, completed: false, editable: true)
+        try await reopened.saveRecurringForCatchUp(reminder, at: nextMonthInstant)
+        let revisionAfterReminder = try database(reopened).revision()
+        let decemberInstant = ISO8601DateFormatter().date(from: "2026-12-02T03:30:00Z")!
+        let decemberDay = KMDate(instant: decemberInstant)
+        try await reopened.runRecurring(through: decemberDay, at: decemberInstant)
+        #expect(try database(reopened).revision() == revisionAfterReminder + 1)
+        let reopenedAgain = try KMSQLiteStore(directory: directory)
+        #expect(try await reopenedAgain.transactions(matching: .init(limit: nil)).count == 2)
+        let savedReminder = try #require(await reopenedAgain.recurringTransactions().first { $0.id == reminder.id })
+        #expect(savedReminder.nextDate == KMDate(rawValue: "2027-01-01"))
+    }
 }

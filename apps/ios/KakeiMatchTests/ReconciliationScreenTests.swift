@@ -375,6 +375,95 @@ import Testing
         let saved = try await repositories.accounts.accounts(includeClosed: true)
         #expect(saved.first { $0.id == card.id }?.statementProvider == nil)
     }
+
+    @Test func reloadBatchesCandidateTransactionsWithoutNPlusOne() async throws {
+        let day = KMDate(rawValue: "2026-10-05")
+        let tx1 = KMTransaction(id: "tx-1", date: day, amountYen: -1_000, kind: .expense, payeeName: "合成店A", accountId: "card")
+        let tx2 = KMTransaction(id: "tx-2", date: day, amountYen: -2_000, kind: .expense, payeeName: "合成店B", accountId: "card")
+        let receipt = KMReceipt(id: "r-1", createdAt: .distantPast, updatedAt: .distantPast,
+                                aiSuggestion: .init(source: .unclassified),
+                                registration: .init(status: .applied, actualTransactionId: "tx-1"))
+        let s1 = KMStatementTransaction(id: "s-1", importId: "imp-1", provider: .paypayCard, kind: .purchase,
+                                        usedDate: day, merchant: "合成店A", amountYen: 1_000, sourceFingerprint: "s-1", duplicateOrdinal: 1)
+        let s2 = KMStatementTransaction(id: "s-2", importId: "imp-1", provider: .paypayCard, kind: .purchase,
+                                        usedDate: day, merchant: "合成店B", amountYen: 2_000, sourceFingerprint: "s-2", duplicateOrdinal: 1)
+        let run = KMReconciliationRun(runId: "run-1", createdAt: .distantPast, completedAt: .distantPast, ruleVersion: "test",
+            candidates: [
+                .init(statementTransactionId: "s-1", receiptId: "r-1", rank: 1, score: 90, amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 1, reasons: []),
+                .init(statementTransactionId: "s-2", receiptId: "r-1", rank: 1, score: 85, amountDeltaYen: 1_000, dateDistanceDays: 0, merchantSimilarity: 0.5, reasons: []),
+                .init(statementTransactionId: "s-2", receiptId: "actual:tx-2", rank: 2, score: 80, amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 1, reasons: []),
+                .init(statementTransactionId: "s-2", receiptId: "actual:deleted-tx", rank: 3, score: 70, amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 0.3, reasons: []),
+            ],
+            statementResults: [
+                .init(statementTransactionId: "s-1", status: .needsReview, reasonCodes: []),
+                .init(statementTransactionId: "s-2", status: .needsReview, reasonCodes: []),
+            ],
+            receiptResults: [])
+        let store = KMInMemoryStore(transactions: [tx1, tx2], accounts: [.init(id: "card", name: "合成カード", accountType: .creditCard)],
+                                    receipts: [receipt])
+        store.statementValues = [s1, s2]
+        store.runValues = [run]
+        let base = KMRepositories(inMemory: store)
+        let spy = SpyTransactions(base: base.transactions)
+        let repositories = KMRepositories(transactions: spy, accounts: base.accounts, categories: base.categories,
+            payees: base.payees, receipts: base.receipts, statements: base.statements, reconciliation: base.reconciliation,
+            budgets: base.budgets, recurring: base.recurring, payroll: base.payroll,
+            categoryLearning: base.categoryLearning, settings: base.settings, referenceDate: base.referenceDate)
+
+        let model = KMReconciliationModel()
+        await model.load(repositories)
+
+        #expect(model.errorMessage == nil)
+        #expect(spy.singleFetchCount == 0)
+        #expect(spy.batchFetchCalls == [["tx-1", "tx-2", "deleted-tx"]])
+        #expect(model.transactions.keys.sorted() == ["tx-1", "tx-2"])
+        #expect(model.presentation.pending.map(\.id) == ["s-1", "s-2"])
+        #expect(model.presentation.pending[1].candidates.map(\.transaction.id) == ["tx-1", "tx-2"])
+    }
+
+    @Test func reviewAttentionAndSummaryMatchIndexedBehavior() throws {
+        func purchase(_ id: String, date: String, merchant: String, amount: Int,
+                      provider: KMStatementProvider = .paypayCard, kind: KMStatementTransaction.Kind = .purchase) -> KMStatementTransaction {
+            .init(id: id, importId: "imp", provider: provider, kind: kind, usedDate: KMDate(rawValue: date),
+                  merchant: merchant, amountYen: amount, sourceFingerprint: id, duplicateOrdinal: 1)
+        }
+        let statements = [
+            purchase("old", date: "2026-10-01", merchant: "既存ストア", amount: 1_200, provider: .paypay),
+            purchase("small-new", date: "2026-10-05", merchant: "新規ミニショップ", amount: 300, provider: .paypayCard),
+            purchase("large-after", date: "2026-10-07", merchant: "高額ストア", amount: 15_000, provider: .paypay),
+            purchase("same-day-1", date: "2026-10-10", merchant: "既存ストア", amount: 800),
+            purchase("same-day-2", date: "2026-10-10", merchant: "既存ストア", amount: 900),
+            purchase("same-day-3", date: "2026-10-10", merchant: "既存ストア", amount: 1_000),
+            purchase("refund", date: "2026-10-10", merchant: "返金店", amount: 300, kind: .refund),
+        ]
+        let attention = try KMReconciliationReview.attention(
+            statements: statements,
+            unresolvedIds: ["small-new", "large-after", "same-day-3", "refund"]
+        )
+        let byId = Dictionary(uniqueKeysWithValues: attention.map { ($0.statementId, $0.reasons) })
+        #expect(byId["small-new"] == ["過去の明細にない加盟店で500円以下の決済", "500円以下の決済の後、2日以内に1万円以上の決済"])
+        #expect(byId["large-after"] == ["500円以下の決済の後、2日以内に1万円以上の決済"])
+        #expect(byId["same-day-3"] == ["同じカードで同日に3件以上の決済"])
+        #expect(byId["refund"] == nil)
+
+        let run = KMReconciliationRun(runId: "r", createdAt: .distantPast, completedAt: .distantPast, ruleVersion: "test",
+            candidates: [
+                .init(statementTransactionId: "s-review", receiptId: "r-1", rank: 1, score: 80, amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 1, reasons: []),
+                .init(statementTransactionId: "s-rejected", receiptId: "r-2", rank: 1, score: 80, amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 1, reasons: []),
+            ],
+            statementResults: [
+                .init(statementTransactionId: "s-review", status: .needsReview, reasonCodes: []),
+                .init(statementTransactionId: "s-rejected", status: .needsReview, reasonCodes: []),
+                .init(statementTransactionId: "s-unmatched", status: .unmatchedStatement, reasonCodes: []),
+            ],
+            receiptResults: [])
+        let summary = KMReconciliationReview.summary(
+            run: run, resolutions: [],
+            rejections: [.init(runId: "r", statementId: "s-rejected", receiptId: "r-2")]
+        )
+        #expect(summary.needsReview == 1)
+        #expect(summary.unmatchedStatement == 2)
+    }
 }
 
 /// Reads pass through; saving an account always fails, to exercise the provider-link failure path.
@@ -390,4 +479,27 @@ import Testing
     }
     func saveAccount(_ account: KMAccount) async throws { throw SaveError() }
     func deleteAccount(id: String) async throws { try await base.deleteAccount(id: id) }
+}
+
+@MainActor private final class SpyTransactions: TransactionRepository {
+    let base: any TransactionRepository
+    var singleFetchCount = 0
+    var batchFetchCalls: [Set<String>] = []
+    init(base: any TransactionRepository) { self.base = base }
+    func transactions(matching query: KMTransactionQuery) async throws -> [KMTransaction] { try await base.transactions(matching: query) }
+    func transaction(id: String) async throws -> KMTransaction? {
+        singleFetchCount += 1
+        return try await base.transaction(id: id)
+    }
+    func transactions(ids: Set<String>) async throws -> [String: KMTransaction] {
+        batchFetchCalls.append(ids)
+        return try await base.transactions(ids: ids)
+    }
+    func recordDays(matching query: KMTransactionQuery) async throws -> [KMRecordDay] { try await base.recordDays(matching: query) }
+    func home(month: KMYearMonth) async throws -> KMHomeSnapshot { try await base.home(month: month) }
+    func homeDashboard(month: KMYearMonth, today: KMDate) async throws -> KMHomeDashboard { try await base.homeDashboard(month: month, today: today) }
+    func saveManual(_ input: KMManualTransactionInput, id: String?) async throws -> KMTransaction { try await base.saveManual(input, id: id) }
+    func saveTransfer(_ input: KMTransferInput, id: String?) async throws -> KMTransaction { try await base.saveTransfer(input, id: id) }
+    func setSpendingExclusion(id: String, excluded: Bool) async throws { try await base.setSpendingExclusion(id: id, excluded: excluded) }
+    func deleteTransaction(id: String) async throws { try await base.deleteTransaction(id: id) }
 }

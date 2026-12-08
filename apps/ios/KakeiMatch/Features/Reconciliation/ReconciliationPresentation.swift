@@ -37,7 +37,9 @@ struct KMReconciliationPresentation {
                      receipts: [KMReceipt], transactions: [String: KMTransaction]) -> Self {
         guard let run else { return Self() }
         let decided = Set(resolutions.map(\.statementId)), flagged = Set(suspected.map(\.statementId))
-        let statementsById = Dictionary(uniqueKeysWithValues: statements.map { ($0.id, $0) })
+        let statementsById = Dictionary(statements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let receiptsById = Dictionary(receipts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let candidatesByStatementId = Dictionary(grouping: run.candidates, by: \.statementTransactionId)
         let remaining = run.statementResults.filter {
             $0.status != .matched && !decided.contains($0.statementTransactionId) && !flagged.contains($0.statementTransactionId)
         }.sorted {
@@ -46,9 +48,9 @@ struct KMReconciliationPresentation {
         }
         let pending: [Pending] = remaining.compactMap { result in
             guard let statement = statementsById[result.statementTransactionId] else { return nil }
-            let rawCandidates = run.candidates.filter { $0.statementTransactionId == statement.id }
+            let rawCandidates = candidatesByStatementId[statement.id] ?? []
             let candidates: [Candidate] = rawCandidates.compactMap { candidate in
-                let actualId = receipts.first { $0.id == candidate.receiptId }?.registration.actualTransactionId
+                let actualId = receiptsById[candidate.receiptId]?.registration.actualTransactionId
                     ?? (candidate.receiptId.hasPrefix("actual:") ? String(candidate.receiptId.dropFirst(7)) : nil)
                 guard let actualId, let actual = transactions[actualId], actual.kind == .expense else { return nil }
                 let sameDate = actual.date == statement.usedDate, sameAmount = actual.amountYen == -statement.amountYen
@@ -110,13 +112,15 @@ struct KMReconciliationPresentation {
                      ["家電", "デジタル", "ガジェット"], ["娯楽", "趣味", "レジャー"], ["AI", "ソフトウェア", "アプリ"],
                      ["通信", "携帯", "スマホ", "インターネット"], ["教育", "学習", "教材", "資格"], ["交際", "プレゼント", "贈答"],
                      ["住居", "家賃", "住宅"], ["光熱", "水道", "電気", "ガス"]]
+        let hiddenGroupIds = Set(groups.lazy.filter(\.hidden).map(\.id))
         func rank(_ name: String) -> Int { words.firstIndex { $0.contains(where: name.contains) } ?? words.count }
-        return categories.enumerated().filter { _, category in
-            !category.isIncome && !category.hidden && !groups.contains { $0.id == category.groupId && $0.hidden }
+        return categories.enumerated().compactMap { offset, category -> (offset: Int, rank: Int, element: KMCategory)? in
+            guard !category.isIncome, !category.hidden else { return nil }
+            if let groupId = category.groupId, hiddenGroupIds.contains(groupId) { return nil }
+            return (offset: offset, rank: rank(category.name), element: category)
         }.sorted {
             if $0.element.usageCount != $1.element.usageCount { return $0.element.usageCount > $1.element.usageCount }
-            let a = rank($0.element.name), b = rank($1.element.name)
-            return a == b ? $0.offset < $1.offset : a < b
+            return $0.rank == $1.rank ? $0.offset < $1.offset : $0.rank < $1.rank
         }.map(\.element)
     }
     static func suggestedCategory(merchant: String, rules: [KMCategoryLearningRule], categories: [KMCategory]) -> String? {

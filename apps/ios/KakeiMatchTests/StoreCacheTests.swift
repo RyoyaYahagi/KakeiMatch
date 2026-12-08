@@ -136,4 +136,27 @@ import Testing
         _ = try await store.saveReceiptImage(data: otherPNG, contentType: "image/png", at: timestamp)
         #expect(try await store.receiptImage(blobId: blobId) == png)
     }
+
+    @Test func batchTransactionsRespectsRevisionMissingIdsAndEmptySet() async throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try KMSQLiteStore(directory: directory)
+        let first = try await seed(store, payee: "合成店舗A")
+        let empty = try await store.transactions(ids: [])
+        #expect(empty.isEmpty)
+
+        let initial = try await store.transactions(ids: [first.id, "missing-id"])
+        #expect(initial.keys.sorted() == [first.id])
+        #expect(initial[first.id] == first)
+
+        let other = try KMStoreDatabase(url: try databaseURL(store, in: directory))
+        let external = try other.load()
+        let second = KMTransaction(id: "external-tx", date: KMDate(rawValue: "2026-10-06"), amountYen: -500,
+                                   kind: .expense, payeeName: "合成店舗B", accountId: first.accountId, categoryId: first.categoryId)
+        external.transactionValues.append(second)
+        try other.save(external)
+
+        let refreshed = try await store.transactions(ids: [first.id, second.id, "missing-id"])
+        #expect(refreshed.keys.sorted() == [second.id, first.id].sorted())
+        #expect(refreshed[second.id] == second)
+    }
 }
