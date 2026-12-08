@@ -309,6 +309,10 @@ final class KMPayrollModel {
             return
         }
 
+        // Set before the first await so concurrent taps cannot pass the guard during duplicate checks.
+        saving = true
+        defer { saving = false }
+
         let id = pendingRecord?.id ?? UUID().uuidString.lowercased()
         if pendingRecord == nil && !allowDuplicate {
             do {
@@ -318,8 +322,6 @@ final class KMPayrollModel {
                 }
             } catch { self.error = "処理できませんでした。入力を確認して、もう一度お試しください。"; return }
         }
-        saving = true
-        defer { saving = false }
         let timestamp = repositories.fixtureName == nil ? Date() : repositories.referenceDate
         let previousPending = pendingRecord
         let record = previousPending ?? KMPayrollRecord(id: id, actualTransactionId: nil, status: .pending, confirmed: confirmed,
