@@ -190,6 +190,47 @@ private actor UnsyncedResponseAuthService: KMNativeAuthService {
     }
 }
 
+private actor RecordingStoreKitAuthService: KMNativeAuthService {
+    nonisolated let appAttestSupported = true
+    private var queuedResults: [Result<KMStoreKitTransactionResponse, any Error>]
+    private let fallbackResult: Result<KMStoreKitTransactionResponse, any Error>
+    private(set) var submittedJWS: [String] = []
+
+    init(
+        results: [Result<KMStoreKitTransactionResponse, any Error>],
+        fallback: Result<KMStoreKitTransactionResponse, any Error> = .success(
+            KMStoreKitTransactionResponse(
+                synced: true,
+                status: .active,
+                expiresAt: nil,
+                productId: KMStoreKitConfiguration.proMonthlyProductID
+            )
+        )
+    ) {
+        self.queuedResults = results
+        self.fallbackResult = fallback
+    }
+
+    func nativeConfiguration() async throws -> KMNativeConfiguration {
+        .init(available: true, rpId: "preview.example.test", appAttestEnvironment: "development")
+    }
+    func signInWithPasskey() async throws {}
+    func registerPasskey(context _: String, name _: String) async throws {}
+    func addPasskey(name _: String) async throws {}
+    func startGuest() async throws {}
+    func accountUsage() async throws -> KMAIUsage { throw KMAPIError.nativeAuthenticationRequired }
+    func guestUsage() async throws -> KMAIUsage {
+        .init(plan: .guest, period: .day, month: nil, day: try KMDate("2026-10-14"),
+              used: 2, limit: 5, remaining: 3, supportId: nil)
+    }
+    func issueAccountAIToken() async throws { throw KMAPIError.nativeAuthenticationRequired }
+    func submitStoreKitTransaction(jws: String) async throws -> KMStoreKitTransactionResponse {
+        submittedJWS.append(jws)
+        let next = queuedResults.isEmpty ? fallbackResult : queuedResults.removeFirst()
+        return try next.get()
+    }
+}
+
 @Suite(.serialized)
 struct StoreKitAPIClientTests {
     private static let fixedNow = Date(timeIntervalSince1970: 1_764_000_000)
@@ -516,6 +557,323 @@ struct StoreKitNativeAuthModelTests {
         await observedModel.loadStoreKitSandboxIfNeeded()
         await observedStoreKit.emitObservedTransaction(observedTx)
         #expect(await observedStoreKit.finishedTransactionIDs.isEmpty)
+    }
+
+    enum RetryableFirstLaunchOutcome: Sendable {
+        case networkError
+        case apiError
+        case unsyncedWithoutReason
+        case staleOwnerTransfer
+        case ownerChangeRateLimited
+
+        var firstResult: Result<KMStoreKitTransactionResponse, any Error> {
+            switch self {
+            case .networkError:
+                return .failure(URLError(.notConnectedToInternet))
+            case .apiError:
+                return .failure(KMAPIError.invalidResponse)
+            case .unsyncedWithoutReason:
+                return .success(
+                    KMStoreKitTransactionResponse(
+                        synced: false,
+                        status: .active,
+                        expiresAt: nil,
+                        productId: KMStoreKitConfiguration.proMonthlyProductID,
+                        reason: nil
+                    )
+                )
+            case .staleOwnerTransfer:
+                return .success(KMStoreKitTransactionResponse(synced: false, reason: .staleOwnerTransfer))
+            case .ownerChangeRateLimited:
+                return .success(KMStoreKitTransactionResponse(synced: false, reason: .ownerChangeRateLimited))
+            }
+        }
+    }
+
+    @Test func permanentlySkippedObservedTransactionIsNotResubmittedAcrossRestarts() async throws {
+        let suiteName = "KMStoreKitSkippedObserved-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let staleTx = KMStoreKitVerifiedTransaction(
+            transactionID: 5001,
+            productID: KMStoreKitConfiguration.proMonthlyProductID,
+            jwsRepresentation: "stale.observed.jws",
+            isSandboxOrXcode: true
+        )
+        let firstService = RecordingStoreKitAuthService(results: [
+            .success(KMStoreKitTransactionResponse(synced: false, reason: .staleTransaction))
+        ])
+        let firstStoreKit = FakeStoreKitService(sandbox: true)
+        let firstModel = KMNativeAuthModel(
+            service: firstService,
+            storeKit: firstStoreKit,
+            storeKitSandboxFlagEnabled: true,
+            skippedTransactionStore: KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        )
+        await firstModel.loadStoreKitSandboxIfNeeded()
+        await firstStoreKit.emitObservedTransaction(staleTx)
+
+        #expect(await firstService.submittedJWS == ["stale.observed.jws"])
+        #expect(await firstStoreKit.finishedTransactionIDs.isEmpty)
+
+        // Simulate next app launch with a fresh model and store backed by the same UserDefaults.
+        let secondService = RecordingStoreKitAuthService(results: [
+            .success(KMStoreKitTransactionResponse(synced: false, reason: .staleTransaction))
+        ])
+        let secondStoreKit = FakeStoreKitService(sandbox: true)
+        let secondModel = KMNativeAuthModel(
+            service: secondService,
+            storeKit: secondStoreKit,
+            storeKitSandboxFlagEnabled: true,
+            skippedTransactionStore: KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        )
+        await secondModel.loadStoreKitSandboxIfNeeded()
+        await secondStoreKit.emitObservedTransaction(staleTx)
+
+        #expect(await secondService.submittedJWS.isEmpty)
+        #expect(await secondStoreKit.finishedTransactionIDs.isEmpty)
+        #expect(secondModel.storeKitStatusMessage == nil)
+        #expect(secondModel.storeKitErrorMessage == nil)
+    }
+
+    @Test func permanentlySkippedPurchaseTransactionIsNotResubmittedOnNextLaunch() async throws {
+        let suiteName = "KMStoreKitSkippedPurchase-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let staleTx = KMStoreKitVerifiedTransaction(
+            transactionID: 5002,
+            productID: KMStoreKitConfiguration.proMonthlyProductID,
+            jwsRepresentation: "stale.purchase.jws",
+            isSandboxOrXcode: true
+        )
+        let firstService = RecordingStoreKitAuthService(results: [
+            .success(KMStoreKitTransactionResponse(synced: false, reason: .staleTransaction))
+        ])
+        let firstStoreKit = FakeStoreKitService(sandbox: true, purchaseOutcome: .purchased(staleTx))
+        let firstModel = KMNativeAuthModel(
+            service: firstService,
+            storeKit: firstStoreKit,
+            storeKitSandboxFlagEnabled: true,
+            skippedTransactionStore: KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        )
+        await firstModel.loadStoreKitSandboxIfNeeded()
+        await firstModel.purchaseStoreKitProduct(id: KMStoreKitConfiguration.proMonthlyProductID)
+
+        #expect(await firstService.submittedJWS == ["stale.purchase.jws"])
+        #expect(await firstStoreKit.finishedTransactionIDs.isEmpty)
+
+        let secondService = RecordingStoreKitAuthService(results: [])
+        let secondStoreKit = FakeStoreKitService(sandbox: true)
+        let secondModel = KMNativeAuthModel(
+            service: secondService,
+            storeKit: secondStoreKit,
+            storeKitSandboxFlagEnabled: true,
+            skippedTransactionStore: KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        )
+        await secondModel.loadStoreKitSandboxIfNeeded()
+        await secondStoreKit.emitObservedTransaction(staleTx)
+
+        #expect(await secondService.submittedJWS.isEmpty)
+        #expect(await secondStoreKit.finishedTransactionIDs.isEmpty)
+    }
+
+    @Test(arguments: [
+        RetryableFirstLaunchOutcome.networkError,
+        RetryableFirstLaunchOutcome.apiError,
+        RetryableFirstLaunchOutcome.unsyncedWithoutReason,
+        RetryableFirstLaunchOutcome.staleOwnerTransfer,
+        RetryableFirstLaunchOutcome.ownerChangeRateLimited,
+    ])
+    func temporaryFailureAndNonPermanentSkipsAreRetriedOnNextLaunch(
+        outcome: RetryableFirstLaunchOutcome
+    ) async throws {
+        let suiteName = "KMStoreKitRetryable-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tx = KMStoreKitVerifiedTransaction(
+            transactionID: 5101,
+            productID: KMStoreKitConfiguration.proMonthlyProductID,
+            jwsRepresentation: "retryable.observed.jws",
+            isSandboxOrXcode: true
+        )
+        let firstService = RecordingStoreKitAuthService(results: [outcome.firstResult])
+        let firstStoreKit = FakeStoreKitService(sandbox: true)
+        let firstModel = KMNativeAuthModel(
+            service: firstService,
+            storeKit: firstStoreKit,
+            storeKitSandboxFlagEnabled: true,
+            skippedTransactionStore: KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        )
+        await firstModel.loadStoreKitSandboxIfNeeded()
+        await firstStoreKit.emitObservedTransaction(tx)
+
+        #expect(await firstService.submittedJWS == ["retryable.observed.jws"])
+        #expect(await firstStoreKit.finishedTransactionIDs.isEmpty)
+
+        let secondService = RecordingStoreKitAuthService(results: [
+            .success(
+                KMStoreKitTransactionResponse(
+                    synced: true,
+                    status: .active,
+                    expiresAt: nil,
+                    productId: KMStoreKitConfiguration.proMonthlyProductID
+                )
+            )
+        ])
+        let secondStoreKit = FakeStoreKitService(sandbox: true)
+        let secondModel = KMNativeAuthModel(
+            service: secondService,
+            storeKit: secondStoreKit,
+            storeKitSandboxFlagEnabled: true,
+            skippedTransactionStore: KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        )
+        await secondModel.loadStoreKitSandboxIfNeeded()
+        await secondStoreKit.emitObservedTransaction(tx)
+
+        #expect(await secondService.submittedJWS == ["retryable.observed.jws"])
+        #expect(await secondStoreKit.finishedTransactionIDs == [5101])
+    }
+
+    @Test func explicitRestoreStillSubmitsPermanentlySkippedTransactionAndClearsRecordWhenSynced() async throws {
+        let suiteName = "KMStoreKitExplicitRestore-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tx = KMStoreKitVerifiedTransaction(
+            transactionID: 5201,
+            productID: KMStoreKitConfiguration.proMonthlyProductID,
+            jwsRepresentation: "restore.recovery.jws",
+            isSandboxOrXcode: true
+        )
+        let store = KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        store.record(transactionID: tx.transactionID)
+
+        let restoreService = RecordingStoreKitAuthService(results: [
+            .success(
+                KMStoreKitTransactionResponse(
+                    synced: true,
+                    status: .active,
+                    expiresAt: nil,
+                    productId: KMStoreKitConfiguration.proMonthlyProductID
+                )
+            )
+        ])
+        let restoreStoreKit = FakeStoreKitService(sandbox: true, entitlements: [tx])
+        let model = KMNativeAuthModel(
+            service: restoreService,
+            storeKit: restoreStoreKit,
+            storeKitSandboxFlagEnabled: true,
+            skippedTransactionStore: store
+        )
+        await model.loadStoreKitSandboxIfNeeded()
+        await model.restoreStoreKitPurchases()
+
+        #expect(await restoreService.submittedJWS == ["restore.recovery.jws"])
+        #expect(await restoreStoreKit.finishedTransactionIDs == [5201])
+        #expect(store.contains(transactionID: 5201) == false)
+    }
+
+    @Test func permanentlySkippedTransactionDoesNotBlockOtherTransactionIDs() async throws {
+        let suiteName = "KMStoreKitOtherTx-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        store.record(transactionID: 5301)
+
+        let otherTx = KMStoreKitVerifiedTransaction(
+            transactionID: 5302,
+            productID: KMStoreKitConfiguration.proMonthlyProductID,
+            jwsRepresentation: "other.tx.jws",
+            isSandboxOrXcode: true
+        )
+        let service = RecordingStoreKitAuthService(results: [
+            .success(
+                KMStoreKitTransactionResponse(
+                    synced: true,
+                    status: .active,
+                    expiresAt: nil,
+                    productId: KMStoreKitConfiguration.proMonthlyProductID
+                )
+            )
+        ])
+        let storeKit = FakeStoreKitService(sandbox: true)
+        let model = KMNativeAuthModel(
+            service: service,
+            storeKit: storeKit,
+            storeKitSandboxFlagEnabled: true,
+            skippedTransactionStore: store
+        )
+        await model.loadStoreKitSandboxIfNeeded()
+        await storeKit.emitObservedTransaction(otherTx)
+
+        #expect(await service.submittedJWS == ["other.tx.jws"])
+        #expect(await storeKit.finishedTransactionIDs == [5302])
+    }
+}
+
+@Suite
+struct StoreKitSkippedTransactionStoreTests {
+    @Test func persistsAcrossInstancesDeduplicatesAndRemoves() throws {
+        let suiteName = "KMStoreKitStorePersist-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let writer = KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        writer.record(transactionID: 7001)
+        writer.record(transactionID: 7001)
+        writer.record(transactionID: UInt64.max)
+
+        let reader = KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        #expect(reader.contains(transactionID: 7001) == true)
+        #expect(reader.contains(transactionID: UInt64.max) == true)
+        #expect(reader.contains(transactionID: 7002) == false)
+        #expect(defaults.stringArray(forKey: KMUserDefaultsStoreKitSkippedTransactionStore.defaultsKey)?.count == 2)
+
+        reader.remove(transactionID: 7001)
+        let afterRemove = KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        #expect(afterRemove.contains(transactionID: 7001) == false)
+        #expect(afterRemove.contains(transactionID: UInt64.max) == true)
+    }
+
+    @Test func evictsOldestEntriesWhenExceedingMaxEntries() throws {
+        let suiteName = "KMStoreKitStoreEviction-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults, maxEntries: 3)
+        store.record(transactionID: 1)
+        store.record(transactionID: 2)
+        store.record(transactionID: 3)
+        // Re-recording 1 refreshes its recency so 2 becomes the oldest.
+        store.record(transactionID: 1)
+        store.record(transactionID: 4)
+
+        let reloaded = KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults, maxEntries: 3)
+        #expect(reloaded.contains(transactionID: 2) == false)
+        #expect(reloaded.contains(transactionID: 1) == true)
+        #expect(reloaded.contains(transactionID: 3) == true)
+        #expect(reloaded.contains(transactionID: 4) == true)
+    }
+
+    @Test func recoversGracefullyFromCorruptedUserDefaultsValues() throws {
+        let suiteName = "KMStoreKitStoreCorrupt-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let key = KMUserDefaultsStoreKitSkippedTransactionStore.defaultsKey
+        defaults.set(42, forKey: key)
+        let store = KMUserDefaultsStoreKitSkippedTransactionStore(defaults: defaults)
+        #expect(store.contains(transactionID: 42) == false)
+
+        defaults.set(["not-a-number", "7009"], forKey: key)
+        #expect(store.contains(transactionID: 7009) == true)
+        store.record(transactionID: 7010)
+        #expect(store.contains(transactionID: 7009) == true)
+        #expect(store.contains(transactionID: 7010) == true)
     }
 }
 

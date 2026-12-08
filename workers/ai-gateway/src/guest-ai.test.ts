@@ -4,13 +4,13 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleRequest, usageSummary, type AccountD1Binding, type GatewayEnv } from "./worker";
 import { addressDayMac } from "./guest-ai";
-import { dayKey, reserveFlow, uncountFlow, type FlowLimits } from "./receipt-ai-usage";
+import { dayKey, reserveCategorySuggestionFlow, reserveFlow, uncountFlow, type FlowLimits } from "./receipt-ai-usage";
 import { sqliteD1 } from "./test-support/sqlite-d1";
 
 const origin = "https://guest.example.test";
 const secret = "synthetic-guest-signing-secret";
 const now = Date.parse("2026-10-06T03:00:00Z") / 1000;
-const limits: FlowLimits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+const limits: FlowLimits = { guestDaily: 3, guestAddressDaily: 20, categorySuggestionDaily: 20, categorySuggestionAddressDaily: 60, contactSubmitAddressDaily: 10 };
 
 let sqlite: DatabaseSync;
 let db: AccountD1Binding;
@@ -80,5 +80,26 @@ describe("guest AI", () => {
     await guestSecret("198.51.100.9");
     expect(await reserve(guestId(), "address-b")).toBe("ai_quota_exceeded");
     expect(await reserve(guestId(), "address-c")).toBe("reserved");
+  });
+
+  it("keeps guest receipt daily quota untouched when standalone category suggestions are used", async () => {
+    await guestSecret();
+    const guest = guestId();
+    for (let index = 0; index < 4; index++) {
+      expect(await reserveCategorySuggestionFlow(db, guest, crypto.randomUUID(), "mac", now, limits, "address-a")).toBe("reserved");
+    }
+    sqlite.exec("UPDATE ai_category_suggestion_flows SET dispatched = 1");
+    expect(await usageSummary(db, guest, now, env)).toEqual({
+      plan: "guest",
+      period: "day",
+      day: "2026-10-06",
+      used: 0,
+      limit: 3,
+      remaining: 3,
+    });
+    for (let index = 0; index < 3; index++) {
+      expect(await reserveFlow(db, guest, crypto.randomUUID(), "mac", now, limits, "receipt", "address-a")).toBe("reserved");
+    }
+    expect(await reserveFlow(db, guest, crypto.randomUUID(), "mac", now, limits, "receipt", "address-a")).toBe("ai_quota_exceeded");
   });
 });

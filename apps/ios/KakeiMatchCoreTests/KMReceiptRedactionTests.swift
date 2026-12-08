@@ -808,6 +808,62 @@ struct KMReceiptRedactionTests {
         #expect(mask.maxY * CGFloat(height) - barcodePx.maxY >= 0.15 * charHeightPx - 0.01)
     }
 
+    @Test
+    func inkExpansionUsesDelta36Threshold() throws {
+        #expect(KMVisionRedactor.inkDelta == 36)
+
+        let width = 100
+        let height = 100
+        let detectedBox = CGRect(x: 30, y: 40, width: 40, height: 20)
+        let normBox = CGRect(
+            x: detectedBox.minX / CGFloat(width),
+            y: detectedBox.minY / CGFloat(height),
+            width: detectedBox.width / CGFloat(width),
+            height: detectedBox.height / CGFloat(height)
+        )
+
+        func makeGrayImage(protrudingLuma: UInt8) throws -> CGImage {
+            var pixels = [UInt8](repeating: 230, count: width * height)
+            // Core ink inside detectedBox (paper=230, inkFloor=100, contrast=130 -> depth uncapped at 36).
+            for y in 45..<55 {
+                let row = height - 1 - y
+                for x in 35..<65 {
+                    pixels[row * width + x] = 100
+                }
+            }
+            // Faint ink band protruding 5px above detectedBox.
+            for y in 60..<65 {
+                let row = height - 1 - y
+                for x in 40..<60 {
+                    pixels[row * width + x] = protrudingLuma
+                }
+            }
+            let provider = try #require(CGDataProvider(data: Data(pixels) as CFData))
+            return try #require(CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 8,
+                bytesPerRow: width,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            ))
+        }
+
+        // At Δ=36, threshold is 230 - 36 = 194: luma 194 expands upward to y=65, while luma 195 stays at y=60.
+        let atThreshold = try makeGrayImage(protrudingLuma: 194)
+        let expanded = KMVisionRedactor.expandToInk(normBox, for: atThreshold)
+        #expect(expanded.maxY * CGFloat(height) >= 65.0 - 0.01)
+
+        let aboveThreshold = try makeGrayImage(protrudingLuma: 195)
+        let unexpanded = KMVisionRedactor.expandToInk(normBox, for: aboveThreshold)
+        #expect(unexpanded.maxY * CGFloat(height) <= 60.0 + 0.01)
+    }
+
     private static func makeSyntheticJPEG(width: Int, height: Int, draw: (CGContext) -> Void) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try #require(CGContext(

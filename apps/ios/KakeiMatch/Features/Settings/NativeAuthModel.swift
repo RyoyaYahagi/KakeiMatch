@@ -26,15 +26,25 @@ final class KMNativeAuthModel {
     @ObservationIgnored private var liveStoreKit: (any KMStoreKitServicing)?
     @ObservationIgnored private let storeKitSandboxFlagEnabled: Bool
     @ObservationIgnored private var storeKitObserverStarted = false
+    @ObservationIgnored private let skippedTransactionStore: any KMStoreKitSkippedTransactionStoring
 
     init(
         service: (any KMNativeAuthService)? = nil,
         storeKit: (any KMStoreKitServicing)? = nil,
-        storeKitSandboxFlagEnabled: Bool? = nil
+        storeKitSandboxFlagEnabled: Bool? = nil,
+        skippedTransactionStore: (any KMStoreKitSkippedTransactionStoring)? = nil
     ) {
         injectedService = service ?? KMNativeAuthTestService.make()
         injectedStoreKit = storeKit
         self.storeKitSandboxFlagEnabled = storeKitSandboxFlagEnabled ?? KMStoreKitConfiguration.isSandboxUIFlagEnabled()
+        if let skippedTransactionStore {
+            self.skippedTransactionStore = skippedTransactionStore
+        } else if storeKit != nil {
+            // Isolate tests injecting a fake StoreKit service from UserDefaults.standard.
+            self.skippedTransactionStore = KMInMemoryStoreKitSkippedTransactionStore()
+        } else {
+            self.skippedTransactionStore = KMUserDefaultsStoreKitSkippedTransactionStore()
+        }
     }
 
     var supportId: String? {
@@ -183,6 +193,7 @@ final class KMNativeAuthModel {
 
     private func handleObservedStoreKitTransaction(_ transaction: KMStoreKitVerifiedTransaction) async {
         guard showStoreKitSandboxSection else { return }
+        guard !skippedTransactionStore.contains(transactionID: transaction.transactionID) else { return }
         let storeKit = resolvedStoreKitService()
         do {
             let response = try await submitStoreKitTransactionAndFinish(transaction, storeKit: storeKit)
@@ -213,6 +224,9 @@ final class KMNativeAuthModel {
         }
         if response.synced {
             await storeKit.finishTransaction(id: transaction.transactionID)
+            skippedTransactionStore.remove(transactionID: transaction.transactionID)
+        } else if let reason = response.reason, reason.isPermanent {
+            skippedTransactionStore.record(transactionID: transaction.transactionID)
         }
         return response
     }

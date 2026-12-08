@@ -138,4 +138,23 @@ struct RecurringScheduleServiceTests {
         #expect(KMRecurringScheduleService.automaticOccurrences(input: schedule, scheduleId: "rent-id", through: today,
             nextDate: today) == [today])
     }
+
+    @Test func directNextOccurrenceAndLowerBoundMatchFullEnumerationOnBoundaries() {
+        let cases: [(KMRecurringScheduleInput, String, String)] = [
+            (input(.weekly, start: "1900-01-06"), "2026-10-01", "2026-11-01"),
+            (input(.monthly, start: "2024-01-31"), "2026-02-01", "2026-06-30"),
+            (input(.yearly, start: "2024-02-29"), "2097-01-01", "2105-12-31"),
+            (input(.monthly, start: "2026-12-15"), "2026-10-01", "2027-03-01"),
+            (input(.weekly, start: "2026-10-02"), "2026-10-02", "2026-10-30"),
+        ]
+        for (schedule, lower, through) in cases {
+            let lowerDate = date(lower), throughDate = date(through)
+            let full = KMRecurringScheduleService.occurrenceDates(input: schedule, through: throughDate)
+            let bounded = KMRecurringScheduleService.occurrenceDates(input: schedule, from: lowerDate, through: throughDate)
+            #expect(bounded == full.filter { $0 >= lowerDate })
+            let nextFromFull = full.first { $0 >= lowerDate }
+            #expect(KMRecurringScheduleService.nextOccurrence(input: schedule, onOrAfter: lowerDate) == nextFromFull)
+        }
+        #expect(KMRecurringScheduleService.nextOccurrence(input: input(.yearly, start: "2024-02-29"), onOrAfter: date("9997-01-01")) == nil)
+    }
 }

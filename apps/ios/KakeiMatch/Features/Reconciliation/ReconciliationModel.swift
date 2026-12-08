@@ -176,13 +176,15 @@ import Observation
         let categories = try await repositories.categories.categories(includeHidden: false)
         let groups = try await repositories.categories.categoryGroups()
         let categoryRules = try await repositories.categoryLearning.categoryRules()
-        // Load exactly the candidate IDs, not the recent-100-record window.
-        var transactions: [String: KMTransaction] = [:]
+        // Load exactly the candidate IDs in one batch, not the recent-100-record window or N+1 reads.
+        let receiptsById = Dictionary(receipts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var candidateTransactionIds: Set<String> = []
         for candidate in run?.candidates ?? [] {
-            let id = receipts.first { $0.id == candidate.receiptId }?.registration.actualTransactionId
+            let id = receiptsById[candidate.receiptId]?.registration.actualTransactionId
                 ?? (candidate.receiptId.hasPrefix("actual:") ? String(candidate.receiptId.dropFirst(7)) : nil)
-            if let id, let value = try await repositories.transactions.transaction(id: id) { transactions[id] = value }
+            if let id { candidateTransactionIds.insert(id) }
         }
+        let transactions = try await repositories.transactions.transactions(ids: candidateTransactionIds)
         let projection = KMReconciliationPresentation.make(run: run, resolutions: resolutions, suspected: suspected,
                                                           statements: statements, receipts: receipts, transactions: transactions)
         let attention = try KMReconciliationReview.attention(statements: statements,
