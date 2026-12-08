@@ -58,28 +58,66 @@ enum KMReconciliationReview {
         let decided = Set(resolutions.map(\.statementId)), flagged = Set(suspected.map(\.statementId))
         let rejected = Set(rejections.map { KMReconciliationEngine.pairKey($0.statementId, $0.receiptId) })
         let remaining = run.statementResults.filter { !decided.contains($0.statementTransactionId) && !flagged.contains($0.statementTransactionId) }
-        let review = remaining.filter { result in result.status == .needsReview && run.candidates.contains { $0.statementTransactionId == result.statementTransactionId && !rejected.contains(KMReconciliationEngine.pairKey($0.statementTransactionId, $0.receiptId)) } }.count
-        let unmatched = remaining.filter { result in result.status == .unmatchedStatement || result.status == .needsReview && !run.candidates.contains { $0.statementTransactionId == result.statementTransactionId && !rejected.contains(KMReconciliationEngine.pairKey($0.statementTransactionId, $0.receiptId)) } }.count
+        let activeCandidateStatements = Set(run.candidates.lazy.filter {
+            !rejected.contains(KMReconciliationEngine.pairKey($0.statementTransactionId, $0.receiptId))
+        }.map(\.statementTransactionId))
+        let review = remaining.filter { $0.status == .needsReview && activeCandidateStatements.contains($0.statementTransactionId) }.count
+        let unmatched = remaining.filter {
+            $0.status == .unmatchedStatement || ($0.status == .needsReview && !activeCandidateStatements.contains($0.statementTransactionId))
+        }.count
         return .init(needsReview: review, unmatchedStatement: unmatched,
             matched: resolutions.filter { $0.status == .applied && $0.undoRequestedAt == nil && $0.resolution != .ignored }.count,
             unmatchedReceipt: run.receiptResults.filter { $0.status == .unmatchedReceipt }.count,
             failed: resolutions.filter { $0.status == .failed }.count, suspected: flagged.count)
     }
     // apps/pwa/src/reconciliation-review.ts — conservative CSV-only explanations, not fraud inference.
+    private struct ProviderPurchaseStats {
+        var earliestDate: KMDate
+        var earliestDateByMerchant: [String: KMDate] = [:]
+        var smallPurchaseDates: Set<KMDate> = []
+        var largePurchaseDates: Set<KMDate> = []
+        var countByDate: [KMDate: Int] = [:]
+    }
+
     static func attention(statements: [KMStatementTransaction], unresolvedIds: Set<String>) throws -> [KMStatementAttention] {
         let purchases = statements.filter { $0.kind == .purchase && $0.amountYen > 0 }
-        return try purchases.filter { unresolvedIds.contains($0.id) }.compactMap { row in
-            let history = purchases.filter { provider($0.provider) == provider(row.provider) }
+        var statsByProvider: [KMStatementProvider: ProviderPurchaseStats] = [:]
+        var normalizedMerchants: [String] = []
+        normalizedMerchants.reserveCapacity(purchases.count)
+        for row in purchases {
+            let key = provider(row.provider)
+            let normalized = KMReconciliationEngine.normalizeMerchant(row.merchant)
+            normalizedMerchants.append(normalized)
+            var stats = statsByProvider[key] ?? ProviderPurchaseStats(earliestDate: row.usedDate)
+            if row.usedDate < stats.earliestDate { stats.earliestDate = row.usedDate }
+            if let existing = stats.earliestDateByMerchant[normalized] {
+                if row.usedDate < existing { stats.earliestDateByMerchant[normalized] = row.usedDate }
+            } else {
+                stats.earliestDateByMerchant[normalized] = row.usedDate
+            }
+            if row.amountYen <= 500 { stats.smallPurchaseDates.insert(row.usedDate) }
+            if row.amountYen >= 10_000 { stats.largePurchaseDates.insert(row.usedDate) }
+            stats.countByDate[row.usedDate, default: 0] += 1
+            statsByProvider[key] = stats
+        }
+        return try purchases.enumerated().compactMap { index, row in
+            guard unresolvedIds.contains(row.id), let stats = statsByProvider[provider(row.provider)] else { return nil }
             var reasons: [String] = []
             let small = row.amountYen <= 500
-            if small && history.contains(where: { $0.usedDate < row.usedDate }) && !history.contains(where: {
-                $0.usedDate < row.usedDate && KMReconciliationEngine.normalizeMerchant($0.merchant) == KMReconciliationEngine.normalizeMerchant(row.merchant)
-            }) { reasons.append("過去の明細にない加盟店で500円以下の決済") }
-            if [1, 2].contains(where: { days in history.contains { other in
-                small ? other.amountYen >= 10_000 && other.usedDate == KMLocalReconciliation.shift(row.usedDate, days: days)
-                : row.amountYen >= 10_000 && other.amountYen <= 500 && other.usedDate == KMLocalReconciliation.shift(row.usedDate, days: -days)
-            } }) { reasons.append("500円以下の決済の後、2日以内に1万円以上の決済") }
-            if history.filter({ $0.usedDate == row.usedDate }).count >= 3 { reasons.append("同じカードで同日に3件以上の決済") }
+            let normalized = normalizedMerchants[index]
+            if small && stats.earliestDate < row.usedDate && (stats.earliestDateByMerchant[normalized].map { $0 >= row.usedDate } ?? true) {
+                reasons.append("過去の明細にない加盟店で500円以下の決済")
+            }
+            let hasSmallThenLarge: Bool
+            if small {
+                hasSmallThenLarge = [1, 2].contains { stats.largePurchaseDates.contains(KMLocalReconciliation.shift(row.usedDate, days: $0)) }
+            } else if row.amountYen >= 10_000 {
+                hasSmallThenLarge = [1, 2].contains { stats.smallPurchaseDates.contains(KMLocalReconciliation.shift(row.usedDate, days: -$0)) }
+            } else {
+                hasSmallThenLarge = false
+            }
+            if hasSmallThenLarge { reasons.append("500円以下の決済の後、2日以内に1万円以上の決済") }
+            if (stats.countByDate[row.usedDate] ?? 0) >= 3 { reasons.append("同じカードで同日に3件以上の決済") }
             guard !reasons.isEmpty else { return nil }
             let data = try JSONSerialization.data(withJSONObject: [row.id, reasons], options: [.withoutEscapingSlashes])
             return KMStatementAttention(statementId: row.id, reasons: reasons, key: String(decoding: data, as: UTF8.self))

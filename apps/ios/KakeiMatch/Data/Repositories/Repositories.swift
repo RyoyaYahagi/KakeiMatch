@@ -5,6 +5,7 @@ import Foundation
 @MainActor protocol TransactionRepository {
     func transactions(matching query: KMTransactionQuery) async throws -> [KMTransaction]
     func transaction(id: String) async throws -> KMTransaction?
+    func transactions(ids: Set<String>) async throws -> [String: KMTransaction]
     func recordDays(matching query: KMTransactionQuery) async throws -> [KMRecordDay]
     func home(month: KMYearMonth) async throws -> KMHomeSnapshot
     /// One read for Home: monthly totals/budget/recent rows plus attention, category slices and day scale.
@@ -21,6 +22,13 @@ import Foundation
 }
 // Additive requirements retain source compatibility with screen/test adapters from earlier PRs.
 extension TransactionRepository {
+    func transactions(ids: Set<String>) async throws -> [String: KMTransaction] {
+        var result: [String: KMTransaction] = [:]
+        for id in ids {
+            if let value = try await transaction(id: id) { result[id] = value }
+        }
+        return result
+    }
     func importExternalTransaction(_ input: KMExternalTransactionInput) async throws -> KMExternalTransactionResult { throw KMDataError.unsupported("外部取引の登録に対応していません。") }
     func deleteTransaction(id: String, expected: [KMTransaction]?, at timestamp: Date) async throws -> KMTransactionDeletion {
         throw KMDataError.unsupported("この保存先は削除の取り消しに対応していません。")

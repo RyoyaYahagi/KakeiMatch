@@ -42,7 +42,7 @@ const fetchOk = (value: unknown, status = 200): typeof fetch => vi.fn(async (_ur
   }
   return Response.json(value, { status });
 }) as typeof fetch;
-const limits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+const limits = { guestDaily: 3, guestAddressDaily: 20, categorySuggestionDaily: 20, categorySuggestionAddressDaily: 60, contactSubmitAddressDaily: 10 };
 const migrations = readdirSync(new URL("../migrations/", import.meta.url))
   .filter(name => name.endsWith(".sql"))
   .sort()
@@ -306,41 +306,86 @@ describe.each(["SQLite", "D1"])("AI gateway receipt flows with %s", mode => {
     expect((await handleRequest(request("category-suggestion", { ...body, sourceCategoryName: "Changed" }), env, options(provider))).status).toBe(409);
     expect(provider).toHaveBeenCalledTimes(1);
   });
-  it("counts category suggestions in plan usage and shares the monthly quota with receipts", async () => {
+  it("isolates category suggestion quota from paid receipt usage and still honors manual suspension", async () => {
     await grant(1);
     await grant(1, "other-user");
     const categories = [{ id: "local-food", name: "食費" }];
-    const suggestion = (flowId: string, user = "synthetic-user") => handleRequest(
-      request("category-suggestion", { flowId, sourceCategoryName: "Market", categories }, bearer(user)), env,
-      options(fetchOk({ model: "gemini-decision-1", answers: { category: { type: "choice", choice: "local-food", probabilities: { "local-food": 1 }, confidence: 1 } } })),
+    const limitedEnv: GatewayEnv = { ...env, AI_CATEGORY_SUGGESTION_DAILY_LIMIT: "1" };
+    const suggestion = (flowId: string, user = "synthetic-user", targetEnv = limitedEnv, provider?: typeof fetch) => handleRequest(
+      request("category-suggestion", { flowId, sourceCategoryName: "Market", categories }, bearer(user)), targetEnv,
+      options(provider ?? fetchOk({ model: "gemini-decision-1", answers: { category: { type: "choice", choice: "local-food", probabilities: { "local-food": 1 }, confidence: 1 } } })),
     );
     expect((await suggestion(crypto.randomUUID())).status).toBe(200);
-    expect(await usage()).toMatchObject({ used: 1, remaining: 0, limit: 1 });
-    expect((await gemini()).status).toBe(429);
+    expect((await suggestion(crypto.randomUUID())).status).toBe(429);
+    expect(await usage()).toMatchObject({ used: 0, remaining: 1, limit: 1 });
+    expect((await gemini()).status).toBe(200);
 
     const otherReceipt = await handleRequest(request("gemini", { ...image, flowId: crypto.randomUUID() }, bearer("other-user")), env, options());
     expect(otherReceipt.status).toBe(200);
+    expect((await suggestion(crypto.randomUUID(), "other-user", env)).status).toBe(200);
+
+    await grant(0, "other-user");
     const provider = fetchOk({ model: "gemini-decision-1", answers: { category: { type: "choice", choice: "local-food", probabilities: { "local-food": 1 }, confidence: 1 } } });
-    const blockedSuggestion = await handleRequest(request("category-suggestion", { flowId: crypto.randomUUID(), sourceCategoryName: "Market", categories }, bearer("other-user")), env, options(provider));
+    const blockedSuggestion = await suggestion(crypto.randomUUID(), "other-user", env, provider);
     expect(blockedSuggestion.status).toBe(429);
+    expect(await blockedSuggestion.json()).toEqual({ error: "ai_quota_exceeded" });
     expect(provider).not.toHaveBeenCalled();
   });
-  it("applies guest daily and shared address quotas to category reservations", async () => {
+  it("applies separate daily and guest address quotas to category reservations without affecting receipts", async () => {
     const day = "2026-09-30";
     for (const user of ["synthetic-user", "other-user"]) {
       await db.prepare("INSERT INTO guest_devices(user_id,secret_hash,created_at,created_day,created_ip_day_mac,last_used_at) VALUES (?, ?, ?, ?, ?, ?)")
         .bind(user, `synthetic-${user}-hash`, now, day, "creation-address", now).run();
     }
-    const onePerGuestDay = { ...limits, guestDaily: 1, guestAddressDaily: 20 };
-    expect(await reserveCategorySuggestionFlow(db, "synthetic-user", crypto.randomUUID(), "mac-a", now, onePerGuestDay, "usage-address-a")).toBe("reserved");
-    expect(await reserveCategorySuggestionFlow(db, "synthetic-user", crypto.randomUUID(), "mac-b", now, onePerGuestDay, "usage-address-a")).toBe("ai_quota_exceeded");
+    const oneCategoryPerDay = { ...limits, guestDaily: 1, guestAddressDaily: 20, categorySuggestionDaily: 1, categorySuggestionAddressDaily: 60 };
+    expect(await reserveCategorySuggestionFlow(db, "synthetic-user", crypto.randomUUID(), "mac-a", now, oneCategoryPerDay, "usage-address-a")).toBe("reserved");
+    expect(await reserveCategorySuggestionFlow(db, "synthetic-user", crypto.randomUUID(), "mac-b", now, oneCategoryPerDay, "usage-address-a")).toBe("ai_quota_exceeded");
     await db.prepare("UPDATE ai_category_suggestion_flows SET dispatched=1 WHERE user_id='synthetic-user'").bind().run();
-    expect(await guestDayUsage(db, "synthetic-user", day)).toBe(1);
-    expect(await reserveFlow(db, "synthetic-user", crypto.randomUUID(), "receipt-mac", now, onePerGuestDay, "receipt", "usage-address-a")).toBe("ai_quota_exceeded");
+    expect(await guestDayUsage(db, "synthetic-user", day)).toBe(0);
+    expect(await reserveFlow(db, "synthetic-user", crypto.randomUUID(), "receipt-mac", now, oneCategoryPerDay, "receipt", "usage-address-a")).toBe("reserved");
 
-    const onePerAddress = { ...limits, guestDaily: 3, guestAddressDaily: 1 };
-    expect(await reserveCategorySuggestionFlow(db, "synthetic-user", crypto.randomUUID(), "mac-c", now, onePerAddress, "shared-address")).toBe("reserved");
-    expect(await reserveCategorySuggestionFlow(db, "other-user", crypto.randomUUID(), "mac-d", now, onePerAddress, "shared-address")).toBe("ai_quota_exceeded");
+    const oneCategoryPerAddress = { ...limits, categorySuggestionDaily: 5, categorySuggestionAddressDaily: 1 };
+    expect(await reserveCategorySuggestionFlow(db, "synthetic-user", crypto.randomUUID(), "mac-c", now, oneCategoryPerAddress, "shared-address")).toBe("reserved");
+    expect(await reserveCategorySuggestionFlow(db, "other-user", crypto.randomUUID(), "mac-d", now, oneCategoryPerAddress, "shared-address")).toBe("ai_quota_exceeded");
+
+    // Paid users skip the shared-address cap to avoid false blocks behind shared NAT.
+    await grant(10, "other-user");
+    expect(await reserveCategorySuggestionFlow(db, "other-user", crypto.randomUUID(), "mac-e", now, oneCategoryPerAddress, "shared-address")).toBe("reserved");
+  });
+  it("keeps guest receipt quota intact after four HTTP category suggestions", async () => {
+    await db.prepare("INSERT INTO guest_devices(user_id,secret_hash,created_at,created_day,created_ip_day_mac,last_used_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind("synthetic-user", "synthetic-guest-hash", now, "2026-09-30", "creation-address", now).run();
+    const categories = [{ id: "local-food", name: "食費" }];
+    for (let i = 0; i < 4; i++) {
+      const response = await handleRequest(
+        request("category-suggestion", { flowId: crypto.randomUUID(), sourceCategoryName: "スーパー", categories }),
+        env,
+        options(fetchOk({ model: "gemini-decision-1", answers: { category: { type: "choice", choice: "local-food", probabilities: { "local-food": 1 }, confidence: 1 } } })),
+      );
+      expect(response.status).toBe(200);
+    }
+    expect(await usage()).toEqual({ plan: "guest", period: "day", day: "2026-09-30", used: 0, limit: 3, remaining: 3 });
+    for (let i = 0; i < 3; i++) {
+      expect((await gemini()).status).toBe(200);
+    }
+    const fourth = await gemini();
+    expect(fourth.status).toBe(429);
+    expect(await fourth.json()).toEqual({ error: "ai_quota_exceeded" });
+  });
+  it("reclaims undispatched category suggestion rows older than 120 seconds unless a cost event exists", async () => {
+    const oneCategoryPerDay = { ...limits, categorySuggestionDaily: 1, categorySuggestionAddressDaily: 60 };
+    const staleFlow = crypto.randomUUID();
+    expect(await reserveCategorySuggestionFlow(db, "synthetic-user", staleFlow, "mac-stale", now - 121, oneCategoryPerDay, "addr-a")).toBe("reserved");
+    expect(await reserveCategorySuggestionFlow(db, "synthetic-user", crypto.randomUUID(), "mac-fresh", now, oneCategoryPerDay, "addr-a")).toBe("reserved");
+    expect(await db.prepare("SELECT flow_id FROM ai_category_suggestion_flows WHERE user_id='synthetic-user' AND flow_id=?").bind(staleFlow).first()).toBeNull();
+
+    const admittedFlow = crypto.randomUUID();
+    expect(await reserveCategorySuggestionFlow(db, "other-user", admittedFlow, "mac-admitted", now - 121, oneCategoryPerDay, "addr-b")).toBe("reserved");
+    await db.prepare(`INSERT INTO ai_provider_cost_events(id,user_id,flow_id,provider,requested_model,model,metering_status,dispatched_at)
+      VALUES (?,'other-user',?,'gemini','gemini-decision-1','gemini-decision-1','unknown',?)`)
+      .bind(crypto.randomUUID(), admittedFlow, now - 121).run();
+    expect(await reserveCategorySuggestionFlow(db, "other-user", crypto.randomUUID(), "mac-blocked", now, oneCategoryPerDay, "addr-b")).toBe("ai_quota_exceeded");
+    expect(await db.prepare("SELECT flow_id FROM ai_category_suggestion_flows WHERE user_id='other-user' AND flow_id=?").bind(admittedFlow).first()).toEqual({ flow_id: admittedFlow });
   });
   it("limits replay to three attempts per stage and expires image retries after ten minutes", async () => {
     const flowId = crypto.randomUUID();
