@@ -93,6 +93,17 @@ struct KMStoreKitTransactionResponse: Codable, Equatable, Sendable {
         case staleOwnerTransfer = "stale_owner_transfer"
         case ownerChangeRateLimited = "owner_change_rate_limited"
         case staleTransaction = "stale_transaction"
+
+        /// Only `stale_transaction` is guaranteed permanent regardless of active
+        /// user or elapsed time because server `latest_signed_date_ms` is monotonic.
+        var isPermanent: Bool {
+            switch self {
+            case .staleTransaction:
+                return true
+            case .staleOwnerTransfer, .ownerChangeRateLimited:
+                return false
+            }
+        }
     }
 
     let synced: Bool
