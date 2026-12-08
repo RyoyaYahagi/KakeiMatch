@@ -156,6 +156,23 @@ struct ReceiptPresentationTests {
         #expect(try await repositories.receipts.receiptImage(blobId: try #require(receipt.image?.blobId)) == Self.syntheticPNG)
     }
 
+    @Test func failedReplacementOfPendingReceiptImagePreservesExistingImage() async throws {
+        let repositories = try KMFixtureLoader.load(named: "migration")
+        let model = KMReceiptModel(); await model.load(repositories, receiptID: nil)
+        await model.selectImage(Self.syntheticPNG, contentType: "image/png")
+        let originalReceipt = try #require(model.receipt)
+        #expect(model.imageIsSaved)
+        #expect(model.imageData == Self.syntheticPNG)
+        #expect(model.previewImage != nil)
+
+        await model.selectImage(Data([0x00]), contentType: "image/heic")
+        #expect(model.error == "JPEG、PNG、WebP形式の画像を選択してください。")
+        #expect(model.receipt?.id == originalReceipt.id)
+        #expect(model.imageIsSaved)
+        #expect(model.imageData == Self.syntheticPNG)
+        #expect(model.previewImage != nil)
+    }
+
     /// A saved photo over 6 MiB is shrunk before it is sent, so it is no longer refused up front.
     @Test func imageOverSixMiBIsSavedAndReadingStarts() async throws {
         let repositories = try KMFixtureLoader.load(named: "migration")

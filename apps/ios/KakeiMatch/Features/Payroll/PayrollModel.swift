@@ -34,8 +34,10 @@ final class KMPayrollModel {
     #if DEBUG
     /// Screenshot fixture: render the read-but-not-confirmed form from the fixture's pending values.
     var isDraftPreview: Bool { ProcessInfo.processInfo.arguments.contains("-PayrollDraft") }
+    var isPhotoOpeningPreview: Bool { ProcessInfo.processInfo.arguments.contains("-PayrollPhotoOpening") }
     #else
     var isDraftPreview: Bool { false }
+    var isPhotoOpeningPreview: Bool { false }
     #endif
     /// PWA unchecks the confirmation box whenever a confirmed field changes.
     var reviewFingerprint: String {
@@ -87,8 +89,13 @@ final class KMPayrollModel {
             accounts = try await repositories.accounts.accounts(asOf: KMDate(instant: repositories.referenceDate), includeClosed: false)
                 .filter { $0.accountType == .bank }
             let records = try await repositories.payroll.payrollRecords()
-            if let pending = records.first(where: { $0.status == .pending }) {
-                #if DEBUG
+            #if DEBUG
+            if repositories.fixtureName != nil, isPhotoOpeningPreview {
+                // Keep imageData non-nil without decoding previewImage because thumbnail decoding finishes too fast to capture in UI tests.
+                imageData = Data([0xFF])
+                contentType = "image/jpeg"
+                previewImage = nil
+            } else if let pending = records.first(where: { $0.status == .pending }) {
                 // Screenshot fixture: show the read-but-not-confirmed form that the PWA reference
                 // screenshot captures instead of the retry state.
                 if isDraftPreview {
@@ -98,10 +105,12 @@ final class KMPayrollModel {
                 } else {
                     populate(pending)
                 }
-                #else
-                populate(pending)
-                #endif
             }
+            #else
+            if let pending = records.first(where: { $0.status == .pending }) {
+                populate(pending)
+            }
+            #endif
             if categoryId.isEmpty { categoryId = categories.first(where: { $0.name == "給与" })?.id ?? "" }
             if accountId.isEmpty, accounts.count == 1 { accountId = accounts[0].id }
             if paymentDate.isEmpty { paymentDate = KMDate(instant: repositories.referenceDate).rawValue }
@@ -167,6 +176,7 @@ final class KMPayrollModel {
     /// dialog is open (docs/LOCAL_PAYROLL.md: nothing is stored) and is dropped on cancel, failure or leaving the screen.
     private(set) var needsGuestStart = false
     @ObservationIgnored private var heldMasked: KMMaskedPayrollImage?
+    @ObservationIgnored private var startingGuest = false
 
     private static let discardNote = "写真は破棄しました。写真を選び直すか、手で入力してください。"
 
@@ -239,14 +249,20 @@ final class KMPayrollModel {
 
     /// Creates the guest session behind the dialog, then sends the held photo.
     func confirmGuestStart() async {
-        guard needsGuestStart, let masked = heldMasked else { return }
+        guard !startingGuest, needsGuestStart, let masked = heldMasked else { return }
+        startingGuest = true
+        defer { startingGuest = false }
         do {
             try await workerClient().createNativeGuest()
             guard needsGuestStart else { return }
             needsGuestStart = false; heldMasked = nil
             reading = true
             status = "読み取り中です。"
-            await send(masked)
+            // Closing KMGuestStartDialog cancels its `.task`, so run the AI read in a screen-owned task
+            // (`readTask`) that survives dialog dismissal and is still cancelled by `cancel()` on disappear.
+            let task = Task { await self.send(masked) }
+            readTask = task
+            await task.value
         } catch let failure as KMAPIError {
             guard needsGuestStart else { return }
             needsGuestStart = false; heldMasked = nil; discardPhoto()

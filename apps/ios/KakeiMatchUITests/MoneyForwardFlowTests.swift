@@ -36,4 +36,29 @@ final class MoneyForwardFlowTests: XCTestCase {
             app.terminate()
         }
     }
+
+    @MainActor func testGuestStartDialogScreenshotsLightAndDark() {
+        continueAfterFailure = false
+        for appearance in ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = [
+                "-UITestFixture", "migration", "-MoneyForwardScenario", "guestStart",
+                "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP",
+            ]
+            app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = appearance
+            app.launch()
+            app.buttons["settings-tab"].tap()
+            let backup = app.buttons["settings.backup"]
+            XCTAssertTrue(backup.waitForExistence(timeout: 10))
+            backup.tap()
+            let entry = app.buttons["settings.moneyforward"]
+            XCTAssertTrue(entry.waitForExistence(timeout: 10))
+            entry.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["moneyforward.guestStart"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["確認しています"].exists)
+            XCTAssertTrue(app.buttons["moneyforward.guestStartCancel"].exists)
+            capture(app, "moneyforward-guest-start-\(appearance)")
+            app.terminate()
+        }
+    }
 }
