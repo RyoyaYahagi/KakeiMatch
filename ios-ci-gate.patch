@@ -1,0 +1,40 @@
+diff --git a/.github/workflows/ios.yml b/.github/workflows/ios.yml
+index 0eba056..defc834 100644
+--- a/.github/workflows/ios.yml
++++ b/.github/workflows/ios.yml
+@@ -735,12 +735,33 @@ jobs:
+         working-directory: .
+     steps:
+       - uses: actions/checkout@v4
+-      - name: Require every executed iOS job to succeed
++      # Require build and release-build to actually succeed (never skipped), so a run where
++      # every upstream job was skipped (e.g. a non-ready-to-merge label event) cannot turn ios Green.
++      # ui-tests is also required to succeed on pushes to main, manual runs, and ready-to-merge PRs;
++      # only PRs without ready-to-merge may skip ui-tests (build runs unit tests in that case).
++      - name: Require required iOS jobs to succeed
+         env:
+           NEEDS_JSON: ${{ toJSON(needs) }}
++          REQUIRE_UI_TESTS: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') }}
+         run: |
+           echo "$NEEDS_JSON"
+-          jq -e 'length > 0 and all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS_JSON"
++          echo "require_ui_tests=$REQUIRE_UI_TESTS"
++          if ! jq -e --arg require_ui "$REQUIRE_UI_TESTS" '
++            length > 0
++            and all(.[]; .result == "success" or .result == "skipped")
++            and .build.result == "success"
++            and .["release-build"].result == "success"
++            and (
++              if $require_ui == "true" then
++                .["ui-tests"].result == "success"
++              else
++                (.["ui-tests"].result == "success" or .["ui-tests"].result == "skipped")
++              end
++            )
++          ' <<< "$NEEDS_JSON"; then
++            echo "::error::Required iOS jobs did not succeed (build=$(jq -r '.build.result // "missing"' <<< "$NEEDS_JSON"), release-build=$(jq -r '.["release-build"].result // "missing"' <<< "$NEEDS_JSON"), ui-tests=$(jq -r '.["ui-tests"].result // "missing"' <<< "$NEEDS_JSON"), require_ui_tests=$REQUIRE_UI_TESTS)"
++            exit 1
++          fi
+       # Pull requests skip screenshot-only tests, so the combined set would be partial.
+       - if: github.event_name != 'pull_request' && needs.ui-tests.result == 'success'
+         uses: actions/download-artifact@v4
