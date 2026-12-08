@@ -15,8 +15,10 @@ public enum EvalRunner {
     /// With `diagnostics`, each image also records acceptance pass counts and the pass 0 OCR confidences the redactor already read (no second OCR).
     /// With `cropsDirectory`, the sensitive regions of each masked image are written there as crops; the report is the same either way.
     public static func run(directory: URL, samples: [EvalSample], diagnostics: Bool,
-                           cropsDirectory: URL? = nil, maxConcurrency: Int = 1) async throws -> EvalAccumulator {
-        var accumulator = EvalAccumulator()
+                           cropsDirectory: URL? = nil, inkDelta: Int = EvalInk.delta,
+                           maxConcurrency: Int = 1) async throws -> EvalAccumulator {
+        try EvalInk.validateDelta(inkDelta)
+        var accumulator = EvalAccumulator(inkDelta: inkDelta)
         try await redact(directory: directory, samples: samples, diagnostics: diagnostics, cropsDirectory: cropsDirectory,
                          maxConcurrency: maxConcurrency) { sample, outcome in
             accumulator.add(sample, outcome)
@@ -26,8 +28,13 @@ public enum EvalRunner {
 
     /// Calibrates Δ on the sets of `known` (design §1.5). Only the luminance counts of each sensitive region are kept, never the images.
     /// The result is a separate report from the scoring: it gates nothing.
+    /// When `inkDelta` is provided, only that Δ is evaluated instead of the 16...64 step-4 sweep.
     public static func calibrate(directory: URL, samples: [EvalSample], known: EvalKnownRegions,
-                                 knownSHA256: String, maxConcurrency: Int = defaultBatchConcurrency) async throws -> EvalCalibrationReport {
+                                 knownSHA256: String, inkDelta: Int? = nil,
+                                 maxConcurrency: Int = defaultBatchConcurrency) async throws -> EvalCalibrationReport {
+        if let inkDelta {
+            try EvalInk.validateDelta(inkDelta)
+        }
         var regions: [EvalInkCalibration.Region] = []
         try await redact(directory: directory, samples: samples, diagnostics: false, maxConcurrency: maxConcurrency) { sample, outcome in
             // A stopped sample has no sensitive region that leaks, so it has nothing to calibrate.
@@ -47,7 +54,7 @@ public enum EvalRunner {
                 ))
             }
         }
-        return try EvalInkCalibration.calibrate(known: known, knownSHA256: knownSHA256, regions: regions)
+        return try EvalInkCalibration.calibrate(known: known, knownSHA256: knownSHA256, regions: regions, inkDelta: inkDelta)
     }
 
     /// Redacts samples with bounded concurrency and delivers outcomes in input order for deterministic reports.
