@@ -41,9 +41,9 @@ binding更新は既存のsecret管理と同様に行います。複数の設定�
 
 ## 障害による自動停止
 
-初期値では、providerごとに直前5分間の障害要求5件、または直前1時間のコスト不明要求10件で停止状態を保存します。現在のレシート読み取りとカテゴリ分類はどちらもGeminiとして同じcircuitを使います。障害として数えるのは通信失敗・タイムアウト、JSON本文を取得できない応答や検証に失敗した回答、HTTP 408/429/5xxです。未完了の要求は送信から120秒以上経過した場合だけ不明件数へ加えます。通常の処理中要求だけで直ちに障害停止しません。[実装: refreshCircuit](../workers/ai-gateway/src/ai-global-guardrails.ts)
+初期値では、providerごとに直前5分間の障害要求5件、または直前1時間のコスト不明要求10件で停止状態を保存します。レシート読み取り（Interactions API）とカテゴリ分類（Decisions API、`gemini-decision-1`）は別のcircuit（`gemini` と `gemini:decisions`）で判定します。分類側の障害でレシート読み取りは止まらず、その逆も同じです。件数・費用の上限は両方でGeminiとして共有します。障害として数えるのは通信失敗・タイムアウト、JSON本文を取得できない応答や検証に失敗した回答、HTTP 408/429/5xxです。未完了の要求は送信から120秒以上経過した場合だけ不明件数へ加えます。通常の処理中要求だけで直ちに障害停止しません。[実装: refreshCircuit](../workers/ai-gateway/src/ai-global-guardrails.ts)
 
-停止状態は `ai_provider_circuits` の `opened_at` と `reason` に残ります。時間が経っても自動再開しません。現在の分類はGeminiのレシート読み取りと共有して判定します。日・月の件数・費用上限は期間の切替で再評価しますが、障害による停止は運用者が再開します。旧Jev providerの費用イベントとcircuit記録は監査履歴として残りますが、新しい分類要求には使いません。[実装: ai-global-guardrails.ts](../workers/ai-gateway/src/ai-global-guardrails.ts)
+停止状態は `ai_provider_circuits` の `opened_at` と `reason` に残ります。時間が経っても自動再開しません。`gemini` circuitは分類モデルのイベントを数えません。日・月の件数・費用上限は期間の切替で再評価しますが、障害による停止は運用者が再開します。旧Jev providerの費用イベントとcircuit記録は監査履歴として残りますが、新しい分類要求には使いません。[実装: ai-global-guardrails.ts](../workers/ai-gateway/src/ai-global-guardrails.ts)
 
 ## 運用者による調査と再開
 
@@ -68,15 +68,22 @@ GROUP BY provider;
 3. 原因を解消した後、下記SQLで対象providerの停止を解除します。`resumed_after_event` に現在の最終イベント番号を保存し、再開前の障害を再計上しません。同じ秒に送られた新しい要求も番号で区別します。
 4. 緊急停止を `false` に戻し、合成要求1件でAPIと手入力の両方を確認します。日・月予算や不明要求の予約額が上限に達している場合、停止状態だけを解除しても送信は再開しません。費用の確認なしに履歴・予約を削除しません。
 
-Gemini circuitを再開するSQLです。レシート読み取りとカテゴリ分類は同じ `gemini` provider/circuitを使います。再開対象のモデルでイベントを絞り、`resumed_after_event` をそろえます。旧JeV circuit行が残っていても、現行Workerは参照しません。
+Gemini circuitを再開するSQLです。レシート読み取りは `gemini`、カテゴリ分類は `gemini:decisions` を、それぞれ別に再開します。`0024` の適用時に `gemini` が停止中だった場合は、両方が停止状態のまま引き継がれます。再開対象のモデルでイベントを絞り、`resumed_after_event` をそろえます。旧JeV circuit行が残っていても、現行Workerは参照しません。
 
 ```sql
--- Gemini
+-- Gemini（レシート読み取り）
 UPDATE ai_provider_circuits
 SET opened_at=NULL, reason=NULL, resumed_at=unixepoch(),
   resumed_after_event=(SELECT COALESCE(MAX(rowid),0)
-    FROM ai_provider_cost_events WHERE provider='gemini')
+    FROM ai_provider_cost_events WHERE provider='gemini' AND requested_model<>'gemini-decision-1')
 WHERE provider='gemini';
+
+-- Gemini（カテゴリ分類）
+UPDATE ai_provider_circuits
+SET opened_at=NULL, reason=NULL, resumed_at=unixepoch(),
+  resumed_after_event=(SELECT COALESCE(MAX(rowid),0)
+    FROM ai_provider_cost_events WHERE provider='gemini' AND requested_model='gemini-decision-1')
+WHERE provider='gemini:decisions';
 
 ```
 
@@ -86,6 +93,12 @@ WHERE provider='gemini';
 
 ## 更新と確認
 
-Workerの更新前に `0005_ai_global_guardrails.sql` を適用してください。過去のJev circuitを分割する `0017_jev_upstream_circuits.sql` は既存の migration history に従って適用済みにしますが、新WorkerはそのJev circuitを使いません。#56適用前のコスト不明イベントには、Gemini 0.05 USD・Jev 0.005 USDの初期予約額を付けます。実料金の推測値として既存イベントを書き換えません。新しいフローは送信前の予約と送信済みの状態を区別し、停止した要求では製品利用枠を消費しません。中断した未送信予約は120秒後に回収します。追加するのは既存コストイベントの予約額、フローの送信状態、provider停止状態です。#117の0004も必要です。旧Workerへ戻すとglobal guardrailは適用されなくなるため、ロールバック中のAIは運用上停止してください。追加テーブル・列は残します。[migration: 0005](../workers/ai-gateway/migrations/0005_ai_global_guardrails.sql)
+Workerの更新前に `0005_ai_global_guardrails.sql` と `0024_gemini_decisions_circuit.sql` を適用してください（`0024` を適用する前に新Workerを配備すると、分類要求が circuit 記録の制約に失敗します）。過去のJev circuitを分割する `0017_jev_upstream_circuits.sql` は既存の migration history に従って適用済みにしますが、新WorkerはそのJev circuitを使いません。#56適用前のコスト不明イベントには、Gemini 0.05 USD・Jev 0.005 USDの初期予約額を付けます。実料金の推測値として既存イベントを書き換えません。新しいフローは送信前の予約と送信済みの状態を区別し、停止した要求では製品利用枠を消費しません。中断した未送信予約は120秒後に回収します。追加するのは既存コストイベントの予約額、フローの送信状態、provider停止状態です。#117の0004も必要です。旧Workerへ戻すとglobal guardrailは適用されなくなるため、ロールバック中のAIは運用上停止してください。追加テーブル・列は残します。[migration: 0005](../workers/ai-gateway/migrations/0005_ai_global_guardrails.sql)
 
 ローカル検証では合成要求を並行送信し、Plusと複数アカウントを含む要求数・費用上限、処理中の予約、失敗・不明件数、緊急停止、運用者の再開を確認します。PWAでは停止応答を模擬し、画像を保持した手入力を確認します。実provider・請求書・本番停止の確認は別途運用者が行います。[テスト: worker.test.ts](../workers/ai-gateway/src/worker.test.ts)
+
+## Geminiの暗黙キャッシュと予約額
+
+Geminiの暗黙キャッシュが効いた応答（キャッシュ済みトークンが1以上）は、キャッシュ分も通常の入力単価で計上して計測済みとします。公式のキャッシュ単価は使っていないため、実請求より多めに見積もる安全側の上限です。以前はキャッシュ済みトークンが1つでもあると計測不明として扱い、1時間に10件で `unknown_metering` の自動停止に至りました。
+
+送信前の予約額では、画像のbase64文字列を文字数ではなく、画像1枚あたり4096トークンの上限で見積もります。それ以外のテキストは従来どおりバイト数の4分の1です。実際の予約額は設定の下限（既定0.05 USD）が支配的です。[実装: requestReservation](../workers/ai-gateway/src/ai-global-guardrails.ts)
