@@ -15,7 +15,8 @@ const SECRET_PATTERNS: RegExp[] = [
 ];
 
 const EMAIL = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-const PHONE = /(?<!\w)(?:\+?\d[\d ()-]{7,}\d)(?!\w)/g;
+const PHONE = /(?<!\w)(?:\+?\d[\d ()\-‐‑‒–—―−ー]{7,}\d)(?!\w)/g;
+const POSTAL_CODE = /(?<!\w)(?:〒\s*)?\d{3}[-‐‑‒–—―−ー]\d{4}(?!\w)/g;
 
 function replaceAll(patterns: RegExp[], value: string): string {
   return patterns.reduce((text, pattern) => text.replace(pattern, '[秘密情報を削除]'), value);
@@ -28,9 +29,10 @@ export function removeFeedbackSecrets(value: string): string {
 
 /** Redacts common direct identifiers from the operator-visible and provider-visible text. */
 export function sanitizeFeedbackMessage(value: string): string {
-  return removeFeedbackSecrets(value)
+  return removeFeedbackSecrets(value.normalize('NFKC'))
     .replace(EMAIL, '[メールアドレス]')
     .replace(PHONE, '[電話番号]')
+    .replace(POSTAL_CODE, '[郵便番号]')
     .slice(0, 12_000);
 }
 
