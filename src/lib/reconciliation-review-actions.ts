@@ -6,6 +6,7 @@ import { receipt, receiptRegistration, reconciliationPairRejection, reconciliati
 import { isCategoryId } from "@/lib/category";
 import { resolveActualCategory } from "@/lib/actual-category-resolution";
 import { createActualReconciliationWriter } from "@/lib/actual-reconciliation-writer";
+import { normalizeReconciliationMerchant } from "@/lib/reconciliation-engine";
 import {
   claimResolution, createResolution, getLatestReconciliationRun, markResolutionApplied,
   markResolutionFailed, recordPairRejection, rememberMerchantAlias,
@@ -63,6 +64,8 @@ export async function confirmSameExpense(input: { userId: string; runId: string;
   const [statement, registration] = await Promise.all([
     ownedStatement(input.userId, input.statementTransactionId), ownedReceipt(input.userId, input.receiptId),
   ]);
+  const normalizedStatementMerchant = normalizeReconciliationMerchant(statement.merchant);
+  const normalizedReceiptMerchant = normalizeReconciliationMerchant(registration.merchant);
   let resolution: ReconciliationResolutionRecord;
   try {
     resolution = await createResolution({
@@ -70,10 +73,11 @@ export async function confirmSameExpense(input: { userId: string; runId: string;
     });
   } catch (error) { mapRepositoryError(error); }
   if (resolution.applyStatus === "applied") return { status: "applied", resolutionId: resolution.id };
-  if (statement.merchant !== registration.merchant) {
+  const applied = await applyResolution(input.userId, resolution);
+  if (normalizedStatementMerchant && normalizedReceiptMerchant && normalizedStatementMerchant !== normalizedReceiptMerchant) {
     await rememberMerchantAlias({ userId: input.userId, merchant: statement.merchant, aliasMerchant: registration.merchant });
   }
-  return applyResolution(input.userId, resolution);
+  return applied;
 }
 
 export async function rejectCandidate(input: { userId: string; runId: string; statementTransactionId: string; receiptId: string }) {
