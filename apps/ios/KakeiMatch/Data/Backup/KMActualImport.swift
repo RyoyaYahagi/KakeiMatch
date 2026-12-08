@@ -107,7 +107,7 @@ import ZIPFoundation
         // Same mappings as loot-core's v_transactions_internal: IDs may have been merged in Actual.
         let rows = try db.rows("""
             SELECT t.id,t.acct,t.amount,t.date,t.notes,t.financial_id,t.isParent,t.isChild,t.parent_id,
-                   t.transferred_id,t.cleared,t.starting_balance_flag,t.error,
+                   t.transferred_id,t.cleared,t.reconciled,t.starting_balance_flag,t.error,
                    cm.transferId AS category,pm.targetId AS payee
             FROM transactions t
             LEFT JOIN category_mapping cm ON cm.id=t.category

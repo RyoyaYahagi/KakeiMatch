@@ -178,7 +178,17 @@ export async function verifyStoreKitJws(
     throw new Error('invalid_time');
   }
 
-  const [leaf, intermediate] = await verifyChain([x5cDer[0], x5cDer[1]], trustedRoot, now);
+  // Apple's offline StoreKit JWS verification evaluates certificate validity at the payload's
+  // signedDate (falling back to now only when a generic payload omits signedDate). The ECDSA
+  // signature check below binds signedDate to the verified leaf certificate.
+  const payload = parseJsonObject(payloadBytes);
+  const signedDateMs = optionalTimestampMs(payload.signedDate);
+  const certEvaluationDate = signedDateMs !== null ? new Date(signedDateMs) : now;
+  if (!Number.isFinite(certEvaluationDate.getTime())) {
+    throw new Error('invalid_time');
+  }
+
+  const [leaf, intermediate] = await verifyChain([x5cDer[0], x5cDer[1]], trustedRoot, certEvaluationDate);
   if (!intermediate.getExtension(STOREKIT_INTERMEDIATE_OID)) {
     throw new Error('missing_intermediate_oid');
   }
@@ -210,7 +220,7 @@ export async function verifyStoreKitJws(
     throw new Error('invalid_signature');
   }
 
-  return parseJsonObject(payloadBytes);
+  return payload;
 }
 
 /**

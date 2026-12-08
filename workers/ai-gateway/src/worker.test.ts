@@ -43,7 +43,7 @@ const fetchOk = (value: unknown, status = 200): typeof fetch => vi.fn(async (_ur
   return Response.json(value, { status });
 }) as typeof fetch;
 const limits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
-const migrations = ["0001_auth.sql", "0002_entitlements_usage.sql", "0003_receipt_ai_flows.sql", "0004_ai_provider_costs.sql", "0005_ai_global_guardrails.sql", "0006_contact_submissions.sql", "0007_account_deletion.sql", "0014_guest_ai.sql", "0015_uncounted_provider_errors.sql", "0016_category_suggestion_flows.sql", "0017_jev_upstream_circuits.sql"].map(name => readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+const migrations = ["0001_auth.sql", "0002_entitlements_usage.sql", "0003_receipt_ai_flows.sql", "0004_ai_provider_costs.sql", "0005_ai_global_guardrails.sql", "0006_contact_submissions.sql", "0007_account_deletion.sql", "0014_guest_ai.sql", "0015_uncounted_provider_errors.sql", "0016_category_suggestion_flows.sql", "0017_jev_upstream_circuits.sql", "0024_gemini_decisions_circuit.sql"].map(name => readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
 function sqliteDb() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON");
@@ -594,10 +594,11 @@ describe.each(["SQLite", "D1"])("AI gateway receipt flows with %s", mode => {
     const circuit = await db.prepare("SELECT opened_at, reason, resumed_at FROM ai_provider_circuits WHERE provider='gemini'")
       .bind().first<{ opened_at: number; reason: string; resumed_at: number }>();
     expect(circuit).toEqual({ opened_at: now, reason: "provider_failures", resumed_at: 0 });
-    expect((await handleRequest(request("jev", { ...category, flowId: siblingFlow }), env, options(fetchOk({ ...jev, model: "gemini-3.5-flash-lite", usage: { input_tokens: 1, output_tokens: 1 } })))).status).toBe(503);
+    // Classification runs on its own circuit, so the paused receipt circuit does not stop it.
+    expect((await handleRequest(request("jev", { ...category, flowId: siblingFlow }), env, options(fetchOk({ ...jev, model: "gemini-3.5-flash-lite", usage: { input_tokens: 1, output_tokens: 1 } })))).status).toBe(200);
     const paused = await gemini(crypto.randomUUID());
     expect(paused.status).toBe(503);
-    expect(await eventCount()).toBe(2);
+    expect(await eventCount()).toBe(3);
     // The 500 opened the circuit but is not counted toward the plan.
     expect(await usage()).toMatchObject({ used: 1 });
 
@@ -610,19 +611,29 @@ describe.each(["SQLite", "D1"])("AI gateway receipt flows with %s", mode => {
     const recoveredFlow = crypto.randomUUID();
     expect((await gemini(recoveredFlow, now + 3, fetchOk(metered))).status).toBe(200);
 
-    // Category classification shares the Gemini circuit and budget.
+    // Category classification has its own circuit but shares the Gemini request and cost budget.
     env.AI_GUARDRAILS_JSON = JSON.stringify({ gemini: { unknownThreshold: 1 } });
     const unknownJev = await handleRequest(request("jev", { ...category, flowId: recoveredFlow }), env, options(fetchOk({ ...jev, usage: null }), now + 3));
     expect(unknownJev.status, await unknownJev.clone().text()).toBe(200);
-    const geminiCircuit = await db.prepare("SELECT opened_at, reason FROM ai_provider_circuits WHERE provider='gemini'").bind().first<{ opened_at: number; reason: string }>();
-    expect(geminiCircuit).toEqual({ opened_at: now + 3, reason: "unknown_metering" });
+    const decisionsCircuitRow = await db.prepare("SELECT opened_at, reason FROM ai_provider_circuits WHERE provider='gemini:decisions'").bind().first<{ opened_at: number; reason: string }>();
+    expect(decisionsCircuitRow).toEqual({ opened_at: now + 3, reason: "unknown_metering" });
+    expect(await db.prepare("SELECT opened_at FROM ai_provider_circuits WHERE provider='gemini'").bind().first<{ opened_at: number | null }>()).toEqual({ opened_at: null });
     const pausedCategory = fetchOk(jev);
     expect((await handleRequest(request("jev", { ...category, flowId: recoveredFlow }), env, options(pausedCategory, now + 5))).status).toBe(503);
     expect(pausedCategory).not.toHaveBeenCalled();
-    await db.prepare("UPDATE ai_provider_circuits SET opened_at=NULL, reason=NULL, resumed_at=?, resumed_after_event=(SELECT COALESCE(MAX(rowid),0) FROM ai_provider_cost_events WHERE provider='gemini') WHERE provider='gemini'").bind(now + 6).run();
+    await db.prepare("UPDATE ai_provider_circuits SET opened_at=NULL, reason=NULL, resumed_at=?, resumed_after_event=(SELECT COALESCE(MAX(rowid),0) FROM ai_provider_cost_events WHERE provider='gemini' AND requested_model='gemini-decision-1') WHERE provider='gemini:decisions'").bind(now + 6).run();
     const resumed = fetchOk(jev);
     expect((await handleRequest(request("jev", { ...category, flowId: recoveredFlow }), env, options(resumed, now + 7))).status).toBe(200);
     expect(vi.mocked(resumed).mock.calls[0]?.[0]).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
+  });
+  it("keeps a failing classification upstream from pausing receipt reading", async () => {
+    env.AI_GUARDRAILS_JSON = JSON.stringify({ gemini: { failureThreshold: 1 } });
+    const flow = crypto.randomUUID();
+    expect((await gemini(flow, now - 1)).status).toBe(200);
+    expect((await handleRequest(request("jev", { ...category, flowId: flow }), env, options(fetchOk({ private: "provider details" }, 500), now))).status).toBe(503);
+    expect(await db.prepare("SELECT reason FROM ai_provider_circuits WHERE provider='gemini:decisions'").bind().first()).toEqual({ reason: "provider_failures" });
+    expect(await db.prepare("SELECT provider FROM ai_provider_circuits WHERE provider='gemini'").bind().first()).toBeNull();
+    expect((await gemini(crypto.randomUUID(), now + 1)).status).toBe(200);
   });
   it("counts a schema-invalid response as a circuit failure while retaining measured cost", async () => {
     env.AI_GUARDRAILS_JSON = JSON.stringify({ gemini: { failureThreshold: 1 } });
@@ -814,6 +825,27 @@ describe.each(["SQLite", "D1"])("AI gateway receipt flows with %s", mode => {
     expect(response.status).toBe(200);
     expect(provider).toHaveBeenCalledTimes(1);
     expect((await handleRequest(request("gemini", { ...image, imageBase64: `${image.imageBase64}=`, flowId: crypto.randomUUID() }), env, options())).status).toBe(400);
+  });
+  it("validates a large photo without decoding all of it and serializes the provider request once", async () => {
+    const large = Buffer.alloc(5 * 1024 * 1024, 1); Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(large);
+    const decodedLengths: number[] = [];
+    const nativeAtob = globalThis.atob;
+    const atobSpy = vi.spyOn(globalThis, "atob").mockImplementation((value: string) => { decodedLengths.push(value.length); return nativeAtob(value); });
+    const nativeStringify = JSON.stringify;
+    const providerBodies: string[] = [];
+    const stringifySpy = vi.spyOn(JSON, "stringify").mockImplementation(((...args: Parameters<typeof JSON.stringify>) => {
+      const text = nativeStringify(...args);
+      if (typeof text === "string" && text.length > 1024 * 1024 && text.includes('"input":[')) providerBodies.push(text);
+      return text;
+    }) as typeof JSON.stringify);
+    try {
+      const response = await handleRequest(request("gemini", { ...image, imageBase64: large.toString("base64"), flowId: crypto.randomUUID() }), env, options());
+      expect(response.status).toBe(200);
+    } finally { atobSpy.mockRestore(); stringifySpy.mockRestore(); }
+    // The magic-number check needs only the first bytes; the length comes from the base64 length. (Other, small
+    // atob calls are the bearer token's.)
+    expect(Math.max(...decodedLengths)).toBeLessThan(1024);
+    expect(providerBodies).toHaveLength(1);
   });
   it("does not count malformed, missing-flow, unauthorized or unconfigured requests", async () => {
     expect((await handleRequest(request("gemini", image), env, options())).status).toBe(400);

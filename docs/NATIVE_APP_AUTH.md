@@ -8,7 +8,7 @@
 2. **ネイティブ**: `/api/native/*` は Cookie と Origin を受け付けません。App Attest で検証した鍵と、その鍵に結び付けたゲストのネイティブセッションだけを受け付けます。Origin ヘッダーをアプリの証明にしません。
 3. **既存処理への接続**: ネイティブ境界で鍵・期限を検証した後、サーバー内でのみ既存のAI処理を呼びます。リクエストの user ID、Cookie、Origin、Authorization をそのまま転送しません。AI の入力検証、利用枠、接続元制限、全体費用停止、応答検証を再利用します。
 
-実装の正本は [`native-auth.ts`](../workers/ai-gateway/src/native-auth.ts)、[`worker.ts`](../workers/ai-gateway/src/worker.ts)、[`app-attest.ts`](../workers/ai-gateway/src/app-attest.ts) です。利用主体と利用量の境界は [Cloud account](CLOUD_ACCOUNT.md)、費用の境界は [AI費用の停止と再開](AI_COST_GUARDRAILS.md) を参照してください。
+実装の正本は [`native-auth.ts`](../workers/ai-gateway/src/native-auth.ts)、[`worker.ts`](../workers/ai-gateway/src/worker.ts)、[`app-attest.ts`](../workers/ai-gateway/src/app-attest.ts)、[`storekit.ts`](../workers/ai-gateway/src/storekit.ts) です。利用主体と利用量の境界は [Cloud account](CLOUD_ACCOUNT.md)、費用の境界は [AI費用の停止と再開](AI_COST_GUARDRAILS.md) を参照してください。
 
 ### 設定不足・非対応端末
 
@@ -22,10 +22,10 @@ Apple は `isSupported` の確認と、非対応時のサービス設計の分�
 | --- | --- | --- | --- |
 | App Attest 鍵 | 設定済み origin / App ID / 環境 | 秘密鍵は端末の App Attest。Worker は公開鍵と検証用metadataだけ | `native_app_keys.revoked_at` 設定で即拒否。再インストール時は新鍵 |
 | challenge | `attest`・`guest`・`token` の1用途、鍵ID、必要時セッションに固定 | 32 bytes乱数、120秒、D1で一度だけ消費 | 成功・失敗を問わず検証開始時に消費。期限後は拒否 |
-| ネイティブセッション | ゲストの利用量と、AI token の交換 | 32 bytes乱数のbase64url、発行から14日固定（利用に応じて延長しない）。D1にはSHA-256だけ | 鍵の失効、user の削除、期限切れ |
+| ネイティブセッション | ゲストの利用量、AI token の交換、StoreKit 課金同期 | 32 bytes乱数のbase64url、発行から14日固定（利用に応じて延長しない）。D1にはSHA-256だけ | 鍵の失効、user の削除、期限切れ |
 | ネイティブAI token | `kakeimatch-native-ai`。AI の4経路だけ | 不透明な32 bytes乱数。最大600秒、セッション期限以内。D1にSHA-256・audience・セッション参照 | セッション・鍵の状態を毎回確認 |
 
-ネイティブAI token は JWT ではありません。Web の AI JWT はネイティブAPIでは受理しません。ネイティブのセッションと AI token で利用できるのは、AI の読み取りと利用量の確認だけです。管理者API・問い合わせの受付・費用の表示はネイティブから呼べません。
+ネイティブAI token は JWT ではありません。Web の AI JWT はネイティブAPIでは受理しません。ネイティブのセッションと AI token で利用できるのは、AI の読み取り・利用量の確認・StoreKit 課金同期（`POST /api/native/storekit/transactions`）だけです。管理者API・問い合わせの受付・費用の表示はネイティブから呼べません。
 
 セッションの期限は固定で、利用に応じて延ばしません。期限後は App Attest の確認からやり直します。ゲストは同じ検証済みの鍵でセッションを再発行しても、同じ user と利用量を使います。
 
@@ -78,8 +78,9 @@ POST /api/native/ai/token {challengeId,keyId,assertion}
 | --- | --- |
 | `ai/gemini`, `ai/payroll`, `ai/jev`, `ai/category-suggestion` のPOST | `Bearer <nativeAI token>` |
 | `ai/usage` GET | `Native <sessionToken>`（応答は `supportId` を含む） |
+| `storekit/transactions` POST | `Native <sessionToken>`（body は `{ signedTransactionInfo }` のみ許可、最大48 KiB。StoreKit JWS を検証し `store_subscriptions` へ同期） |
 
-上記以外のネイティブ経路は410を返します。`/api/native/passkey/*`、`/api/native/auth/*`、`/api/native/account/*`、`/api/native/contact*`、`/api/native/ai/costs` が対象です。`ai/usage` の応答は付与の有無で形が変わります（[Cloud account](CLOUD_ACCOUNT.md)の利用量の節）。
+退役したネイティブ経路（`/api/native/passkey/*`、`/api/native/auth/*`、`/api/native/account/*`、`/api/native/contact*`、`/api/native/ai/costs`）は `410`（`{ error: "gone" }`）を返します。上記いずれにも該当しない未知の `/api/native/*` 経路は `404`（`{ error: "not_found" }`）を返します（設定不足時は `503`）。`ai/usage` の応答は付与の有無で形が変わります（[Cloud account](CLOUD_ACCOUNT.md)の利用量の節）。
 
 ネイティブ境界は Cookie・Set-Cookie を扱いません。APIエラーの本文や暗号検証の例外はログへ出さず、固定の安全なerror codeだけ返します。
 

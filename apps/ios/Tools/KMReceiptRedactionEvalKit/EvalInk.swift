@@ -17,12 +17,26 @@ public struct EvalLuminance: Sendable, Equatable {
     }
 }
 
-/// The constants of the ink measurement (design §1.1 and §1.4). `delta` is the calibration's Δ* on A (§1.5).
-enum EvalInk {
-    /// Least depth below the paper that counts as ink: Δ. 48 is Δ* of the calibration on A (`--calibrate-ink`, §1.5).
-    /// Calibrated at commit 4efb32a on 2026-12-04, KNOWN.json SHA-256 8b3e673589cb4907a71273535d00097d425271d4ba2c9c3f3f8ad4018205e5ef;
-    /// the deciding region is region 1 of restaurant_0110 (uncovered ink 14 pixels at Δ=44, 0 at Δ=48).
-    static let delta = 48
+/// Why `--ink-delta` is rejected.
+public enum EvalInkDeltaError: Error, Equatable, Sendable {
+    /// `--ink-delta` was passed without a following value.
+    case missingValue
+    /// The value after `--ink-delta` is not a base-10 integer.
+    case invalidValue(String)
+    /// The integer is outside the calibrated range (`EvalInkCalibration.minDelta...EvalInkCalibration.maxDelta`, i.e. 16...64).
+    case outOfRange(Int)
+}
+
+/// The constants of the ink measurement (design §1.1 and §1.4). `delta` is the default Δ selected on A (§1.5).
+public enum EvalInk {
+    /// Least depth below the paper that counts as ink: Δ. 36 is Δ* (`selectedDelta`: 36) of the calibration on A (`--calibrate-ink`, §1.5, run `20261207T224644-b18f1e`).
+    /// Calibrated at commit `e5b63073a7bbd94d23b057e1db5e4e5f8c54cf68` on 2026-12-07, `knownSHA256` `e7b567148002a9f08dd04c615a4b5b8ffb91341c8d4f7d64e6c35ae6a6c1f529` (KNOWN-v4):
+    /// on A, only Δ=36 detected an actual ink region with remaining digits (`restaurant_0125` r0) as a leak;
+    /// a dark band without glyph shapes (`restaurant_0125` r1) was moved from `none` to `unresolved` in KNOWN-v4 as a metric blind spot; retention and mask area were identical across Δ.
+    /// (Prior calibration at commit `4efb32a` on 2026-12-04, `KNOWN.json` SHA-256 `8b3e673589cb4907a71273535d00097d425271d4ba2c9c3f3f8ad4018205e5ef` had selected Δ*=48.)
+    public static let delta = 36
+    /// Valid range for `--ink-delta` (matches the calibration sweep in `EvalInkCalibration`, design §1.5).
+    public static let validDeltaRange: ClosedRange<Int> = EvalInkCalibration.minDelta...EvalInkCalibration.maxDelta
     /// A range whose depth is under this cannot be judged by ink: the paper's noise and the JPEG's are as deep as the ink.
     static let minDepth = 16
     /// The depth never exceeds this share of the range's own contrast, so faint print is still counted as ink.
@@ -38,9 +52,24 @@ enum EvalInk {
     /// Retention splits a field into columns as wide as half its height (one character) and fails a column whose ink is more than half covered.
     static let columnShare = 0.5
 
-    static let parameters = EvalInkParameters(delta: delta, minDepth: minDepth, depthShare: depthShare,
-                                              paperPercentile: paperPercentile, inkPercentile: inkPercentile,
-                                              minPixels: minPixels)
+    public static let parameters = parameters(delta: delta)
+
+    public static func parameters(delta: Int) -> EvalInkParameters {
+        EvalInkParameters(delta: delta, minDepth: minDepth, depthShare: depthShare,
+                          paperPercentile: paperPercentile, inkPercentile: inkPercentile,
+                          minPixels: minPixels)
+    }
+
+    @discardableResult
+    public static func validateDelta(_ value: Int) throws -> Int {
+        guard validDeltaRange.contains(value) else { throw EvalInkDeltaError.outOfRange(value) }
+        return value
+    }
+
+    public static func parseDelta(_ raw: String) throws -> Int {
+        guard let value = Int(raw) else { throw EvalInkDeltaError.invalidValue(raw) }
+        return try validateDelta(value)
+    }
 }
 
 /// What a sensitive region came to. `stopped` is only for regions of a sample the redactor stopped.
@@ -357,10 +386,10 @@ struct EvalInkMap {
         }
     }
 
-    /// The ink of a range at the constant Δ, and how much of it the masks leave uncovered. Column counts serve retention.
-    func stats(of rect: EvalPixelRect) -> Stats {
+    /// The ink of a range at Δ, and how much of it the masks leave uncovered. Column counts serve retention.
+    func stats(of rect: EvalPixelRect, delta: Int = EvalInk.delta) -> Stats {
         let profile = profile(of: rect)
-        let threshold = profile.paper - profile.depth(EvalInk.delta)
+        let threshold = profile.paper - profile.depth(delta)
         let column = max(1, Int((Double(rect.height) * EvalInk.columnShare).rounded()))
         let columns = (rect.x1 - rect.x0 + column - 1) / column
         var inkByColumn = [Int](repeating: 0, count: columns)
@@ -381,19 +410,19 @@ struct EvalInkMap {
             }
         }
         stats.masked = profile.masked
-        stats.detectable = profile.detectable(EvalInk.delta)
+        stats.detectable = profile.detectable(delta)
         stats.columnFailed = zip(inkByColumn, coveredByColumn).contains { ink, covered in covered * 2 > ink }
         return stats
     }
 
-    /// The ink of an oriented region at the constant Δ, with local-coordinate columns for rotated regions.
-    func stats(of region: EvalPixelRegion) -> Stats {
+    /// The ink of an oriented region at Δ, with local-coordinate columns for rotated regions.
+    func stats(of region: EvalPixelRegion, delta: Int = EvalInk.delta) -> Stats {
         switch region {
         case .rect(let rect):
-            return stats(of: rect)
+            return stats(of: rect, delta: delta)
         case .rotated(let rotated):
             let profile = profile(of: region)
-            let threshold = profile.paper - profile.depth(EvalInk.delta)
+            let threshold = profile.paper - profile.depth(delta)
             let column = max(1, Int((rotated.height * EvalInk.columnShare).rounded()))
             let columns = max(1, Int(ceil(rotated.width / Double(column))))
             var inkByColumn = [Int](repeating: 0, count: columns)
@@ -415,7 +444,7 @@ struct EvalInkMap {
                 }
             }
             stats.masked = profile.masked
-            stats.detectable = profile.detectable(EvalInk.delta)
+            stats.detectable = profile.detectable(delta)
             stats.columnFailed = zip(inkByColumn, coveredByColumn).contains { ink, covered in covered * 2 > ink }
             return stats
         }

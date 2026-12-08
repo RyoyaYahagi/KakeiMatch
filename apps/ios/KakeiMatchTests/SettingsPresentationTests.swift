@@ -11,6 +11,96 @@ struct MasterPresentationTests {
     }
 }
 
+@MainActor private final class FailingCategoryRepository: CategoryRepository {
+    let base: any CategoryRepository
+    init(base: any CategoryRepository) { self.base = base }
+    func categories(includeHidden: Bool) async throws -> [KMCategory] { try await base.categories(includeHidden: includeHidden) }
+    func categoryGroups() async throws -> [KMCategoryGroup] { try await base.categoryGroups() }
+    func saveCategory(_ category: KMCategory) async throws { throw KMDataError.invalidData("カテゴリ保存失敗") }
+    func deleteCategory(id: String) async throws { try await base.deleteCategory(id: id) }
+    func saveCategoryGroup(_ group: KMCategoryGroup) async throws { try await base.saveCategoryGroup(group) }
+    func deleteCategoryGroup(id: String) async throws { try await base.deleteCategoryGroup(id: id) }
+    func reorderCategoryGroups(ids: [String]) async throws { try await base.reorderCategoryGroups(ids: ids) }
+    func reorderCategories(groupId: String, ids: [String]) async throws { try await base.reorderCategories(groupId: groupId, ids: ids) }
+}
+
+@MainActor private final class FailingAccountRepository: AccountRepository {
+    let base: any AccountRepository
+    init(base: any AccountRepository) { self.base = base }
+    func accounts(includeClosed: Bool) async throws -> [KMAccount] { try await base.accounts(includeClosed: includeClosed) }
+    func accounts(asOf date: KMDate, includeClosed: Bool) async throws -> [KMAccount] { try await base.accounts(asOf: date, includeClosed: includeClosed) }
+    func createAccount(_ account: KMAccount, startingBalanceYen: Int, startingDate: KMDate) async throws { try await base.createAccount(account, startingBalanceYen: startingBalanceYen, startingDate: startingDate) }
+    func saveAccount(_ account: KMAccount) async throws { throw KMDataError.invalidData("口座保存失敗") }
+    func deleteAccount(id: String) async throws { try await base.deleteAccount(id: id) }
+}
+
+@MainActor private final class FailingCategoryLearningRepository: CategoryLearningRepository {
+    let base: any CategoryLearningRepository
+    init(base: any CategoryLearningRepository) { self.base = base }
+    func categoryObservations() async throws -> [KMCategoryLearningObservation] { try await base.categoryObservations() }
+    func saveCategoryObservation(_ value: KMCategoryLearningObservation) async throws { try await base.saveCategoryObservation(value) }
+    func categoryRules() async throws -> [KMCategoryLearningRule] { try await base.categoryRules() }
+    func setCategoryRuleOverride(_ value: KMCategoryRuleOverride) async throws { try await base.setCategoryRuleOverride(value) }
+    func resetCategoryRuleOverride(targetType: KMCategoryRuleStats.TargetType, normalizedName: String) async throws { throw KMDataError.invalidData("ルール復元失敗") }
+    func resetCategoryRuleOverrides() async throws { try await base.resetCategoryRuleOverrides() }
+}
+
+@MainActor struct MasterManagementModelTests {
+    private func failingRepositories() throws -> KMRepositories {
+        let base = try KMFixtureLoader.load(named: "migration")
+        return KMRepositories(
+            transactions: base.transactions,
+            accounts: FailingAccountRepository(base: base.accounts),
+            categories: FailingCategoryRepository(base: base.categories),
+            payees: base.payees,
+            receipts: base.receipts,
+            statements: base.statements,
+            reconciliation: base.reconciliation,
+            budgets: base.budgets,
+            recurring: base.recurring,
+            payroll: base.payroll,
+            categoryLearning: FailingCategoryLearningRepository(base: base.categoryLearning),
+            settings: base.settings,
+            referenceDate: base.referenceDate
+        )
+    }
+
+    @Test func saveFailuresSurfaceErrorInsteadOfSwallowing() async throws {
+        let repositories = try failingRepositories()
+        let model = KMMasterManagementModel()
+        await model.load(repositories)
+        #expect(model.error == nil)
+
+        let category = try #require(model.categories.first)
+        model.message = "前回のメッセージ"
+        await model.setHidden(category)
+        #expect(model.error?.contains("カテゴリを保存できませんでした") == true)
+        #expect(model.message == nil)
+
+        var account = try #require(model.accounts.first)
+        account.closed.toggle()
+        model.message = "前回のメッセージ"
+        await model.saveAccount(account, isNew: false)
+        #expect(model.error?.contains("支払元を保存できませんでした") == true)
+        #expect(model.message == nil)
+
+        let syntheticRule = KMCategoryLearningRule(
+            targetType: .merchant,
+            normalizedName: "test",
+            categoryId: category.id,
+            receipts: 1,
+            matchingReceipts: 1,
+            agreementPercent: 100,
+            enabled: false,
+            deleted: true
+        )
+        model.message = "前回のメッセージ"
+        await model.undoDeleteRule(syntheticRule)
+        #expect(model.error?.contains("分類ルールの削除を取り消せませんでした") == true)
+        #expect(model.message == nil)
+    }
+}
+
 @MainActor struct SettingsModelTests {
     @Test func themeSelectionPersistsToRepositoryAndAppPreference() async throws {
         let repositories = try KMFixtureLoader.load(named: "migration")
