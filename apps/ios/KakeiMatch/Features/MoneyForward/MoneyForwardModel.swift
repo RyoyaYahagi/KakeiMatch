@@ -64,7 +64,7 @@ final class KMMoneyForwardModel {
         isBusy = true
         statusMessage = "CSVを読み込んでいます…"
         error = nil
-        let result = KMMoneyForwardParser.parse(data: data, now: repositories.referenceDate)
+        let result = KMMoneyForwardParser.parse(data: data, now: repositories.currentDate)
         parsed = result
         selectedFileName = name
         guard result.fatalErrors.isEmpty else {
@@ -262,7 +262,7 @@ final class KMMoneyForwardModel {
         error = nil
         do {
             let values = try await repositories.statements.previewMoneyForward(
-                rows: parsed.transactions, mappings: dataMappings, choices: dataChoices, at: repositories.referenceDate)
+                rows: parsed.transactions, mappings: dataMappings, choices: dataChoices, at: repositories.currentDate)
             previews = values.map(Self.previewInput)
             summary = KMMoneyForwardPresentation.previewSummary(
                 excluded: parsed.excludedRows, rowErrorCount: parsed.rowErrors.count, previews: previews,
@@ -284,7 +284,7 @@ final class KMMoneyForwardModel {
             let saved = try await repositories.statements.importMoneyForward(
                 id: batchId, rows: parsed.transactions, mappings: dataMappings, choices: dataChoices,
                 rememberMappings: rememberMappings,
-                at: repositories.referenceDate)
+                at: repositories.currentDate)
             batch = saved
             excludedRowCount = parsed.excludedRows.count
             rowErrorCount = parsed.rowErrors.count
@@ -307,7 +307,7 @@ final class KMMoneyForwardModel {
         isBusy = true
         error = nil
         do {
-            try await repositories.statements.undoMoneyForward(id: value.id, at: repositories.referenceDate)
+            try await repositories.statements.undoMoneyForward(id: value.id, at: repositories.currentDate)
             let refreshed = try await repositories.statements.moneyForwardHistory()
             // PWA returns to CSV selection after undo so a stale result summary is not shown.
             resetDraft()

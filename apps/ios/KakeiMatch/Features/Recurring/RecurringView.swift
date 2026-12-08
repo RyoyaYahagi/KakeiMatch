@@ -468,7 +468,7 @@ struct KMRecurringView: View {
         categoryId = value?.categoryId ?? ""
         accountId = value?.accountId ?? ""
         frequency = value?.frequency ?? .monthly
-        startDate = value?.startDate.rawValue ?? KMDate(instant: repositories?.referenceDate ?? Date()).rawValue
+        startDate = value?.startDate.rawValue ?? KMDate(instant: repositories?.currentDate ?? Date()).rawValue
         postsTransaction = value?.postsTransaction ?? true
         excludedFromSpending = value?.isExcludedFromSpending ?? false
         page = .editor

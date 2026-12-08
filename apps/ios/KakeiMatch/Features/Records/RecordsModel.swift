@@ -84,7 +84,7 @@ final class KMRecordsModel {
         do {
             let days = try await repositories.transactions.recordDays(matching: KMTransactionQuery(kind: filter.kind))
             let receipts = try await repositories.receipts.receipts()
-            let accounts = try await repositories.accounts.accounts(asOf: KMDate(instant: repositories.referenceDate), includeClosed: true)
+            let accounts = try await repositories.accounts.accounts(asOf: KMDate(instant: repositories.currentDate), includeClosed: true)
             let categories = try await repositories.categories.categories(includeHidden: true)
             let run = try await repositories.reconciliation.latestRun()
             let decisions = try await repositories.reconciliation.resolutions()

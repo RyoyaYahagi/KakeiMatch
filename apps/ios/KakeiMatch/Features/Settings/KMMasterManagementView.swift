@@ -20,7 +20,7 @@ final class KMMasterManagementModel {
     func reload() async throws {
         guard let repositories else { return }
         categories = try await repositories.categories.categories(includeHidden: true)
-        accounts = try await repositories.accounts.accounts(asOf: KMDate(instant: repositories.referenceDate), includeClosed: true)
+        accounts = try await repositories.accounts.accounts(asOf: KMDate(instant: repositories.currentDate), includeClosed: true)
         let transactions = try await repositories.transactions.transactions(matching: KMTransactionQuery(limit: nil))
         accountUsageCounts = Dictionary(grouping: transactions.flatMap { transaction -> [String] in
             [transaction.accountId, transaction.transferAccountId].compactMap { $0 }
@@ -48,7 +48,7 @@ final class KMMasterManagementModel {
     func saveAccount(_ value: KMAccount, isNew: Bool) async {
         guard let repositories else { return }
         do {
-            if isNew { try await repositories.accounts.createAccount(value, startingBalanceYen: 0, startingDate: KMDate(instant: repositories.referenceDate)) }
+            if isNew { try await repositories.accounts.createAccount(value, startingBalanceYen: 0, startingDate: KMDate(instant: repositories.currentDate)) }
             else { try await repositories.accounts.saveAccount(value) }
             try await reload(); message = "支払元を保存しました。"
         } catch let caught { message = nil; error = "支払元を保存できませんでした。\(caught.localizedDescription)" }

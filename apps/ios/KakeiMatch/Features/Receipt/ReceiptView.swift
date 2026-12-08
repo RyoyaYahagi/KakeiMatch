@@ -890,7 +890,7 @@ struct ReceiptView: View {
     }()
     private var dateBinding: Binding<Date> {
         Binding(get: {
-            Self.purchasedDateFormatter.date(from: model.date) ?? repositories?.referenceDate ?? Date()
+            Self.purchasedDateFormatter.date(from: model.date) ?? repositories?.currentDate ?? Date()
         }, set: { value in model.date = KMDate(instant: value).rawValue; Task { await model.reviewField(.purchasedDate) } })
     }
     private func showWarning(_ warning: KMReceiptPresentation.Warning) {
