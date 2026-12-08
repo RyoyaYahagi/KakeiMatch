@@ -242,8 +242,10 @@ describe.each(["SQLite", "D1"])("AI gateway receipt flows with %s", mode => {
   });
   it("does not add legacy provider rows to new usage, even in the cutover month", async () => {
     await grant(30);
-    await db.prepare("CREATE TABLE IF NOT EXISTS ai_usage (user_id TEXT NOT NULL, month TEXT NOT NULL, gemini_count INTEGER NOT NULL DEFAULT 0, jev_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, month))").bind().run();
-    await db.prepare("INSERT INTO ai_usage VALUES (?, '2026-09', 40, 25)").bind("synthetic-user").run();
+    await db.prepare(
+      "CREATE TABLE IF NOT EXISTS ai_usage (user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, month TEXT NOT NULL CHECK (month GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]'), gemini_used INTEGER NOT NULL DEFAULT 0 CHECK (gemini_used >= 0), jev_used INTEGER NOT NULL DEFAULT 0 CHECK (jev_used >= 0), PRIMARY KEY (user_id, month))",
+    ).bind().run();
+    await db.prepare("INSERT INTO ai_usage (user_id, month, gemini_used, jev_used) VALUES (?, '2026-09', 40, 25)").bind("synthetic-user").run();
     expect(await usage()).toMatchObject({ used: 0, remaining: 30 });
     expect((await gemini()).status).toBe(200);
     expect(await usage()).toMatchObject({ used: 1, remaining: 29 });
