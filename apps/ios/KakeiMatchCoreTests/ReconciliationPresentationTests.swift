@@ -104,4 +104,33 @@ struct ReconciliationPresentationTests {
                     .init(id: "food", name: "食費"), .init(id: "hidden", name: "非表示", groupId: "hidden")]
         #expect(KMReconciliationPresentation.categoryChoices(rows, groups: [.init(id: "hidden", name: "非表示", hidden: true)]).map(\.id) == ["custom", "food", "fun"])
     }
+
+    @Test func makePreservesCandidateOrderDuplicateReceiptPrecedenceAndDeletedTargets() {
+        let firstTx = KMTransaction(id: "tx-1", date: day, amountYen: -880, kind: .expense, accountId: "card")
+        let secondTx = KMTransaction(id: "tx-2", date: KMDate(rawValue: "2026-10-02"), amountYen: -880, kind: .expense, accountId: "card")
+        let receiptFirst = KMReceipt(id: "r-dup", createdAt: .distantPast, updatedAt: .distantPast,
+                                     aiSuggestion: .init(source: .unclassified),
+                                     registration: .init(status: .applied, actualTransactionId: "tx-1"))
+        let receiptSecond = KMReceipt(id: "r-dup", createdAt: .distantPast, updatedAt: .distantPast,
+                                      aiSuggestion: .init(source: .unclassified),
+                                      registration: .init(status: .applied, actualTransactionId: "tx-2"))
+        var r = run([("s1", .needsReview), ("s2", .needsReview)])
+        r.candidates = [
+            .init(statementTransactionId: "s1", receiptId: "r-dup", rank: 1, score: 95,
+                  amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 1, reasons: []),
+            .init(statementTransactionId: "s1", receiptId: "actual:tx-2", rank: 2, score: 85,
+                  amountDeltaYen: 0, dateDistanceDays: 1, merchantSimilarity: 1, reasons: []),
+            .init(statementTransactionId: "s2", receiptId: "actual:deleted-tx", rank: 1, score: 90,
+                  amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 1, reasons: []),
+        ]
+        let value = KMReconciliationPresentation.make(run: r, resolutions: [], suspected: [],
+            statements: [statement("s1"), statement("s2")],
+            receipts: [receiptFirst, receiptSecond],
+            transactions: ["tx-1": firstTx, "tx-2": secondTx])
+        #expect(value.pending.map(\.id) == ["s1", "s2"])
+        #expect(value.pending[0].candidates.map(\.transaction.id) == ["tx-1", "tx-2"])
+        #expect(value.pending[0].hasCandidates)
+        #expect(value.pending[1].candidates.isEmpty)
+        #expect(value.pending[1].hasCandidates)
+    }
 }

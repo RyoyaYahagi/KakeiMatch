@@ -270,6 +270,7 @@ import Foundation
 
     func transactions(matching query: KMTransactionQuery) async throws -> [KMTransaction] { try await access { try await $0.transactions(matching: query) } }
     func transaction(id: String) async throws -> KMTransaction? { try await access { try await $0.transaction(id: id) } }
+    func transactions(ids: Set<String>) async throws -> [String: KMTransaction] { try await access { try await $0.transactions(ids: ids) } }
     func recordDays(matching query: KMTransactionQuery) async throws -> [KMRecordDay] { try await access { try await $0.recordDays(matching: query) } }
     func home(month: KMYearMonth) async throws -> KMHomeSnapshot { try await access { try await $0.home(month: month) } }
     func homeDashboard(month: KMYearMonth, today: KMDate) async throws -> KMHomeDashboard {
