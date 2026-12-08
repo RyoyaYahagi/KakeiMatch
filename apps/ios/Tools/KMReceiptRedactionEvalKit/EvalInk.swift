@@ -27,12 +27,14 @@ public enum EvalInkDeltaError: Error, Equatable, Sendable {
     case outOfRange(Int)
 }
 
-/// The constants of the ink measurement (design §1.1 and §1.4). `delta` is the calibration's Δ* on A (§1.5).
+/// The constants of the ink measurement (design §1.1 and §1.4). `delta` is the default Δ selected on A (§1.5).
 public enum EvalInk {
-    /// Least depth below the paper that counts as ink: Δ. 48 is Δ* of the calibration on A (`--calibrate-ink`, §1.5).
-    /// Calibrated at commit 4efb32a on 2026-12-04, KNOWN.json SHA-256 8b3e673589cb4907a71273535d00097d425271d4ba2c9c3f3f8ad4018205e5ef;
-    /// the deciding region is region 1 of restaurant_0110 (uncovered ink 14 pixels at Δ=44, 0 at Δ=48).
-    public static let delta = 48
+    /// Least depth below the paper that counts as ink: Δ. 36 is Δ* (`selectedDelta`: 36) of the calibration on A (`--calibrate-ink`, §1.5, run `20261207T224644-b18f1e`).
+    /// Calibrated at commit `e5b63073a7bbd94d23b057e1db5e4e5f8c54cf68` on 2026-12-07, `knownSHA256` `e7b567148002a9f08dd04c615a4b5b8ffb91341c8d4f7d64e6c35ae6a6c1f529` (KNOWN-v4):
+    /// on A, only Δ=36 detected an actual ink region with remaining digits (`restaurant_0125` r0) as a leak;
+    /// a dark band without glyph shapes (`restaurant_0125` r1) was moved from `none` to `unresolved` in KNOWN-v4 as a metric blind spot; retention and mask area were identical across Δ.
+    /// (Prior calibration at commit `4efb32a` on 2026-12-04, `KNOWN.json` SHA-256 `8b3e673589cb4907a71273535d00097d425271d4ba2c9c3f3f8ad4018205e5ef` had selected Δ*=48.)
+    public static let delta = 36
     /// Valid range for `--ink-delta` (matches the calibration sweep in `EvalInkCalibration`, design §1.5).
     public static let validDeltaRange: ClosedRange<Int> = EvalInkCalibration.minDelta...EvalInkCalibration.maxDelta
     /// A range whose depth is under this cannot be judged by ink: the paper's noise and the JPEG's are as deep as the ink.
