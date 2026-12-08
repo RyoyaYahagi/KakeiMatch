@@ -2,6 +2,7 @@ import Foundation
 import Observation
 
 @MainActor @Observable final class KMReconciliationModel {
+    private let noticeStore: KMReconciledImportNoticeStore
     var run: KMReconciliationRun?
     var statements: [KMStatementTransaction] = []
     var imports: [KMLocalRecord<KMStatementImport>] = []
@@ -25,7 +26,24 @@ import Observation
     }
     var accountLinkPrompt: AccountLinkPrompt?
     var dismissedLinkPromptImportIds: Set<String> = []
+    private(set) var reconciledImportImpact: KMReconciledImportImpact?
+    private(set) var isReconciledNoticeDismissed = false
     @ObservationIgnored private let started = ProcessInfo.processInfo.systemUptime
+
+    init(noticeStore: KMReconciledImportNoticeStore = KMReconciledImportNoticeStore()) {
+        self.noticeStore = noticeStore
+    }
+
+    var reconciledProtectionNoticeCopy: KMReconciledProtectionNoticeCopy? {
+        guard let impact = reconciledImportImpact, !isReconciledNoticeDismissed else { return nil }
+        return .reconciliation(affectedCount: impact.totalAffectedCount)
+    }
+
+    func dismissReconciledImportNotice() {
+        guard let impact = reconciledImportImpact else { return }
+        noticeStore.dismiss(profileId: impact.profileId)
+        isReconciledNoticeDismissed = true
+    }
     private func now(_ repositories: KMRepositories) -> Date {
         repositories.fixtureName == nil ? Date() : repositories.referenceDate.addingTimeInterval(ProcessInfo.processInfo.systemUptime - started)
     }
@@ -126,11 +144,26 @@ import Observation
 
     func load(_ repositories: KMRepositories?) async {
         guard let repositories else {
+            reconciledImportImpact = nil
+            isReconciledNoticeDismissed = false
             errorMessage = "家計簿を読み込めません。アプリを開き直してください。"; isLoading = false; return
         }
         do { try await reload(repositories); errorMessage = nil }
-        catch { errorMessage = Self.errorText(error) }
+        catch {
+            await refreshReconciledImportImpact(repositories)
+            errorMessage = Self.errorText(error)
+        }
         isLoading = false
+    }
+
+    private func refreshReconciledImportImpact(_ repositories: KMRepositories) async {
+        let impact = await repositories.localStore?.detectReconciledImportImpact()
+        reconciledImportImpact = impact
+        if let impact {
+            isReconciledNoticeDismissed = noticeStore.isDismissed(for: impact.profileId)
+        } else {
+            isReconciledNoticeDismissed = false
+        }
     }
     private func reload(_ repositories: KMRepositories) async throws {
         let run = try await repositories.reconciliation.latestRun()
@@ -163,6 +196,7 @@ import Observation
            linkableAccounts.isEmpty || canResolveAccount(for: prompt.provider, importId: prompt.importId) {
             accountLinkPrompt = nil
         }
+        await refreshReconciledImportImpact(repositories)
     }
 
     func rerun(_ repositories: KMRepositories?) async {

@@ -87,6 +87,7 @@ let package = Package(
                 "Data/Domain/KMDate.swift",
                 "Data/Domain/Payroll.swift",
                 "Data/Domain/Receipt.swift",
+                "Data/Domain/ReconciledImportImpact.swift",
                 "Data/Domain/Reconciliation.swift",
                 "Data/Domain/ReconciliationAnalytics.swift",
                 "Data/Domain/ReconciliationAnalyticsExporter.swift",

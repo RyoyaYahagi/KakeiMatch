@@ -106,3 +106,68 @@ struct KMBanner: View {
         .accessibilityIdentifier("feedback.banner")
     }
 }
+
+struct KMReconciledProtectionNoticeCard: View {
+    let copy: KMReconciledProtectionNoticeCopy
+    let identifierPrefix: String
+    var onAction: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var hasButtons: Bool {
+        (copy.actionTitle != nil && onAction != nil) || (copy.dismissTitle != nil && onDismiss != nil)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space2) {
+            HStack(alignment: .top, spacing: KMSpacing.space2) {
+                KMIcon(name: "warning", size: 18)
+                    .foregroundStyle(KMColor.warning)
+                Text(copy.title)
+                    .font(KMTypography.body(15, weight: .bold))
+                    .foregroundStyle(KMColor.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(copy.message)
+                .font(KMTypography.body(14))
+                .foregroundStyle(KMColor.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .lineSpacing(3)
+            Text(copy.caution)
+                .font(KMTypography.note)
+                .foregroundStyle(KMColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if hasButtons {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: KMSpacing.space2) {
+                            noticeButtons
+                        }
+                    } else {
+                        KMWrappingHStack(spacing: KMSpacing.space2) {
+                            noticeButtons
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(KMSpacing.space3)
+        .background(KMColor.warningSoft, in: RoundedRectangle(cornerRadius: KMRadius.md))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifierPrefix)
+    }
+
+    @ViewBuilder private var noticeButtons: some View {
+        if let actionTitle = copy.actionTitle, let onAction {
+            Button(actionTitle, action: onAction)
+                .buttonStyle(KMButtonStyle(role: .secondary))
+                .accessibilityIdentifier("\(identifierPrefix).openBackup")
+        }
+        if let dismissTitle = copy.dismissTitle, let onDismiss {
+            Button(dismissTitle, action: onDismiss)
+                .buttonStyle(KMButtonStyle(role: .text))
+                .accessibilityIdentifier("\(identifierPrefix).dismiss")
+        }
+    }
+}

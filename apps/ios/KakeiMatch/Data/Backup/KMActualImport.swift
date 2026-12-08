@@ -1,6 +1,11 @@
 import Foundation
 import ZIPFoundation
 
+struct KMReconciledSourceIds: Equatable, Sendable {
+    let rootIds: Set<String>
+    let splitIds: Set<String>
+}
+
 /// Read-only adapter for Actual API 26.9.0 exports. The native store never edits Actual's internal SQL.
 @MainActor enum KMActualImport {
     static let maxExpanded = 500 * 1024 * 1024
@@ -50,6 +55,56 @@ import ZIPFoundation
         let manifest = KMBackupManifest(backupFormatVersion: 1, localDataSchemaVersion: 2, exportedAt: Date(), entries: [], rawArtifacts: [], missingRawArtifacts: [])
         let projected = try project(backup: .init(manifest: manifest, manifestJSON: Data(), localJSON: Data(), actualZIP: actualZIP, records: [], artifacts: []), staging: directory)
         return projected.masterWriteState.balanceEntries
+    }
+    static func reconciledSourceIds(actualZIP: Data) throws -> KMReconciledSourceIds {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let zipURL = directory.appendingPathComponent("actual.zip")
+        try actualZIP.write(to: zipURL)
+        let archive = try Archive(url: zipURL, accessMode: .read)
+        let entries = Array(archive)
+        guard entries.count <= KMPortableBackup.maxEntries else { throw KMPortableBackup.invalid() }
+        var seen = Set<String>(), total: UInt64 = 0
+        for entry in entries {
+            let path = entry.path
+            guard !path.contains("\0"), !path.contains("\\"), !path.hasPrefix("/"),
+                  path.range(of: #"^[a-zA-Z]:"#, options: .regularExpression) == nil,
+                  !path.split(separator: "/", omittingEmptySubsequences: false).contains(".."),
+                  seen.insert(path.lowercased()).inserted, entry.type != .symlink,
+                  entry.uncompressedSize <= maxExpanded else { throw KMPortableBackup.invalid() }
+            total += entry.uncompressedSize
+            guard total <= maxExpanded else { throw KMPortableBackup.invalid() }
+        }
+        let dbDirs = Set(entries.filter { $0.path == "db.sqlite" || $0.path.hasSuffix("/db.sqlite") }.map { String($0.path.dropLast(9)) })
+        let metaDirs = Set(entries.filter { $0.path == "metadata.json" || $0.path.hasSuffix("/metadata.json") }.map { String($0.path.dropLast(13)) })
+        let shared = dbDirs.intersection(metaDirs)
+        guard let prefix = shared.contains("") ? "" : (shared.count == 1 ? shared.first : nil),
+              let dbEntry = entries.first(where: { $0.path == prefix + "db.sqlite" && $0.type == .file }) else {
+            throw KMPortableBackup.invalid()
+        }
+        let dbURL = directory.appendingPathComponent("actual-source.sqlite")
+        try extract(dbEntry, archive: archive, to: dbURL)
+        // Close the read-only SQLite handle before `defer` removes the temporary directory.
+        let rows: [KMSQLite.Row] = try {
+            let db = try KMSQLite(url: dbURL, readOnly: true)
+            return try db.rows("""
+                SELECT t.id, t.isChild
+                FROM transactions t
+                WHERE t.tombstone=0 AND t.date IS NOT NULL AND t.acct IS NOT NULL AND t.reconciled=1
+                """)
+        }()
+        var rootIds = Set<String>()
+        var splitIds = Set<String>()
+        for row in rows {
+            let id = try row.required("id")
+            if row.int("isChild") == 1 {
+                splitIds.insert(id)
+            } else {
+                rootIds.insert(id)
+            }
+        }
+        return KMReconciledSourceIds(rootIds: rootIds, splitIds: splitIds)
     }
     private static func extract(_ entry: Entry, archive: Archive, to url: URL) throws {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw KMPortableBackup.invalid() }

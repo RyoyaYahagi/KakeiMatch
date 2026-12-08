@@ -60,6 +60,13 @@ struct KMBackupView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("backup.lastExport")
 
+            if let copy = model.reconciledProtectionNoticeCopy {
+                KMReconciledProtectionNoticeCard(
+                    copy: copy,
+                    identifierPrefix: "backup.reconciledProtectionNotice"
+                )
+            }
+
             actions
 
             if let importError {

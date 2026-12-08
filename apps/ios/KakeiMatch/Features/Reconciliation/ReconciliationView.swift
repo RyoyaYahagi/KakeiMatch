@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ReconciliationView: View {
     var onCreateRecord: (KMEntryInitialValues) -> Void = { _ in }
+    var onOpenBackup: () -> Void = {}
     @Environment(\.repositories) private var repositories
     @State private var model = KMReconciliationModel()
     @State private var importerExpanded = false
@@ -54,6 +55,7 @@ struct ReconciliationView: View {
                         .font(KMTypography.note).foregroundStyle(KMColor.muted)
                         .lineSpacing(5).accessibilityIdentifier("reconciliation.runStatus")
                     failures
+                    reconciledProtectionNoticeSection
                     accountLinkPromptSection
                     tiles(scroll)
                     attention(scroll)
@@ -74,6 +76,7 @@ struct ReconciliationView: View {
                     pendingSection
                     histories
                 } else {
+                    reconciledProtectionNoticeSection
                     Text("明細を取り込んでから照合してください。")
                         .foregroundStyle(KMColor.muted).font(KMTypography.body(14))
                     importer
@@ -122,6 +125,16 @@ struct ReconciliationView: View {
                 title: decision.undoRequestedAt != nil ? "一致の取り消しが完了していません。判断内容は保存されています。" : "家計簿への反映が完了していません。判断内容は保存されています。",
                 actionTitle: decision.undoRequestedAt != nil ? "取り消しを再試行する" : "反映を再試行する",
                 action: { perform(.retry(decision)) })
+        }
+    }
+    @ViewBuilder private var reconciledProtectionNoticeSection: some View {
+        if let copy = model.reconciledProtectionNoticeCopy {
+            KMReconciledProtectionNoticeCard(
+                copy: copy,
+                identifierPrefix: "reconciliation.reconciledProtectionNotice",
+                onAction: onOpenBackup,
+                onDismiss: { model.dismissReconciledImportNotice() }
+            )
         }
     }
     @ViewBuilder private var accountLinkPromptSection: some View {
