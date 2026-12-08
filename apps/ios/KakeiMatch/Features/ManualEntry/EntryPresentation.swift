@@ -180,10 +180,14 @@ enum KMEntryPresentation {
 
     static func nextOccurrence(after date: KMDate, frequency: KMRecurringTransaction.Frequency) -> KMDate? {
         let throughYear = min(date.yearMonth.year + 4, 9_999)
-        guard let through = try? KMDate(String(format: "%04d-12-31", throughYear)) else { return nil }
+        guard let through = try? KMDate(String(format: "%04d-12-31", throughYear)),
+              date < through,
+              let nextDay = shiftedDate(date, by: 1), nextDay <= through else { return nil }
         let input = KMRecurringScheduleInput(name: "entry", kind: .expense, amountYen: 1,
             categoryId: "entry", accountId: "entry", frequency: frequency, startDate: date, postsTransaction: true)
-        return KMRecurringScheduleService.occurrenceDates(input: input, through: through).dropFirst().first
+        guard let candidate = KMRecurringScheduleService.nextOccurrence(input: input, onOrAfter: nextDay),
+              candidate <= through else { return nil }
+        return candidate
     }
 
     static func recurringInput(for entry: KMValidatedEntry, frequency: KMEntryFrequency) -> KMRecurringScheduleInput? {

@@ -88,23 +88,27 @@ import Foundation
         try await withLedgerCopy { working in
             guard let index = working.masterWriteState.catchUps.firstIndex(where: { $0.id == id }) else { throw KMDataError.notFound("定期登録の生成履歴が見つかりません。") }
             let audit = working.masterWriteState.catchUps[index]
-            if let dates {
-                guard !dates.isEmpty, Set(dates).count == dates.count,
-                      dates.allSatisfy({ date in audit.occurrences.contains { $0.date == date && $0.status == .created } }) else { throw KMDataError.invalidData("削除する生成履歴を確認してください。") }
+            let selectedDates = dates.map(Set.init)
+            var transactionsById = Dictionary(working.transactionValues.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if let dates, let selectedDates {
+                let createdDates = Set(audit.occurrences.lazy.filter { $0.status == .created }.map(\.date))
+                guard !dates.isEmpty, selectedDates.count == dates.count,
+                      selectedDates.isSubset(of: createdDates) else { throw KMDataError.invalidData("削除する生成履歴を確認してください。") }
                 // Selective deletion rejects edited rows before changing anything.
-                for row in audit.occurrences where dates.contains(row.date) {
-                    guard let current = working.transactionValues.first(where: { $0.id == row.transaction.id }),
+                for row in audit.occurrences where selectedDates.contains(row.date) {
+                    guard let current = transactionsById[row.transaction.id],
                           working.sameGeneratedLedgerRow(current, row.transaction) else { throw KMDataError.invalidData("一部の取引が編集されています。未編集分を選び直してください。") }
                 }
             } else if audit.undoneAt != nil { throw KMDataError.invalidData("この生成履歴は取り消し済みです。") }
             for i in audit.occurrences.indices {
                 let saved = audit.occurrences[i]
-                guard saved.status == .created, dates == nil || dates!.contains(saved.date) else { continue }
-                let current = working.transactionValues.first { $0.id == saved.transaction.id }
+                guard saved.status == .created, selectedDates == nil || selectedDates!.contains(saved.date) else { continue }
+                let current = transactionsById[saved.transaction.id]
                 if current == nil { working.masterWriteState.catchUps[index].occurrences[i].status = .deleted }
                 else if !working.sameGeneratedLedgerRow(current!, saved.transaction) { working.masterWriteState.catchUps[index].occurrences[i].status = .retained }
                 else {
                     _ = try await working.deleteTransaction(id: saved.transaction.id, expected: [current!], at: timestamp)
+                    transactionsById.removeValue(forKey: saved.transaction.id)
                     working.masterWriteState.catchUps[index].occurrences[i].status = .deleted
                 }
             }
@@ -122,19 +126,45 @@ import Foundation
     }
     /// Call on opening the household/recurring screen. No background timer or Cloud dependency.
     func runRecurring(through: KMDate, at timestamp: Date) async throws {
+        _ = try await runRecurringApplyingChanges(through: through, at: timestamp)
+    }
+
+    @discardableResult
+    func runRecurringApplyingChanges(through: KMDate, at timestamp: Date) async throws -> Bool {
         try await withLedgerCopy { working in
             let today = min(through, KMDate(instant: timestamp))
-            for schedule in working.recurringValues where !schedule.completed && schedule.editable {
+            // Pre-index imported IDs and processed occurrences once instead of scanning the full ledger per schedule.
+            var importedIds = Set(working.transactionValues.lazy.compactMap(\.importedId))
+            var auditedBySchedule: [String: Set<KMDate>] = [:]
+            for occurrence in working.serviceState.occurrences {
+                auditedBySchedule[occurrence.scheduleId, default: []].insert(occurrence.date)
+            }
+            var changed = false
+            for index in working.recurringValues.indices {
+                let schedule = working.recurringValues[index]
+                guard !schedule.completed && schedule.editable else { continue }
                 let input = working.recurringInput(schedule)
                 if schedule.postsTransaction {
                     let missing = KMRecurringScheduleService.automaticOccurrences(input: input, scheduleId: schedule.id, through: today,
                         nextDate: schedule.nextDate,
-                        auditedDates: Set(working.serviceState.occurrences.filter { $0.scheduleId == schedule.id }.map(\.date)),
-                        importedIds: Set(working.transactionValues.compactMap(\.importedId)))
-                    if !missing.isEmpty { try await working.catchUpRecurring(id: schedule.id, dates: missing, through: today, at: timestamp) }
+                        auditedDates: auditedBySchedule[schedule.id] ?? [],
+                        importedIds: importedIds)
+                    if !missing.isEmpty {
+                        try await working.catchUpRecurring(id: schedule.id, dates: missing, through: today, at: timestamp)
+                        for date in missing {
+                            auditedBySchedule[schedule.id, default: []].insert(date)
+                            importedIds.insert(KMRecurringScheduleService.importedId(scheduleId: schedule.id, date: date))
+                        }
+                        changed = true
+                    }
                 }
-                working.updateRecurringNextDate(scheduleId: schedule.id, through: today)
+                let updatedNext = KMRecurringScheduleService.nextOccurrence(input: input, onOrAfter: today)
+                if working.recurringValues[index].nextDate != updatedNext {
+                    working.recurringValues[index].nextDate = updatedNext
+                    changed = true
+                }
             }
+            return changed
         }
     }
 
