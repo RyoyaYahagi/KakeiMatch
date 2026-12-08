@@ -1,14 +1,18 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { Miniflare } from 'miniflare';
 import { expect, it } from 'vitest';
 import { submitContactToInbox } from './feedback';
+
+const migrationNames = readdirSync(new URL('../migrations/', import.meta.url))
+  .filter(name => name.endsWith('.sql'))
+  .sort();
 
 it('applies the feedback Inbox migration to D1 and serializes concurrent idempotent submissions', async () => {
   const instance = new Miniflare({ script: "export default { fetch() { return new Response('ok'); } }", modules: true, compatibilityDate: '2026-08-01', d1Databases: { ACCOUNT_DB: 'contact-synthetic-test' } });
   try {
     const db = await instance.getD1Database('ACCOUNT_DB');
-    for (const name of ['0001_auth.sql', '0006_contact_submissions.sql', '0016_feedback_inbox.sql']) {
-      await db.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8').replace(/^--.*$/gm, '').replace(/\s+/g, ' '));
+    for (const name of migrationNames) {
+      await db.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8').replace(/^--.*$/gm, '').replace(/\s+/g, ' ').trim());
     }
     await db.prepare("INSERT INTO user(id,name,email,createdAt,updatedAt) VALUES ('synthetic-user','Test','test@example.invalid',0,0)").run();
     const context = { db, user: 'synthetic-user', inputMac: 'synthetic-input-hmac', kind: 'bug' as const,
