@@ -329,4 +329,68 @@ struct RecordsPresentationTests {
         #expect(model.searchRows.map(\.id) == ["oct-salary"])
         #expect(model.searchTotal == 200_000)
     }
+
+    @Test func keywordTypingDebouncesWhileFilterChangesAndClearRunImmediately() async throws {
+        let store = KMInMemoryStore(transactions: [
+            KMTransaction(id: "tx-a", date: KMDate(rawValue: "2026-10-10"), amountYen: -800, kind: .expense,
+                          payeeName: "スーパーみどり", categoryName: "食費", accountId: "cash", categoryId: "food"),
+            KMTransaction(id: "tx-b", date: KMDate(rawValue: "2026-10-10"), amountYen: -1_200, kind: .expense,
+                          payeeName: "ベーカリーあお", categoryName: "食費", accountId: "cash", categoryId: "food"),
+            KMTransaction(id: "tx-c", date: KMDate(rawValue: "2026-10-11"), amountYen: -500, kind: .expense,
+                          payeeName: "ドラッグストア", categoryName: "日用品", accountId: "cash", categoryId: "daily"),
+        ], accounts: [.init(id: "cash", name: "合成現金")],
+           categories: [.init(id: "food", name: "食費"), .init(id: "daily", name: "日用品")])
+        let base = KMRepositories(inMemory: store, referenceDate: Date(timeIntervalSince1970: 1_790_000_000))
+        let spy = SpySearchTransactions(base: base.transactions)
+        let repo = KMRepositories(transactions: spy, accounts: base.accounts, categories: base.categories,
+            payees: base.payees, receipts: base.receipts, statements: base.statements, reconciliation: base.reconciliation,
+            budgets: base.budgets, recurring: base.recurring, payroll: base.payroll,
+            categoryLearning: base.categoryLearning, settings: base.settings, referenceDate: base.referenceDate)
+
+        let model = KMRecordsModel(searchDebounce: .milliseconds(80))
+        await model.configure(repo)
+        await model.showSearch()
+        spy.queries.removeAll()
+
+        // Rapid text edits coalesce into a single query for the final keyword.
+        model.search.keyword = "ス"
+        model.search.keyword = "スー"
+        model.search.keyword = "スーパー"
+        await model.waitForPendingSearch()
+        #expect(spy.queries.map(\.keyword) == ["スーパー"])
+        #expect(spy.queries.allSatisfy { $0.limit == nil })
+        #expect(model.searchRows.map(\.id) == ["tx-a"])
+
+        // Filter selection runs immediately without waiting for text debounce.
+        spy.queries.removeAll()
+        model.search.categoryId = "daily"
+        await model.waitForPendingSearch()
+        #expect(spy.queries.count == 1)
+        #expect(spy.queries.first?.categoryId == "daily")
+
+        // Clearing cancels any pending debounced text search and runs immediately.
+        spy.queries.removeAll()
+        model.search.keyword = "ベーカリー"
+        await model.performSearch(clear: true)
+        #expect(spy.queries.map(\.keyword) == [""])
+        #expect(model.searchRows.map(\.id) == ["tx-c", "tx-a", "tx-b"])
+    }
+}
+
+@MainActor private final class SpySearchTransactions: TransactionRepository {
+    let base: any TransactionRepository
+    var queries: [KMTransactionQuery] = []
+    init(base: any TransactionRepository) { self.base = base }
+    func transactions(matching query: KMTransactionQuery) async throws -> [KMTransaction] {
+        queries.append(query)
+        return try await base.transactions(matching: query)
+    }
+    func transaction(id: String) async throws -> KMTransaction? { try await base.transaction(id: id) }
+    func recordDays(matching query: KMTransactionQuery) async throws -> [KMRecordDay] { try await base.recordDays(matching: query) }
+    func home(month: KMYearMonth) async throws -> KMHomeSnapshot { try await base.home(month: month) }
+    func homeDashboard(month: KMYearMonth, today: KMDate) async throws -> KMHomeDashboard { try await base.homeDashboard(month: month, today: today) }
+    func saveManual(_ input: KMManualTransactionInput, id: String?) async throws -> KMTransaction { try await base.saveManual(input, id: id) }
+    func saveTransfer(_ input: KMTransferInput, id: String?) async throws -> KMTransaction { try await base.saveTransfer(input, id: id) }
+    func setSpendingExclusion(id: String, excluded: Bool) async throws { try await base.setSpendingExclusion(id: id, excluded: excluded) }
+    func deleteTransaction(id: String) async throws { try await base.deleteTransaction(id: id) }
 }
