@@ -142,4 +142,37 @@ describe("reconciliation repository", () => {
     await expect(repository.createResolution({ userId: "user-a", runId, statementTransactionId: "statement-no-receipt",
       resolution: "no_receipt", source: "user", statementAmountYen: 1000 })).rejects.toThrow("no_receipt_category_account_required");
   });
+
+  it("rejects linking a second statement to a receipt already used by same_expense", async () => {
+    insertSource("user-a", "dup-1");
+    insertSource("user-a", "dup-2");
+    const runId = await repository.saveReconciliationRun({
+      userId: "user-a",
+      ruleVersion: "test-v1",
+      candidates: [
+        { statementTransactionId: "statement-dup-1", receiptId: "receipt-dup-1", rank: 1, score: 0.85, amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 0.8, reasons: ["amount_exact"] },
+        { statementTransactionId: "statement-dup-2", receiptId: "receipt-dup-1", rank: 1, score: 0.82, amountDeltaYen: 0, dateDistanceDays: 1, merchantSimilarity: 0.7, reasons: ["amount_exact"] },
+      ],
+      statementResults: [
+        { statementTransactionId: "statement-dup-1", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+        { statementTransactionId: "statement-dup-2", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+      ],
+      receiptResults: [
+        { receiptId: "receipt-dup-1", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+      ],
+    });
+    const first = await repository.createResolution({
+      userId: "user-a", runId, statementTransactionId: "statement-dup-1",
+      resolution: "same_expense", source: "user", receiptId: "receipt-dup-1", statementAmountYen: 1000,
+    });
+    const idempotent = await repository.createResolution({
+      userId: "user-a", runId, statementTransactionId: "statement-dup-1",
+      resolution: "same_expense", source: "user", receiptId: "receipt-dup-1", statementAmountYen: 1000,
+    });
+    expect(idempotent.id).toBe(first.id);
+    await expect(repository.createResolution({
+      userId: "user-a", runId, statementTransactionId: "statement-dup-2",
+      resolution: "same_expense", source: "user", receiptId: "receipt-dup-1", statementAmountYen: 1000,
+    })).rejects.toThrow("reconciliation_receipt_already_used");
+  });
 });

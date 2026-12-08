@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db/client";
 import { receipt, receiptRegistration, reconciliationPairRejection, reconciliationResolution, statementTransaction } from "@/db/schema";
 import { isCategoryId } from "@/lib/category";
@@ -53,6 +53,9 @@ function mapRepositoryError(error: unknown): never {
   if (code.includes("not_found") || code.includes("not_owned") || code.includes("candidate")) {
     throw new ReconciliationActionError("not_found", 404, "対象が見つかりません。");
   }
+  if (code.includes("already_used")) {
+    throw new ReconciliationActionError("receipt_already_used", 409, "このレシートはすでに別の明細と紐付けられています。画面を更新してください。");
+  }
   if (code.includes("conflict") || code.includes("resolved") || code.includes("rejected")) {
     throw new ReconciliationActionError("decision_conflict", 409, "この明細はすでに判断されています。画面を更新してください。");
   }
@@ -97,10 +100,19 @@ export async function confirmNoReceipt(input: {
   }
   const candidateIds = latest.candidates.filter((candidate) => candidate.statementTransactionId === statement.id).map((candidate) => candidate.receiptId);
   if (candidateIds.length) {
-    const rejected = await db.select({ receiptId: reconciliationPairRejection.receiptId }).from(reconciliationPairRejection)
-      .where(and(eq(reconciliationPairRejection.userId, input.userId), eq(reconciliationPairRejection.statementTransactionId, statement.id)));
+    const [rejected, used] = await Promise.all([
+      db.select({ receiptId: reconciliationPairRejection.receiptId }).from(reconciliationPairRejection)
+        .where(and(eq(reconciliationPairRejection.userId, input.userId), eq(reconciliationPairRejection.statementTransactionId, statement.id))),
+      db.select({ receiptId: reconciliationResolution.receiptId }).from(reconciliationResolution)
+        .where(and(
+          eq(reconciliationResolution.userId, input.userId),
+          eq(reconciliationResolution.resolution, "same_expense"),
+          inArray(reconciliationResolution.receiptId, candidateIds),
+        )),
+    ]);
     const rejectedIds = new Set(rejected.map((row) => row.receiptId));
-    if (candidateIds.some((receiptId) => !rejectedIds.has(receiptId))) {
+    const usedIds = new Set(used.map((row) => row.receiptId).filter((receiptId): receiptId is string => receiptId !== null));
+    if (candidateIds.some((receiptId) => !rejectedIds.has(receiptId) && !usedIds.has(receiptId))) {
       throw new ReconciliationActionError("candidates_remaining", 409, "先に似た支出を確認してください。");
     }
   }

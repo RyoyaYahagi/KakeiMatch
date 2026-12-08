@@ -323,6 +323,11 @@ export async function createResolution(input: CreateResolutionInput): Promise<Re
         eq(reconciliationPairRejection.receiptId, receiptId),
       )).get();
       if (rejected) throw new Error("reconciliation_pair_rejected");
+      const usedReceipt = tx.select({ id: reconciliationResolution.id }).from(reconciliationResolution).where(and(
+        eq(reconciliationResolution.userId, input.userId), eq(reconciliationResolution.resolution, "same_expense"),
+        eq(reconciliationResolution.receiptId, receiptId),
+      )).get();
+      if (usedReceipt) throw new Error("reconciliation_receipt_already_used");
     } else {
       if (statement.kind !== "purchase") throw new Error("refund_not_supported");
       if (receiptId) throw new Error("unexpected_reconciliation_receipt");
@@ -334,6 +339,9 @@ export async function createResolution(input: CreateResolutionInput): Promise<Re
       const liveCandidate = candidates.some((candidate) => !tx.select({ id: reconciliationPairRejection.id }).from(reconciliationPairRejection).where(and(
         eq(reconciliationPairRejection.userId, input.userId), eq(reconciliationPairRejection.statementTransactionId, input.statementTransactionId),
         eq(reconciliationPairRejection.receiptId, candidate.receiptId),
+      )).get() && !tx.select({ id: reconciliationResolution.id }).from(reconciliationResolution).where(and(
+        eq(reconciliationResolution.userId, input.userId), eq(reconciliationResolution.resolution, "same_expense"),
+        eq(reconciliationResolution.receiptId, candidate.receiptId),
       )).get());
       if (statementResult.status === "needs_review" && liveCandidate) throw new Error("reconciliation_candidates_remain");
     }

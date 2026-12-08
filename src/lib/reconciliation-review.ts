@@ -11,15 +11,21 @@ export async function getPendingReconciliationCount(userId: string): Promise<num
   const run = await getLatestReconciliationRun(userId);
   if (!run) return null;
   const [resolutions, rejections] = await Promise.all([
-    db.select({ statementTransactionId: reconciliationResolution.statementTransactionId }).from(reconciliationResolution)
+    db.select({
+      statementTransactionId: reconciliationResolution.statementTransactionId,
+      resolution: reconciliationResolution.resolution,
+      receiptId: reconciliationResolution.receiptId,
+    }).from(reconciliationResolution)
       .where(eq(reconciliationResolution.userId, userId)),
     db.select({ statementTransactionId: reconciliationPairRejection.statementTransactionId, receiptId: reconciliationPairRejection.receiptId })
       .from(reconciliationPairRejection).where(eq(reconciliationPairRejection.userId, userId)),
   ]);
   const resolved = new Set(resolutions.map((row) => row.statementTransactionId));
+  const usedReceipts = new Set(resolutions.filter((row) => row.resolution === "same_expense" && row.receiptId).map((row) => row.receiptId!));
   const rejected = new Set(rejections.map((row) => `${row.statementTransactionId}\0${row.receiptId}`));
   return run.statementResults.filter((result) => result.status === "needs_review" && !resolved.has(result.statementTransactionId)
     && run.candidates.some((candidate) => candidate.statementTransactionId === result.statementTransactionId
+      && !usedReceipts.has(candidate.receiptId)
       && !rejected.has(`${candidate.statementTransactionId}\0${candidate.receiptId}`))).length;
 }
 
@@ -48,10 +54,11 @@ export async function getReconciliationReview(userId: string) {
   const statementById = new Map(statements.map((row) => [row.id, row]));
   const receiptById = new Map(registrations.map((row) => [row.receiptId, row]));
   const resolutionByStatement = new Map(resolutions.map((row) => [row.statementTransactionId, row]));
+  const usedReceipts = new Set(resolutions.filter((row) => row.resolution === "same_expense" && row.receiptId).map((row) => row.receiptId!));
   const rejected = new Set(rejections.map((row) => `${row.statementTransactionId}\0${row.receiptId}`));
   const candidatesByStatement = new Map<string, typeof run.candidates>();
   for (const candidate of run.candidates) {
-    if (rejected.has(`${candidate.statementTransactionId}\0${candidate.receiptId}`)) continue;
+    if (rejected.has(`${candidate.statementTransactionId}\0${candidate.receiptId}`) || usedReceipts.has(candidate.receiptId)) continue;
     const existing = candidatesByStatement.get(candidate.statementTransactionId) ?? [];
     existing.push(candidate);
     candidatesByStatement.set(candidate.statementTransactionId, existing);
