@@ -87,6 +87,15 @@ import Foundation
         return query.limit.map { Array(rows.prefix($0)) } ?? rows
     }
     func transaction(id: String) async throws -> KMTransaction? { transactionValues.first { $0.id == id } }
+    func transactions(ids: Set<String>) async throws -> [String: KMTransaction] {
+        guard !ids.isEmpty else { return [:] }
+        var result: [String: KMTransaction] = [:]
+        result.reserveCapacity(ids.count)
+        for row in transactionValues where ids.contains(row.id) {
+            if result[row.id] == nil { result[row.id] = row }
+        }
+        return result
+    }
     func recordDays(matching query: KMTransactionQuery) async throws -> [KMRecordDay] {
         // PWA records-list filters the 100 most recent rows; search is a separate all-history query.
         var allKinds = query; allKinds.kind = nil
