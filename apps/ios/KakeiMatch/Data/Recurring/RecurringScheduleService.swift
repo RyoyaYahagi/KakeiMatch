@@ -14,43 +14,58 @@ enum KMRecurringScheduleService {
     static let maximumBatchOccurrences = 5_000
 
     static func occurrenceDates(input: KMRecurringScheduleInput, through: KMDate) -> [KMDate] {
-        guard input.startDate <= through else { return [] }
+        occurrenceDates(input: input, from: nil, through: through)
+    }
+
+    static func occurrenceDates(input: KMRecurringScheduleInput, from lowerBound: KMDate?, through: KMDate) -> [KMDate] {
         let start = input.startDate
-        let year = Int(start.rawValue.prefix(4))!, month = Int(start.rawValue.dropFirst(5).prefix(2))!, day = Int(start.rawValue.suffix(2))!
+        let effectiveStart = lowerBound.map { max(start, $0) } ?? start
+        guard effectiveStart <= through else { return [] }
+        let (year, month, day) = dateParts(start)
+        let (lowerYear, lowerMonth, _) = dateParts(effectiveStart)
         switch input.frequency {
         case .weekly:
-            var dates: [KMDate] = []
+            guard let startInstant = utcDate(year: year, month: month, day: day) else { return [] }
             var dayOffset = 0
+            if effectiveStart > start {
+                guard let diff = dayDifference(from: start, to: effectiveStart), diff >= 0 else { return [] }
+                let (steps, overflow) = ((diff + 6) / 7).multipliedReportingOverflow(by: 7)
+                guard !overflow else { return [] }
+                dayOffset = steps
+            }
+            var dates: [KMDate] = []
             while true {
                 let (offset, overflow) = dayOffset.addingReportingOverflow(7)
-                guard !overflow, let candidate = shifting(start, days: dayOffset), candidate <= through else { break }
-                dates.append(candidate)
+                guard !overflow, let candidate = shifting(startInstant, days: dayOffset), candidate <= through else { break }
+                if candidate >= effectiveStart { dates.append(candidate) }
                 dayOffset = offset
             }
             return dates
         case .monthly:
             var dates: [KMDate] = []
-            var monthOffset = 0
+            let startAbsolute = year * 12 + month - 1
+            let lowerAbsolute = lowerYear * 12 + lowerMonth - 1
+            var monthOffset = max(0, lowerAbsolute - startAbsolute)
             while true {
-                let absolute = year * 12 + month - 1 + monthOffset
+                let absolute = startAbsolute + monthOffset
                 guard absolute >= 12, absolute < 120_000 else { break }
                 let currentYear = absolute / 12, currentMonth = absolute % 12 + 1
                 if day <= daysInMonth(year: currentYear, month: currentMonth),
                    let candidate = try? KMDate(String(format: "%04d-%02d-%02d", currentYear, currentMonth, day)) {
                     if candidate > through { break }
-                    dates.append(candidate)
+                    if candidate >= effectiveStart { dates.append(candidate) }
                 }
                 monthOffset += 1
             }
             return dates
         case .yearly:
             var dates: [KMDate] = []
-            var currentYear = year
+            var currentYear = max(year, lowerYear)
             while currentYear <= 9999 {
                 if day <= daysInMonth(year: currentYear, month: month),
                    let candidate = try? KMDate(String(format: "%04d-%02d-%02d", currentYear, month, day)) {
                     if candidate > through { break }
-                    dates.append(candidate)
+                    if candidate >= effectiveStart { dates.append(candidate) }
                 }
                 guard currentYear < 9999 else { break }
                 currentYear += 1
@@ -64,9 +79,54 @@ enum KMRecurringScheduleService {
     }
 
     static func nextOccurrence(input: KMRecurringScheduleInput, onOrAfter today: KMDate) -> KMDate? {
-        let year = min(today.yearMonth.year + 8, 9999)
-        guard let through = try? KMDate(String(format: "%04d-12-31", year)) else { return nil }
-        return occurrenceDates(input: input, through: through).first { $0 >= today }
+        let maxYear = min(today.yearMonth.year + 8, 9999)
+        guard let through = try? KMDate(String(format: "%04d-12-31", maxYear)) else { return nil }
+        let start = input.startDate
+        let target = max(start, today)
+        guard target <= through else { return nil }
+        let (year, month, day) = dateParts(start)
+        let (targetYear, targetMonth, _) = dateParts(target)
+        switch input.frequency {
+        case .weekly:
+            guard let startInstant = utcDate(year: year, month: month, day: day) else { return nil }
+            let dayOffset: Int
+            if target > start {
+                guard let diff = dayDifference(from: start, to: target), diff >= 0 else { return nil }
+                let (steps, overflow) = ((diff + 6) / 7).multipliedReportingOverflow(by: 7)
+                guard !overflow else { return nil }
+                dayOffset = steps
+            } else {
+                dayOffset = 0
+            }
+            guard let candidate = shifting(startInstant, days: dayOffset), candidate <= through else { return nil }
+            return candidate
+        case .monthly:
+            let startAbsolute = year * 12 + month - 1
+            let targetAbsolute = targetYear * 12 + targetMonth - 1
+            var absolute = max(startAbsolute, targetAbsolute)
+            while absolute >= 12 && absolute < 120_000 {
+                let currentYear = absolute / 12, currentMonth = absolute % 12 + 1
+                if day <= daysInMonth(year: currentYear, month: currentMonth),
+                   let candidate = try? KMDate(String(format: "%04d-%02d-%02d", currentYear, currentMonth, day)) {
+                    if candidate > through { return nil }
+                    if candidate >= target { return candidate }
+                }
+                absolute += 1
+            }
+            return nil
+        case .yearly:
+            var currentYear = max(year, targetYear)
+            while currentYear <= 9999 {
+                if day <= daysInMonth(year: currentYear, month: month),
+                   let candidate = try? KMDate(String(format: "%04d-%02d-%02d", currentYear, month, day)) {
+                    if candidate > through { return nil }
+                    if candidate >= target { return candidate }
+                }
+                guard currentYear < 9999 else { break }
+                currentYear += 1
+            }
+            return nil
+        }
     }
 
     /// Dates already consumed by an audit, stable imported ID, or native schedule row are never recreated.
@@ -85,9 +145,11 @@ enum KMRecurringScheduleService {
                                      nextDate: KMDate?, auditedDates: Set<KMDate> = [],
                                      importedIds: Set<String> = [], nativeScheduleDates: Set<KMDate> = []) -> [KMDate] {
         let firstDate = nextDate ?? nextOccurrence(input: input, onOrAfter: through) ?? input.startDate
-        return missingOccurrences(input: input, scheduleId: scheduleId, through: through,
-            auditedDates: auditedDates, importedIds: importedIds, nativeScheduleDates: nativeScheduleDates)
-            .filter { $0 >= firstDate }
+        guard firstDate <= through else { return [] }
+        return occurrenceDates(input: input, from: firstDate, through: through).filter { date in
+            !auditedDates.contains(date) && !nativeScheduleDates.contains(date) &&
+                !importedIds.contains(importedId(scheduleId: scheduleId, date: date))
+        }
     }
 
     static func validatedInput(_ input: KMRecurringScheduleInput) throws -> KMRecurringScheduleInput {
@@ -155,14 +217,35 @@ enum KMRecurringScheduleService {
         return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
     }
 
-    private static func shifting(_ date: KMDate, days: Int) -> KMDate? {
+    private static let utcCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let parts = date.rawValue.split(separator: "-").compactMap { Int($0) }
-        var components = DateComponents(); components.calendar = calendar; components.timeZone = calendar.timeZone
-        components.year = parts[0]; components.month = parts[1]; components.day = parts[2]
-        guard let start = calendar.date(from: components), let shifted = calendar.date(byAdding: .day, value: days, to: start) else { return nil }
-        let result = calendar.dateComponents([.year, .month, .day], from: shifted)
+        return calendar
+    }()
+
+    private static func dateParts(_ date: KMDate) -> (year: Int, month: Int, day: Int) {
+        let raw = date.rawValue
+        return (Int(raw.prefix(4))!, Int(raw.dropFirst(5).prefix(2))!, Int(raw.suffix(2))!)
+    }
+
+    private static func utcDate(year: Int, month: Int, day: Int) -> Date? {
+        var components = DateComponents()
+        components.calendar = utcCalendar
+        components.timeZone = utcCalendar.timeZone
+        components.year = year; components.month = month; components.day = day
+        return utcCalendar.date(from: components)
+    }
+
+    private static func dayDifference(from start: KMDate, to end: KMDate) -> Int? {
+        let s = dateParts(start), e = dateParts(end)
+        guard let startInstant = utcDate(year: s.year, month: s.month, day: s.day),
+              let endInstant = utcDate(year: e.year, month: e.month, day: e.day) else { return nil }
+        return utcCalendar.dateComponents([.day], from: startInstant, to: endInstant).day
+    }
+
+    private static func shifting(_ startInstant: Date, days: Int) -> KMDate? {
+        guard let shifted = utcCalendar.date(byAdding: .day, value: days, to: startInstant) else { return nil }
+        let result = utcCalendar.dateComponents([.year, .month, .day], from: shifted)
         guard let year = result.year, (1...9999).contains(year), let month = result.month, let day = result.day else { return nil }
         return try? KMDate(String(format: "%04d-%02d-%02d", year, month, day))
     }
