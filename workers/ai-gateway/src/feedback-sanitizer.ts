@@ -24,12 +24,12 @@ function replaceAll(patterns: RegExp[], value: string): string {
 
 /** Removes secret-bearing fields before any copy of a message can be persisted. */
 export function removeFeedbackSecrets(value: string): string {
-  return replaceAll(SECRET_PATTERNS, value).slice(0, 12_000);
+  return replaceAll(SECRET_PATTERNS, value.normalize('NFKC')).slice(0, 12_000);
 }
 
 /** Redacts common direct identifiers from the operator-visible and provider-visible text. */
 export function sanitizeFeedbackMessage(value: string): string {
-  return removeFeedbackSecrets(value.normalize('NFKC'))
+  return removeFeedbackSecrets(value)
     .replace(EMAIL, '[メールアドレス]')
     .replace(PHONE, '[電話番号]')
     .replace(POSTAL_CODE, '[郵便番号]')
