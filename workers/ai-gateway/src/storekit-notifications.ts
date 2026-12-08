@@ -391,7 +391,8 @@ export async function handleStoreKitNotificationRequest(
   let notificationType: string;
   let subtype: string | null;
   let signedDateMs: number;
-  let data: Record<string, unknown>;
+  let data: Record<string, unknown> | null;
+  let payloadSection: Record<string, unknown>;
   let environment: StoreKitEnvironment;
 
   try {
@@ -402,14 +403,25 @@ export async function handleStoreKitNotificationRequest(
     if (signedDateMs > nowMs + SIGNED_DATE_FUTURE_SKEW_MS) {
       return json(403, { error: 'invalid_jws' });
     }
-    if (!isPlainObject(outerPayload.data)) {
+    // ASSN V2 responseBodyV2DecodedPayload carries exactly one of the mutually
+    // exclusive fields: data, summary, or appData.
+    const exclusiveFields = (['data', 'summary', 'appData'] as const).filter(
+      key => outerPayload[key] !== undefined && outerPayload[key] !== null,
+    );
+    if (exclusiveFields.length !== 1) {
       throw new Error('invalid_payload');
     }
-    data = outerPayload.data;
-    if (data.environment !== 'Sandbox' && data.environment !== 'Production') {
+    const activeField = exclusiveFields[0];
+    const activeSection = outerPayload[activeField];
+    if (!isPlainObject(activeSection)) {
       throw new Error('invalid_payload');
     }
-    environment = data.environment;
+    payloadSection = activeSection;
+    data = activeField === 'data' ? activeSection : null;
+    if (payloadSection.environment !== 'Sandbox' && payloadSection.environment !== 'Production') {
+      throw new Error('invalid_payload');
+    }
+    environment = payloadSection.environment;
   } catch {
     return json(400, { error: 'invalid_payload' });
   }
@@ -439,7 +451,7 @@ export async function handleStoreKitNotificationRequest(
     return json(200, { received: true, outcome: 'ignored_env' });
   }
 
-  const dataBundleId = data.bundleId;
+  const dataBundleId = payloadSection.bundleId;
   if (dataBundleId !== undefined && dataBundleId !== null) {
     if (typeof dataBundleId !== 'string' || dataBundleId !== EXPECTED_BUNDLE_ID) {
       await recordNotification(db, {
@@ -456,7 +468,7 @@ export async function handleStoreKitNotificationRequest(
     }
   }
 
-  if (notificationType === 'TEST' || typeof data.signedTransactionInfo !== 'string' || data.signedTransactionInfo.length === 0) {
+  if (data === null || notificationType === 'TEST' || typeof data.signedTransactionInfo !== 'string' || data.signedTransactionInfo.length === 0) {
     await recordNotification(db, {
       notificationUuid,
       notificationType,

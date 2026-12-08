@@ -55,8 +55,9 @@ export function tokenUsage(provider: Provider, value: unknown): TokenUsage | nul
   return { input, output, thinking, cached, total };
 }
 export function costUsdMicros(usage: TokenUsage, price: Pricing): number | null {
-  // Cache/flex/priority/tool pricing is not supported by this standard catalog.
-  if (usage.cached !== 0) return null;
+  // Gemini counts cached tokens inside the prompt token count, so billing them at the standard input rate is an
+  // upper bound. Refusing to price them made one implicit cache hit count as unknown metering and could trip the
+  // unknown-metering circuit. Flex/priority/tool pricing stays unsupported (tokenUsage rejects tool-use tokens).
   const numerator = BigInt(usage.input) * BigInt(price.inputUsdPerMillionMicros) + BigInt(usage.output + usage.thinking) * BigInt(price.outputUsdPerMillionMicros);
   const rounded = (numerator + BigInt(999_999)) / BigInt(1_000_000);
   return rounded <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(rounded) : null;

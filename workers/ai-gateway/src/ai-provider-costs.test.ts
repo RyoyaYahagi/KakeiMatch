@@ -50,8 +50,9 @@ describe("provider cost snapshots", () => {
     expect(tokenUsage("gemini", { usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 14 } })).toBeNull();
     expect(tokenUsage("gemini", { usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15, cachedContentTokenCount: 11 } })).toBeNull();
     expect(tokenUsage("gemini", { usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15, toolUsePromptTokenCount: 1 } })).toBeNull();
+    // Cached tokens are priced at the standard input rate (an upper bound) rather than left unmetered.
     const usage = { input: 10, output: 5, thinking: 0, cached: 1, total: 15 };
-    expect(costUsdMicros(usage, PRICING_CATALOG[0]!)).toBeNull();
+    expect(costUsdMicros(usage, PRICING_CATALOG[0]!)).toBe(costUsdMicros({ ...usage, cached: 0 }, PRICING_CATALOG[0]!));
   });
 
   it("rounds fractional micro-dollar costs upward and guards safe integers", () => {

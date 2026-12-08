@@ -4463,6 +4463,153 @@
       "status": "decided",
       "baseline": "pass",
       "note": "ラベルのない T＋13 桁でも、同じ行に会員番号ラベルがあれば隠す（既存の方針）"
+    },
+    {
+      "id": "usep-01",
+      "group": "l_unicode_sep",
+      "text": "4111−2222−3333−4444",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4111−2222−3333−4444",
+          "class": "pan"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "U+2212（−）区切りのカード番号。Vision がハイフンに出しやすい字"
+    },
+    {
+      "id": "usep-02",
+      "group": "l_unicode_sep",
+      "text": "090−1234−5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "090−1234−5678",
+          "class": "phone"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "U+2212 区切りの携帯番号"
+    },
+    {
+      "id": "usep-03",
+      "group": "l_unicode_sep",
+      "text": "03‐1234‐5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "03‐1234‐5678",
+          "class": "phone"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "U+2010（‐）区切りの電話"
+    },
+    {
+      "id": "usep-04",
+      "group": "l_unicode_sep",
+      "text": "〒123−4567",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "123−4567",
+          "class": "postal"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "U+2212 区切りの郵便番号"
+    },
+    {
+      "id": "usep-05",
+      "group": "l_unicode_sep",
+      "text": "123—4567",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "123—4567",
+          "class": "postal"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "U+2014（—）区切りの郵便番号"
+    },
+    {
+      "id": "usep-06",
+      "group": "l_unicode_sep",
+      "text": "4111–2222–3333–4444",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "4111–2222–3333–4444",
+          "class": "pan"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "U+2013（–）区切りのカード番号"
+    },
+    {
+      "id": "usep-07",
+      "group": "l_unicode_sep",
+      "text": "090ー1234ー5678",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [
+        {
+          "text": "090ー1234ー5678",
+          "class": "phone"
+        }
+      ],
+      "keep": [],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "U+30FC（長音符）が数字の間に入った電話"
+    },
+    {
+      "id": "usep-08",
+      "group": "l_unicode_sep",
+      "text": "コーヒー",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "コーヒー"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "数字の隣でない長音符はハイフンにしない"
+    },
+    {
+      "id": "usep-09",
+      "group": "l_unicode_sep",
+      "text": "2026‐12‐01",
+      "confidence": 0.98,
+      "lineKind": "plain",
+      "mask": [],
+      "keep": [
+        "2026‐12‐01"
+      ],
+      "status": "decided",
+      "baseline": "pass",
+      "note": "U+2010 区切りの日付は日付のまま残す"
     }
   ]
 }

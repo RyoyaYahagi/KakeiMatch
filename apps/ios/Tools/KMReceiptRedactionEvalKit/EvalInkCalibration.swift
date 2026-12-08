@@ -84,7 +84,15 @@ public enum EvalInkCalibration {
         let ink: EvalRegionInk
     }
 
-    static func calibrate(known: EvalKnownRegions, knownSHA256: String, regions: [Region]) throws -> EvalCalibrationReport {
+    static func calibrate(known: EvalKnownRegions, knownSHA256: String, regions: [Region],
+                          inkDelta: Int? = nil) throws -> EvalCalibrationReport {
+        let targetDeltas: [Int]
+        if let inkDelta {
+            try EvalInk.validateDelta(inkDelta)
+            targetDeltas = [inkDelta]
+        } else {
+            targetDeltas = deltas
+        }
         let ids = regions.map(\.id)
         if Set(ids).count != ids.count {
             let counts = Dictionary(grouping: ids, by: { $0 })
@@ -106,7 +114,7 @@ public enum EvalInkCalibration {
         let knownSet = Set(knownIDs)
         let ink = leaking.filter { !knownSet.contains($0.id) }
 
-        let rows = deltas.map { delta -> EvalCalibrationRow in
+        let rows = targetDeltas.map { delta -> EvalCalibrationRow in
             var unsatisfied: [(id: EvalRegionID, residual: Int)] = []
             var cappedLeaking: [EvalRegionID] = []
             for region in none where region.ink.kind(delta).isLeak {

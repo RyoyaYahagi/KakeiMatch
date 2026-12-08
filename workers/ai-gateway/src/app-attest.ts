@@ -118,21 +118,23 @@ function authData(input: Bytes, config: AppAttestConfig, requireCredential: bool
 }
 
 /**
- * Verifies an X.509 certificate chain against an explicit trusted root anchor.
+ * Verifies an X.509 certificate chain against an explicit trusted root anchor
+ * at `evaluationDate` (e.g. `now` for live App Attest attestations, or
+ * `signedDate` for offline StoreKit JWS verification).
  * Returns the verified chain ordered [leaf, ...intermediates, root].
  */
 export async function verifyChain(
   encoded: unknown,
   anchor: string | Uint8Array | undefined,
-  now: Date,
+  evaluationDate: Date,
 ): Promise<X509Certificate[]> {
-  if (!Array.isArray(encoded) || encoded.length < 2 || encoded.length > 4 || !Number.isFinite(now.getTime())) throw new Error('invalid_chain');
+  if (!Array.isArray(encoded) || encoded.length < 2 || encoded.length > 4 || !Number.isFinite(evaluationDate.getTime())) throw new Error('invalid_chain');
   const certs = encoded.map(item => { const der = bytes(item); if (der.length > 8192) throw new Error('invalid_certificate'); return new X509Certificate(ab(der)); });
   const root = new X509Certificate(ab(anchor instanceof Uint8Array ? anchor : b64(anchor ?? APPLE_ROOT)));
   const chain = [...certs, root];
   for (let i = 0; i < chain.length; i++) {
     const cert = chain[i];
-    if (now < cert.notBefore || now > cert.notAfter) throw new Error('certificate_expired');
+    if (evaluationDate < cert.notBefore || evaluationDate > cert.notAfter) throw new Error('certificate_expired');
     if (new Set(cert.extensions.map(ext => ext.type)).size !== cert.extensions.length) throw new Error('duplicate_certificate_extension');
     const constraints = cert.getExtension(BasicConstraintsExtension);
     const usage = cert.getExtension(KeyUsagesExtension);
@@ -149,7 +151,7 @@ export async function verifyChain(
     const algorithm = cert.signatureAlgorithm;
     if (algorithm.name !== 'ECDSA' || !ALLOWED_EC_HASHES.includes(algorithm.hash?.name ?? '')) throw new Error('invalid_certificate_algorithm');
     const issuer = chain[i + 1] ?? root;
-    if (cert.issuer !== issuer.subject || !await cert.verify({ publicKey: issuer.publicKey, date: now })) throw new Error('invalid_certificate_signature');
+    if (cert.issuer !== issuer.subject || !await cert.verify({ publicKey: issuer.publicKey, date: evaluationDate })) throw new Error('invalid_certificate_signature');
   }
   return chain;
 }
