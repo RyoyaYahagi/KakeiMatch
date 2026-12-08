@@ -66,7 +66,9 @@ import Foundation
                 if let id = receipt.registration.actualTransactionId, appliedReceipt[id] == nil { appliedReceipt[id] = receipt }
             }
         }
-        let rows = try orderedTransactions(recentOrder: recentOrder, includeIncomingTransfers: includeIncomingTransfers).filter { row in
+        // Filter before sorting so only matching rows are sorted, and run cheaper predicates before NFKC keyword matching.
+        let matched = try transactionValues.filter { row in
+            guard includeIncomingTransfers || row.kind != .transfer || row.amountYen < 0 else { return false }
             let amount = abs(try KMYen.checked(row.amountYen))
             // Searchable text is only needed for a keyword search; building it per row made every list load pay for it.
             let matchesKeyword = { () -> Bool in
@@ -78,11 +80,15 @@ import Foundation
             }
             return (query.kind == nil || row.kind == query.kind)
                 && (query.startDate == nil || row.date >= query.startDate!) && (query.endDate == nil || row.date <= query.endDate!)
+                && (query.minAmountYen == nil || amount >= query.minAmountYen!)
+                && (query.maxAmountYen == nil || amount <= query.maxAmountYen!)
                 && (query.accountId == nil || row.accountId == query.accountId || row.kind == .transfer && row.transferAccountId == query.accountId)
                 && (query.categoryId == nil || row.categoryId == query.categoryId || (row.splits ?? []).contains { $0.categoryId == query.categoryId })
                 && (keyword.isEmpty || matchesKeyword())
-                && (query.minAmountYen == nil || amount >= query.minAmountYen!)
-                && (query.maxAmountYen == nil || amount <= query.maxAmountYen!)
+        }
+        let rows = matched.sorted {
+            if $0.date != $1.date { return $0.date > $1.date }
+            return recentOrder ? $0.id > $1.id : $0.id < $1.id
         }
         return query.limit.map { Array(rows.prefix($0)) } ?? rows
     }
