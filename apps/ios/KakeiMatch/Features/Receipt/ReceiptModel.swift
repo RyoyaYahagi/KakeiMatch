@@ -463,9 +463,6 @@ final class KMReceiptModel {
             reviewed = []; status = nil; error = nil; blockedByUnclassifiedItems = false
             displayedDraft = draftSnapshot; draftSavedOnce = false
         } catch {
-            imageData = nil; imageIsSaved = false
-            previewRevision = UUID()
-            previewTask?.cancel(); previewTask = nil; previewImage = nil; isDecodingPreview = false
             self.error = error.localizedDescription
         }
     }

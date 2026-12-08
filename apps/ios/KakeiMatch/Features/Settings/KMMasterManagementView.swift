@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 
 @MainActor @Observable
-private final class KMMasterManagementModel {
+final class KMMasterManagementModel {
     private(set) var categories: [KMCategory] = []
     private(set) var accounts: [KMAccount] = []
     private(set) var accountUsageCounts: [String: Int] = [:]
@@ -32,7 +32,7 @@ private final class KMMasterManagementModel {
     func saveCategory(_ value: KMCategory) async {
         guard let repositories else { return }
         do { try await repositories.categories.saveCategory(value); try await reload(); message = "カテゴリを保存しました。" }
-        catch let caught { error = "カテゴリを保存できませんでした。\(caught.localizedDescription)" }
+        catch let caught { message = nil; error = "カテゴリを保存できませんでした。\(caught.localizedDescription)" }
     }
 
     func setHidden(_ value: KMCategory) async {
@@ -42,7 +42,7 @@ private final class KMMasterManagementModel {
     func deleteCategory(_ value: KMCategory) async {
         guard let repositories else { return }
         do { try await repositories.categories.deleteCategory(id: value.id); try await reload(); message = "カテゴリを削除しました。" }
-        catch let caught { error = "カテゴリを削除できませんでした。\(caught.localizedDescription)" }
+        catch let caught { message = nil; error = "カテゴリを削除できませんでした。\(caught.localizedDescription)" }
     }
 
     func saveAccount(_ value: KMAccount, isNew: Bool) async {
@@ -51,13 +51,13 @@ private final class KMMasterManagementModel {
             if isNew { try await repositories.accounts.createAccount(value, startingBalanceYen: 0, startingDate: KMDate(instant: repositories.referenceDate)) }
             else { try await repositories.accounts.saveAccount(value) }
             try await reload(); message = "支払元を保存しました。"
-        } catch let caught { error = "支払元を保存できませんでした。\(caught.localizedDescription)" }
+        } catch let caught { message = nil; error = "支払元を保存できませんでした。\(caught.localizedDescription)" }
     }
 
     func deleteAccount(_ value: KMAccount) async {
         guard let repositories else { return }
         do { try await repositories.accounts.deleteAccount(id: value.id); try await reload(); message = "支払元を削除しました。" }
-        catch let caught { error = "支払元を削除できませんでした。\(caught.localizedDescription)" }
+        catch let caught { message = nil; error = "支払元を削除できませんでした。\(caught.localizedDescription)" }
     }
 
     func setRule(_ rule: KMCategoryLearningRule, enabled: Bool? = nil, categoryId: String? = nil, deleted: Bool? = nil) async {
@@ -67,13 +67,21 @@ private final class KMMasterManagementModel {
                 targetType: rule.targetType, normalizedName: rule.normalizedName,
                 disabled: enabled.map { !$0 }, deleted: deleted, categoryId: categoryId))
             try await reload(); message = "分類ルールを保存しました。"
-        } catch let caught { error = "分類ルールを保存できませんでした。\(caught.localizedDescription)" }
+        } catch let caught { message = nil; error = "分類ルールを保存できませんでした。\(caught.localizedDescription)" }
+    }
+
+    func undoDeleteRule(_ rule: KMCategoryLearningRule) async {
+        guard let repositories else { return }
+        do {
+            try await repositories.categoryLearning.resetCategoryRuleOverride(targetType: rule.targetType, normalizedName: rule.normalizedName)
+            try await reload(); message = "分類ルールの削除を取り消しました。"
+        } catch let caught { message = nil; error = "分類ルールの削除を取り消せませんでした。\(caught.localizedDescription)" }
     }
 
     func resetRules() async {
         guard let repositories else { return }
         do { try await repositories.categoryLearning.resetCategoryRuleOverrides(); try await reload(); message = "分類ルールへの変更をリセットしました。" }
-        catch let caught { error = "分類ルールをリセットできませんでした。\(caught.localizedDescription)" }
+        catch let caught { message = nil; error = "分類ルールをリセットできませんでした。\(caught.localizedDescription)" }
     }
 }
 
@@ -251,7 +259,10 @@ struct KMMasterManagementView: View {
             detailRow("状態", category.hidden ? "非表示" : "表示中")
             detailRow("使われている記録", "\(category.usageCount)件")
             secondaryButton(category.hidden ? "カテゴリを表示する" : "カテゴリを非表示にする", id: "masters.category.visibility") {
-                Task { await model.setHidden(category); try? await model.reload(); selectedCategory = model.categories.first { $0.id == category.id } }
+                Task {
+                    await model.setHidden(category)
+                    if model.error == nil { selectedCategory = model.categories.first { $0.id == category.id } }
+                }
             }
             if category.usageCount > 0 {
                 Text("このカテゴリには記録があります。履歴を残すため削除できません。")
@@ -330,7 +341,11 @@ struct KMMasterManagementView: View {
             detailRow("状態", account.closed ? "利用終了" : "利用中")
             detailRow("記録", "\(model.accountUsageCounts[account.id, default: 0])件")
             secondaryButton(account.closed ? "利用を再開する" : "利用終了", id: "masters.account.close") {
-                var value = account; value.closed.toggle(); Task { await model.saveAccount(value, isNew: false); try? await model.reload(); selectedAccount = model.accounts.first { $0.id == account.id } }
+                var value = account; value.closed.toggle()
+                Task {
+                    await model.saveAccount(value, isNew: false)
+                    if model.error == nil { selectedAccount = model.accounts.first { $0.id == account.id } }
+                }
             }
             if account.balanceYen == 0 && model.accountUsageCounts[account.id, default: 0] == 0 {
                 secondaryButton("完全に削除する", id: "masters.account.delete", role: .destructive) { confirmingAccountDelete = true }
@@ -396,7 +411,7 @@ struct KMMasterManagementView: View {
             }
             if rule.deleted {
                 secondaryButton("削除を取り消す", id: "masters.rule.undo.\(rule.id)") {
-                    Task { guard let repositories else { return }; try? await repositories.categoryLearning.resetCategoryRuleOverride(targetType: rule.targetType, normalizedName: rule.normalizedName); try? await model.reload() }
+                    Task { await model.undoDeleteRule(rule) }
                 }
             } else {
                 secondaryButton("削除する", id: "masters.rule.delete.\(rule.id)", role: .destructive) {

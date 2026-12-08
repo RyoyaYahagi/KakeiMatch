@@ -5,7 +5,7 @@ import {
   getAppleRootCaG3Der,
   sha256Fingerprint,
 } from './storekit-certs';
-import { verifyStoreKitTransactionJws } from './storekit-jws';
+import { verifyStoreKitJws, verifyStoreKitTransactionJws } from './storekit-jws';
 import {
   buildStoreKitChainFixture,
   buildStoreKitJwsFixture,
@@ -150,6 +150,81 @@ describe('StoreKit JWS verification', () => {
         testTrustAnchor: fixture.trustAnchorDER,
       }),
     ).rejects.toThrow('future_signed_date');
+  });
+
+  it('accepts a JWS signed while the leaf certificate was valid even after it expires at now', async () => {
+    const chain = await buildStoreKitChainFixture({ expiredLeaf: true });
+    const signedDate = new Date('2029-12-01T00:00:00.000Z').getTime();
+    const fixture = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: { signedDate },
+    });
+
+    await expect(
+      verifyStoreKitJws(fixture.jws, {
+        now: storeKitTestNow,
+        testTrustAnchor: fixture.trustAnchorDER,
+      }),
+    ).resolves.toMatchObject({ signedDate });
+
+    await expect(
+      verifyStoreKitTransactionJws(fixture.jws, {
+        now: storeKitTestNow,
+        testTrustAnchor: fixture.trustAnchorDER,
+      }),
+    ).resolves.toMatchObject({ signedDateMs: signedDate });
+  });
+
+  it('rejects a JWS whose signedDate predates certificate notBefore even when now is within validity', async () => {
+    const chain = await buildStoreKitChainFixture();
+    const fixture = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: { signedDate: new Date('2028-12-31T23:59:59.000Z').getTime() },
+    });
+
+    await expect(
+      verifyStoreKitTransactionJws(fixture.jws, {
+        now: storeKitTestNow,
+        testTrustAnchor: fixture.trustAnchorDER,
+      }),
+    ).rejects.toThrow('certificate_expired');
+  });
+
+  it('rejects a JWS whose signedDate is after leaf certificate expiry', async () => {
+    const chain = await buildStoreKitChainFixture({ expiredLeaf: true });
+    const fixture = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: { signedDate: storeKitTestNow.getTime() },
+    });
+
+    await expect(
+      verifyStoreKitTransactionJws(fixture.jws, {
+        now: storeKitTestNow,
+        testTrustAnchor: fixture.trustAnchorDER,
+      }),
+    ).rejects.toThrow('certificate_expired');
+  });
+
+  it('falls back to now for certificate validity when a generic JWS payload omits signedDate', async () => {
+    const chain = await buildStoreKitChainFixture({ expiredLeaf: true });
+    const fixture = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: { signedDate: undefined },
+    });
+
+    await expect(
+      verifyStoreKitJws(fixture.jws, {
+        now: new Date('2029-12-01T00:00:00.000Z'),
+        testTrustAnchor: fixture.trustAnchorDER,
+      }),
+    ).resolves.toMatchObject({ originalTransactionId: '1000000000000001' });
+
+    await expect(
+      verifyStoreKitJws(fixture.jws, {
+        now: storeKitTestNow,
+        testTrustAnchor: fixture.trustAnchorDER,
+      }),
+    ).rejects.toThrow('certificate_expired');
   });
 
   it('rejects non-auto-renewable transactions and wrong bundleId', async () => {
