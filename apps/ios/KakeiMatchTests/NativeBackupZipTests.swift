@@ -214,4 +214,79 @@ import ZIPFoundation
         #expect(throws: KMZipArchive.Failure.self) { _ = try KMZipArchive.read(zip, maxEntries: 10, maxEntry: 4, maxTotal: 100) }
         #expect(throws: KMZipArchive.Failure.self) { _ = try KMZipArchive.read(zip, maxEntries: 10, maxEntry: 100, maxTotal: 7) }
     }
+
+    @Test func dictionaryUniqueKeysHelperThrowsOnDuplicate() throws {
+        let valid = try Dictionary(kmUniqueKeysWithValues: [("a", 1), ("b", 2)], onDuplicate: KMPortableBackup.invalid())
+        #expect(valid == ["a": 1, "b": 2])
+        #expect(throws: KMPortableBackup.invalid()) {
+            _ = try Dictionary(kmUniqueKeysWithValues: [("a", 1), ("a", 2)], onDuplicate: KMPortableBackup.invalid())
+        }
+    }
+
+    @Test func duplicateReceiptDraftIdsInDatabaseThrowInvalidDataInsteadOfCrashing() throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let db = try KMStoreDatabase(url: directory.appendingPathComponent("household.sqlite"))
+        let draft = KMLocalRecord(
+            id: "dup-draft",
+            kind: .receiptMetadata,
+            value: KMReceiptDraft(
+                merchant: "合成店", purchasedDate: "2026-10-14", purchasedTime: nil,
+                totalAmountText: "500", categoryId: "food", accountId: "cash",
+                items: [], adjustments: [], taxAmountText: "", memo: nil,
+                excludedFromSpending: false, taxes: nil),
+            updatedAt: Date(timeIntervalSince1970: 1_792_000_000))
+        let payload = try KMJSON.encoder().encode(draft)
+        try db.sql.execute("INSERT INTO objects(collection,id,ordinal,json) VALUES('receipt-drafts','row-1',0,?)", [.blob(payload)])
+        try db.sql.execute("INSERT INTO objects(collection,id,ordinal,json) VALUES('receipt-drafts','row-2',1,?)", [.blob(payload)])
+        #expect(throws: KMDataError.invalidData("端末DBの下書き記録が重複しています。")) {
+            _ = try db.load()
+        }
+    }
+
+    @Test func duplicateArtifactIdsInNativeBackupThrowInvalidDataInsteadOfCrashing() async throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try await makeSource(in: directory)
+        let output = try await source.exportNativeBackup(); defer { try? FileManager.default.removeItem(at: output) }
+        let good = try Data(contentsOf: output)
+        var parts = try files(good)
+        let databaseIndex = try #require(parts.firstIndex { $0.0 == "household.sqlite" })
+
+        let sqliteURL = directory.appendingPathComponent("tampered.sqlite")
+        try parts[databaseIndex].1.write(to: sqliteURL)
+        do {
+            let sql = try KMSQLite(url: sqliteURL)
+            let row = try #require(try sql.rows("SELECT id,metadata,payload FROM artifacts ORDER BY id LIMIT 1").first)
+            let artifactId = try row.required("id")
+            let metadata = try #require(row.data("metadata"))
+            let payload = try #require(row.data("payload"))
+            // Rebuild artifacts without a PRIMARY KEY and keep one row so importNativeBackup's
+            // re-insert produces two rows with the same ID matching backup.artifacts.count (2).
+            try sql.transaction {
+                try sql.execute("DROP TABLE artifacts")
+                try sql.execute("CREATE TABLE artifacts (id TEXT NOT NULL, metadata BLOB NOT NULL, payload BLOB NOT NULL)")
+                try sql.execute("INSERT INTO artifacts(id,metadata,payload) VALUES(?,?,?)",
+                    [.text(artifactId), .blob(metadata), .blob(payload)])
+            }
+        }
+        let tamperedDB = try Data(contentsOf: sqliteURL)
+        parts[databaseIndex].1 = tamperedDB
+        parts = try editManifest(parts) { manifest in
+            var rows = manifest["entries"] as? [[String: Any]] ?? []
+            if let index = rows.firstIndex(where: { $0["path"] as? String == "household.sqlite" }) {
+                rows[index]["size"] = tamperedDB.count
+                rows[index]["sha256"] = hex(tamperedDB)
+            }
+            manifest["entries"] = rows
+        }
+        let tamperedURL = directory.appendingPathComponent("duplicate-artifacts.kmib")
+        try KMZipArchive.write(parts).write(to: tamperedURL)
+
+        let target = try KMSQLiteStore(directory: directory.appendingPathComponent("target"))
+        try await seed(target)
+        let profileBefore = try target.profile()
+        await #expect(throws: KMDataError.invalidData("バックアップ内の原本IDが重複しています。")) {
+            try await target.importBackup(from: tamperedURL)
+        }
+        #expect(try target.profile().current == profileBefore.current)
+    }
 }

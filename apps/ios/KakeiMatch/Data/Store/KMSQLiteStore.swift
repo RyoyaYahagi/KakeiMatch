@@ -190,7 +190,10 @@ import Foundation
             guard actualArtifacts.count == backup.artifacts.count else {
                 throw KMDataError.invalidData("バックアップ内の原本件数とSQLiteの原本件数が一致しません。")
             }
-            let expected = Dictionary(uniqueKeysWithValues: actualArtifacts.map { ($0.0, $0.1) })
+            let expected = try Dictionary(
+                kmUniqueKeysWithValues: actualArtifacts.map { ($0.0, $0.1) },
+                onDuplicate: KMDataError.invalidData("バックアップ内の原本IDが重複しています。")
+            )
             for (path, bytes) in backup.artifacts {
                 guard let encoded = path.split(separator: "/").last,
                       let artifactId = Self.decodeArtifactPath(String(encoded)), expected[artifactId] == bytes else {

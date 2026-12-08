@@ -138,9 +138,12 @@ enum KMReconciliationEngine {
                     let tolerance = max(KMJSNumber(amountTolerance), KMJSNumber(statement.amountYen) * amountRatio)
                     guard KMJSNumber(delta) <= tolerance else { continue }
                     let statementMerchant = normalizeMerchant(statement.merchant)
+                    let receiptMerchant = normalizeMerchant(receipt.merchant)
                     let merchantAutoSimilarity = similarityNumber(statementMerchant, receipt.merchant)
                     let similarity = similarityNumber(statementMerchant, receipt.merchant, forReview: true)
-                    let alias = aliases.contains(aliasKey(statement.merchant, receipt.merchant))
+                    // Ignore alias keys when either normalized merchant is empty so legacy empty-key aliases cannot false-match.
+                    let alias = !statementMerchant.isEmpty && !receiptMerchant.isEmpty
+                        && aliases.contains(aliasKey(statement.merchant, receipt.merchant))
                     let sameSource = preferredAccountIds[statement.id]?.contains(receipt.actualAccountId) ?? false
                     let uniqueExactAmountPair = delta == 0
                         && exactCount(receiptAmountCounts, day: sday, amount: statement.amountYen) == 1
