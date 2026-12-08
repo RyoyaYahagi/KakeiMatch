@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `reconciliation_resolution_user_same_expense_receipt_unique` ON `reconciliation_resolution` (`user_id`,`receipt_id`) WHERE resolution = 'same_expense' and receipt_id is not null;

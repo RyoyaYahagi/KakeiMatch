@@ -308,6 +308,7 @@ export const reconciliationResolution = sqliteTable("reconciliation_resolution",
   foreignKey({ columns: [table.runId, table.userId], foreignColumns: [reconciliationRun.id, reconciliationRun.userId] }).onDelete("cascade"),
   foreignKey({ columns: [table.userId, table.receiptId], foreignColumns: [receipt.ownerUserId, receipt.id] }).onDelete("cascade"),
   uniqueIndex("reconciliation_resolution_user_statement_unique").on(table.userId, table.statementTransactionId),
+  uniqueIndex("reconciliation_resolution_user_same_expense_receipt_unique").on(table.userId, table.receiptId).where(sql`resolution = 'same_expense' and receipt_id is not null`),
   index("reconciliation_resolution_user_apply_idx").on(table.userId, table.applyStatus),
 ]);
 

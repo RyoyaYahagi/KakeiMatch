@@ -95,6 +95,7 @@ describe("global AI guardrail configuration", () => {
 
   it("preserves an open Jev pause for both upstreams when the circuit is split", () => {
     const db = new DatabaseSync(":memory:");
+    db.exec("PRAGMA foreign_keys = ON");
     for (const name of ["0001_auth.sql", "0002_entitlements_usage.sql", "0003_receipt_ai_flows.sql", "0004_ai_provider_costs.sql", "0005_ai_global_guardrails.sql"])
       db.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
     db.prepare("INSERT INTO ai_provider_circuits(provider,opened_at,reason) VALUES ('jev', 50, 'unknown_metering')").run();
