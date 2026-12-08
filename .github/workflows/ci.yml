@@ -114,13 +114,53 @@ jobs:
       - name: Test the admin screen with synthetic data
         if: steps.changes.outputs.run_worker == 'true'
         working-directory: workers/ai-gateway
-        env:
-          ADMIN_E2E_URL: http://127.0.0.1:5199
         run: |
-          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 5199 --strictPort > "$RUNNER_TEMP/kakeimatch-gateway.log" 2>&1 &
+          set -euo pipefail
+          # Allocate a free ephemeral port so parallel runs on a shared self-hosted runner do not collide.
+          port=$(node --input-type=module -e '
+            import net from "node:net";
+            const server = net.createServer();
+            server.listen(0, "127.0.0.1", () => {
+              console.log(server.address().port);
+              server.close();
+            });
+          ')
+          test -n "$port"
+          export ADMIN_E2E_URL="http://127.0.0.1:${port}"
+          # Run vite preview in its own session/process group so cleanup terminates child workers too.
+          setsid ./node_modules/.bin/vite preview --host 127.0.0.1 --port "$port" --strictPort > "$RUNNER_TEMP/kakeimatch-gateway.log" 2>&1 &
           gateway_pid=$!
-          trap 'kill "$gateway_pid" 2>/dev/null || true' EXIT
-          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 "$ADMIN_E2E_URL/api/native/config" > /dev/null
+          cleanup() {
+            kill -TERM -- "-$gateway_pid" 2>/dev/null || kill -TERM "$gateway_pid" 2>/dev/null || true
+            for _ in $(seq 1 10); do
+              kill -0 -- "-$gateway_pid" 2>/dev/null || break
+              sleep 0.2
+            done
+            kill -KILL -- "-$gateway_pid" 2>/dev/null || kill -KILL "$gateway_pid" 2>/dev/null || true
+            wait "$gateway_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          # Verify our own preview process is still alive so we never test against another run's server.
+          ready=false
+          for _ in $(seq 1 30); do
+            if ! kill -0 "$gateway_pid" 2>/dev/null; then
+              echo "vite preview exited before becoming ready" >&2
+              cat "$RUNNER_TEMP/kakeimatch-gateway.log" >&2 || true
+              exit 1
+            fi
+            if curl --fail --silent --max-time 2 "$ADMIN_E2E_URL/api/native/config" > /dev/null 2>&1; then
+              if kill -0 "$gateway_pid" 2>/dev/null; then
+                ready=true
+                break
+              fi
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "true" ]; then
+            echo "vite preview did not become ready in time" >&2
+            cat "$RUNNER_TEMP/kakeimatch-gateway.log" >&2 || true
+            exit 1
+          fi
           timeout --signal=TERM --kill-after=10s 240s node test/admin-e2e.mjs
       - name: Upload Gateway preview logs
         if: failure() && steps.changes.outputs.run_worker == 'true'
