@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   APPLE_ROOT_CA_G3_DER,
   APPLE_ROOT_CA_G3_SHA256,
@@ -6,13 +6,19 @@ import {
   sha256Fingerprint,
 } from './storekit-certs';
 import { verifyStoreKitJws, verifyStoreKitTransactionJws } from './storekit-jws';
+import { clearStoreKitOcspCache } from './storekit-ocsp';
 import {
   buildStoreKitChainFixture,
   buildStoreKitJwsFixture,
+  buildSyntheticOcspResponse,
   storeKitTestNow,
 } from './test-support/storekit-fixture';
 
 describe('StoreKit JWS verification', () => {
+  beforeEach(() => {
+    clearStoreKitOcspCache();
+  });
+
   it('verifies the embedded Apple Root CA - G3 SHA-256 fingerprint', async () => {
     expect(await sha256Fingerprint(APPLE_ROOT_CA_G3_DER)).toBe(APPLE_ROOT_CA_G3_SHA256);
     expect(await getAppleRootCaG3Der()).toBe(APPLE_ROOT_CA_G3_DER);
@@ -247,5 +253,289 @@ describe('StoreKit JWS verification', () => {
         testTrustAnchor: wrongBundle.trustAnchorDER,
       }),
     ).rejects.toThrow('invalid_bundle_id');
+  });
+
+  describe('OCSP revocation checks', () => {
+    const leafOcspUrl = 'http://ocsp.example.test/leaf';
+    const interOcspUrl = 'http://ocsp.example.test/intermediate';
+
+    it('accepts a JWS when OCSP reports good for both leaf and intermediate (delegated responder) and caches the result', async () => {
+      const chain = await buildStoreKitChainFixture({
+        leafOcspUrl,
+        intermediateOcspUrl: interOcspUrl,
+      });
+      const fixture = await buildStoreKitJwsFixture({ chain });
+
+      const leafResp = await buildSyntheticOcspResponse({
+        certDER: chain.leafDER,
+        issuerDER: chain.intermediateDER,
+        issuerPrivateKey: chain.intermediatePrivateKey,
+        status: 'good',
+        now: fixture.now,
+        useDelegatedResponder: true,
+      });
+      const interResp = await buildSyntheticOcspResponse({
+        certDER: chain.intermediateDER,
+        issuerDER: chain.rootDER,
+        issuerPrivateKey: chain.rootPrivateKey,
+        status: 'good',
+        now: fixture.now,
+        useDelegatedResponder: true,
+      });
+
+      const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === leafOcspUrl) return new Response(leafResp.slice().buffer, { status: 200 });
+        if (url === interOcspUrl) return new Response(interResp.slice().buffer, { status: 200 });
+        return new Response(null, { status: 404 });
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyStoreKitTransactionJws(fixture.jws, {
+          now: fixture.now,
+          testTrustAnchor: fixture.trustAnchorDER,
+          revocation: { enabled: true, fetch: mockFetch },
+        }),
+      ).resolves.toMatchObject({ originalTransactionId: '1000000000000001' });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+
+      // Second verification with the same chain should hit the in-memory OCSP cache.
+      await expect(
+        verifyStoreKitTransactionJws(fixture.jws, {
+          now: fixture.now,
+          testTrustAnchor: fixture.trustAnchorDER,
+          revocation: { enabled: true, fetch: mockFetch },
+        }),
+      ).resolves.toMatchObject({ originalTransactionId: '1000000000000001' });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects a JWS when the leaf certificate is revoked (fail-closed even under fail-open fetch policy)', async () => {
+      const chain = await buildStoreKitChainFixture({
+        leafOcspUrl,
+        intermediateOcspUrl: interOcspUrl,
+      });
+      const fixture = await buildStoreKitJwsFixture({ chain });
+
+      const leafResp = await buildSyntheticOcspResponse({
+        certDER: chain.leafDER,
+        issuerDER: chain.intermediateDER,
+        issuerPrivateKey: chain.intermediatePrivateKey,
+        status: 'revoked',
+        now: fixture.now,
+        useDelegatedResponder: true,
+      });
+      const interResp = await buildSyntheticOcspResponse({
+        certDER: chain.intermediateDER,
+        issuerDER: chain.rootDER,
+        issuerPrivateKey: chain.rootPrivateKey,
+        status: 'good',
+        now: fixture.now,
+      });
+
+      const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === leafOcspUrl) return new Response(leafResp.slice().buffer, { status: 200 });
+        if (url === interOcspUrl) return new Response(interResp.slice().buffer, { status: 200 });
+        return new Response(null, { status: 404 });
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyStoreKitTransactionJws(fixture.jws, {
+          now: fixture.now,
+          testTrustAnchor: fixture.trustAnchorDER,
+          revocation: { enabled: true, onFetchError: 'fail-open', fetch: mockFetch },
+        }),
+      ).rejects.toThrow('certificate_revoked');
+    });
+
+    it('rejects a JWS when the intermediate certificate is revoked', async () => {
+      const chain = await buildStoreKitChainFixture({
+        leafOcspUrl,
+        intermediateOcspUrl: interOcspUrl,
+      });
+      const fixture = await buildStoreKitJwsFixture({ chain });
+
+      const leafResp = await buildSyntheticOcspResponse({
+        certDER: chain.leafDER,
+        issuerDER: chain.intermediateDER,
+        issuerPrivateKey: chain.intermediatePrivateKey,
+        status: 'good',
+        now: fixture.now,
+      });
+      const interResp = await buildSyntheticOcspResponse({
+        certDER: chain.intermediateDER,
+        issuerDER: chain.rootDER,
+        issuerPrivateKey: chain.rootPrivateKey,
+        status: 'revoked',
+        now: fixture.now,
+      });
+
+      const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === leafOcspUrl) return new Response(leafResp.slice().buffer, { status: 200 });
+        if (url === interOcspUrl) return new Response(interResp.slice().buffer, { status: 200 });
+        return new Response(null, { status: 404 });
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyStoreKitTransactionJws(fixture.jws, {
+          now: fixture.now,
+          testTrustAnchor: fixture.trustAnchorDER,
+          revocation: { enabled: true, fetch: mockFetch },
+        }),
+      ).rejects.toThrow('certificate_revoked');
+    });
+
+    it('rejects a JWS when OCSP reports unknown status', async () => {
+      const chain = await buildStoreKitChainFixture({
+        leafOcspUrl,
+        intermediateOcspUrl: interOcspUrl,
+      });
+      const fixture = await buildStoreKitJwsFixture({ chain });
+
+      const leafResp = await buildSyntheticOcspResponse({
+        certDER: chain.leafDER,
+        issuerDER: chain.intermediateDER,
+        issuerPrivateKey: chain.intermediatePrivateKey,
+        status: 'unknown',
+        now: fixture.now,
+      });
+      const interResp = await buildSyntheticOcspResponse({
+        certDER: chain.intermediateDER,
+        issuerDER: chain.rootDER,
+        issuerPrivateKey: chain.rootPrivateKey,
+        status: 'good',
+        now: fixture.now,
+      });
+
+      const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === leafOcspUrl) return new Response(leafResp.slice().buffer, { status: 200 });
+        if (url === interOcspUrl) return new Response(interResp.slice().buffer, { status: 200 });
+        return new Response(null, { status: 404 });
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyStoreKitTransactionJws(fixture.jws, {
+          now: fixture.now,
+          testTrustAnchor: fixture.trustAnchorDER,
+          revocation: { enabled: true, fetch: mockFetch },
+        }),
+      ).rejects.toThrow('certificate_status_unknown');
+    });
+
+    it('honors fail-open (default) vs fail-closed when OCSP responder fetch fails', async () => {
+      const chain = await buildStoreKitChainFixture({
+        leafOcspUrl,
+        intermediateOcspUrl: interOcspUrl,
+      });
+      const fixture = await buildStoreKitJwsFixture({ chain });
+
+      const failingFetch = vi.fn(async () => {
+        throw new Error('network down');
+      }) as unknown as typeof fetch;
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      try {
+        await expect(
+          verifyStoreKitTransactionJws(fixture.jws, {
+            now: fixture.now,
+            testTrustAnchor: fixture.trustAnchorDER,
+            revocation: { enabled: true, fetch: failingFetch },
+          }),
+        ).resolves.toMatchObject({ originalTransactionId: '1000000000000001' });
+        expect(warnSpy).toHaveBeenCalled();
+
+        await expect(
+          verifyStoreKitTransactionJws(fixture.jws, {
+            now: fixture.now,
+            testTrustAnchor: fixture.trustAnchorDER,
+            revocation: { enabled: true, onFetchError: 'fail-closed', fetch: failingFetch },
+          }),
+        ).rejects.toThrow('ocsp_fetch_failed');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('rejects tampered OCSP signature, missing OCSPSigning EKU, and stale nextUpdate under fail-closed', async () => {
+      const chain = await buildStoreKitChainFixture({
+        leafOcspUrl,
+        intermediateOcspUrl: interOcspUrl,
+      });
+      const fixture = await buildStoreKitJwsFixture({ chain });
+
+      const goodInter = await buildSyntheticOcspResponse({
+        certDER: chain.intermediateDER,
+        issuerDER: chain.rootDER,
+        issuerPrivateKey: chain.rootPrivateKey,
+        status: 'good',
+        now: fixture.now,
+      });
+
+      const tamperedLeaf = await buildSyntheticOcspResponse({
+        certDER: chain.leafDER,
+        issuerDER: chain.intermediateDER,
+        issuerPrivateKey: chain.intermediatePrivateKey,
+        status: 'good',
+        now: fixture.now,
+        tamperSignature: true,
+      });
+      const noEkuLeaf = await buildSyntheticOcspResponse({
+        certDER: chain.leafDER,
+        issuerDER: chain.intermediateDER,
+        issuerPrivateKey: chain.intermediatePrivateKey,
+        status: 'good',
+        now: fixture.now,
+        useDelegatedResponder: true,
+        includeOcspSigningEku: false,
+      });
+      const staleLeaf = await buildSyntheticOcspResponse({
+        certDER: chain.leafDER,
+        issuerDER: chain.intermediateDER,
+        issuerPrivateKey: chain.intermediatePrivateKey,
+        status: 'good',
+        now: fixture.now,
+        thisUpdate: new Date(fixture.now.getTime() - 3_600_000),
+        nextUpdate: new Date(fixture.now.getTime() - 120_000),
+      });
+
+      for (const badLeafResp of [tamperedLeaf, noEkuLeaf, staleLeaf]) {
+        clearStoreKitOcspCache();
+        const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === leafOcspUrl) return new Response(badLeafResp.slice().buffer, { status: 200 });
+          if (url === interOcspUrl) return new Response(goodInter.slice().buffer, { status: 200 });
+          return new Response(null, { status: 404 });
+        }) as unknown as typeof fetch;
+
+        await expect(
+          verifyStoreKitTransactionJws(fixture.jws, {
+            now: fixture.now,
+            testTrustAnchor: fixture.trustAnchorDER,
+            revocation: { enabled: true, onFetchError: 'fail-closed', fetch: mockFetch },
+          }),
+        ).rejects.toThrow('ocsp_invalid_response');
+      }
+    });
+
+    it('does not invoke OCSP fetch when JWS signature is invalid', async () => {
+      const chain = await buildStoreKitChainFixture({
+        leafOcspUrl,
+        intermediateOcspUrl: interOcspUrl,
+      });
+      const fixture = await buildStoreKitJwsFixture({ chain, tamperSignature: true });
+      const mockFetch = vi.fn() as unknown as typeof fetch;
+
+      await expect(
+        verifyStoreKitTransactionJws(fixture.jws, {
+          now: fixture.now,
+          testTrustAnchor: fixture.trustAnchorDER,
+          revocation: { enabled: true, fetch: mockFetch },
+        }),
+      ).rejects.toThrow('invalid_signature');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
   });
 });

@@ -4,11 +4,12 @@ import {
   STOREKIT_INTERMEDIATE_OID,
   STOREKIT_LEAF_OID,
 } from './storekit-certs';
+import { verifyStoreKitChainRevocation, type StoreKitOcspOptions } from './storekit-ocsp';
 
 // NOTE (S9 -> S10):
-// CRL / OCSP revocation checking is intentionally not implemented in S9.
-// Adding 'Production' to STOREKIT_ALLOWED_ENVIRONMENTS requires an S10 decision
-// on CRL / OCSP handling.
+// OCSP revocation checking (RFC 6960) runs by default for Apple Root CA - G3 chains.
+// Confirmed revocation fails closed; OCSP fetch/network errors default to fail-open
+// (configurable via options.revocation.onFetchError).
 
 export type StoreKitEnvironment = 'Sandbox' | 'Production';
 export type StoreKitOwnershipType = 'PURCHASED' | 'FAMILY_SHARED';
@@ -32,6 +33,8 @@ export interface VerifyStoreKitJwsOptions {
   expectedBundleId?: string;
   /** Trust-anchor injection is for synthetic unit tests only. No HTTP/binding can supply it. */
   testTrustAnchor?: Uint8Array;
+  /** OCSP revocation check options. Enabled by default when using Apple Root CA - G3. */
+  revocation?: StoreKitOcspOptions;
 }
 
 const DEFAULT_BUNDLE_ID = 'jp.kakeimatch.ios';
@@ -132,7 +135,8 @@ function optionalTimestampMs(value: unknown): number | null {
 /**
  * Verifies any StoreKit 2 / App Store Server Notifications V2 JWS signed by Apple's
  * StoreKit certificate chain (strict header allowlist, 3-cert x5c anchored to Apple Root CA - G3,
- * X.509 chain verification via app-attest.ts, StoreKit OIDs, and ECDSA signature verification).
+ * X.509 chain verification via app-attest.ts, StoreKit OIDs, ECDSA signature verification, and
+ * OCSP revocation checking for leaf/intermediate certificates).
  * Returns the decoded JSON payload object without assuming a specific payload schema.
  */
 export async function verifyStoreKitJws(
@@ -188,7 +192,7 @@ export async function verifyStoreKitJws(
     throw new Error('invalid_time');
   }
 
-  const [leaf, intermediate] = await verifyChain([x5cDer[0], x5cDer[1]], trustedRoot, certEvaluationDate);
+  const [leaf, intermediate, root] = await verifyChain([x5cDer[0], x5cDer[1]], trustedRoot, certEvaluationDate);
   if (!intermediate.getExtension(STOREKIT_INTERMEDIATE_OID)) {
     throw new Error('missing_intermediate_oid');
   }
@@ -218,6 +222,14 @@ export async function verifyStoreKitJws(
   );
   if (!validSignature) {
     throw new Error('invalid_signature');
+  }
+
+  // Run OCSP revocation checks only after signature verification so forged JWS payloads cannot
+  // trigger outbound subrequests. OCSP freshness is evaluated at `now`, leaving signedDate chain
+  // validity evaluation untouched.
+  const revocationEnabled = options.revocation?.enabled ?? options.testTrustAnchor === undefined;
+  if (revocationEnabled) {
+    await verifyStoreKitChainRevocation(leaf, intermediate, root, now, options.revocation);
   }
 
   return payload;
