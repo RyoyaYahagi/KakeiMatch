@@ -23,8 +23,12 @@ export class CircuitOpenError extends AiPausedError {}
  * upstreams that share provider='jev' metering, so they carry their own key and
  * scope events by the requested model.
  */
-export type CircuitScope = { key: string; model: string | null };
-export const providerCircuit = (provider: Provider): CircuitScope => ({ key: provider, model: null });
+export type CircuitScope = { key: string; model: string | null; excludeModel?: string };
+/** Classification runs on its own Gemini upstream; its failures must not pause receipt reading (and vice versa). */
+export const DECISIONS_MODEL = "gemini-decision-1";
+export const decisionsCircuit: CircuitScope = { key: "gemini:decisions", model: DECISIONS_MODEL };
+export const providerCircuit = (provider: Provider): CircuitScope =>
+  provider === "gemini" ? { key: provider, model: null, excludeModel: DECISIONS_MODEL } : { key: provider, model: null };
 export function guardrailConfig(raw: string | undefined): Guardrails {
   if (raw === undefined) return structuredClone(DEFAULT_GUARDRAILS);
   const decoded: unknown = JSON.parse(raw);
@@ -53,6 +57,19 @@ export function checkEmergencyStop(value: string | undefined): void {
   if (value === "true") throw new AiPausedError();
   throw new Error("invalid_guardrail_config");
 }
+// Per-image ceiling used instead of the base64 text length, which says nothing about what the model bills.
+// The configured request floor dominates this term for any realistic receipt photo.
+const IMAGE_TOKEN_CEILING = 4096;
+function inlineImages(payload: unknown): { count: number; chars: number } {
+  const input = payload && typeof payload === "object" ? (payload as { input?: unknown }).input : undefined;
+  let count = 0, chars = 0;
+  if (Array.isArray(input)) for (const part of input) {
+    if (part && typeof part === "object" && (part as { type?: unknown }).type === "image" && typeof (part as { data?: unknown }).data === "string") {
+      count += 1; chars += ((part as { data: string }).data).length;
+    }
+  }
+  return { count, chars };
+}
 export function requestReservation(provider: Provider, model: string, body: string, floor: number, now: number): number {
   // Alias estimates are explicit. Actual returned model/pricing still drives metering.
   const price = pricingFor(provider, provider === "jev" && model === "jev-latest" ? "jev-1.13.0" : model, now);
@@ -62,7 +79,8 @@ export function requestReservation(provider: Provider, model: string, body: stri
   const bytes = new TextEncoder().encode(body).byteLength;
   const payload: unknown = JSON.parse(body);
   const questions = provider === "jev" ? Object.keys((payload as { questions: object }).questions).length : 1;
-  const input = Math.ceil(bytes / 4) * Math.max(1, questions);
+  const images = inlineImages(payload);
+  const input = (Math.ceil((bytes - images.chars) / 4) + images.count * IMAGE_TOKEN_CEILING) * Math.max(1, questions);
   const generationConfig = payload && typeof payload === "object" && !Array.isArray(payload)
     ? (payload as { generation_config?: unknown }).generation_config : undefined;
   const configuredOutput = generationConfig && typeof generationConfig === "object" && !Array.isArray(generationConfig)
@@ -84,7 +102,7 @@ const failed = "(safe_error_code IN ('provider_timeout','invalid_provider_respon
 /** Opens the circuit for one upstream when recent failures or unknown metering reach their thresholds. */
 export function refreshCircuitStatement(db: Db, provider: Provider, scope: CircuitScope, limits: ProviderLimits, now: number): AccountD1Statement {
   // A scoped circuit counts only the events of its own upstream; events keep provider='jev'.
-  const scopeFilter = scope.model === null ? "" : " AND requested_model=?";
+  const scopeFilter = (scope.model === null ? "" : " AND requested_model=?") + (scope.excludeModel === undefined ? "" : " AND requested_model<>?");
   return db.prepare(`INSERT INTO ai_provider_circuits(provider,opened_at,reason,resumed_at)
     SELECT ?,?,CASE WHEN failures>=? THEN 'provider_failures' ELSE 'unknown_metering' END,0 FROM (
       SELECT COALESCE(SUM(CASE WHEN dispatched_at>=? AND ${failed} THEN 1 ELSE 0 END),0) AS failures,
@@ -92,7 +110,7 @@ export function refreshCircuitStatement(db: Db, provider: Provider, scope: Circu
       FROM ai_provider_cost_events WHERE provider=? AND dispatched_at>=?${scopeFilter} AND rowid>COALESCE((SELECT resumed_after_event FROM ai_provider_circuits WHERE provider=?),0)
     ) WHERE failures>=? OR unknowns>=?
     ON CONFLICT(provider) DO UPDATE SET opened_at=COALESCE(ai_provider_circuits.opened_at,excluded.opened_at),reason=COALESCE(ai_provider_circuits.reason,excluded.reason)`)
-    .bind(scope.key,now,limits.failureThreshold,now-FAILURE_WINDOW,now-UNKNOWN_WINDOW,now-STALE_SECONDS,provider,now-UNKNOWN_WINDOW,...(scope.model === null ? [] : [scope.model]),scope.key,limits.failureThreshold,limits.unknownThreshold);
+    .bind(scope.key,now,limits.failureThreshold,now-FAILURE_WINDOW,now-UNKNOWN_WINDOW,now-STALE_SECONDS,provider,now-UNKNOWN_WINDOW,...(scope.model === null ? [] : [scope.model]),...(scope.excludeModel === undefined ? [] : [scope.excludeModel]),scope.key,limits.failureThreshold,limits.unknownThreshold);
 }
 export type CostAdmission = { reservation: number; predicate: string; parameters: unknown[] };
 export async function costAdmission(db: Db, provider: Provider, model: string, body: string, now: number, config: Guardrails, emergencyStop?: string, scope: CircuitScope = providerCircuit(provider)): Promise<CostAdmission> {
