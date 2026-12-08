@@ -120,7 +120,7 @@ enum KMRedactionRules {
 
     private static let urlPattern = #"(?i)(?:https?://[^\s]+|(?:www\.)?[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.(?:jp|com|net|org|co|io)(?:/[^\s]*|\?[^\s]*))"#
     private static let emailPattern = #"(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}"#
-    private static let phonePattern = #"(?<!\d)(?:(?:\+81[ -]?\d|0\d{1,4})[ -]?(?:\(\s*\d{1,4}\s*\)[ -]*|\d{1,4}[ -])|\(\s*0\d{1,4}\s*\)[ -]*\d{1,4}[ -]*)\d{4}(?!\d)"#
+    private static let phonePattern = #"(?<!\d)(?:(?:\+81(?: ?- ?| )?\d|0\d{1,4})(?: ?- ?| )?(?:\(\s*\d{1,4}\s*\)[ -]*|\d{1,4}(?: ?- ?| ))|\(\s*0\d{1,4}\s*\)[ -]*\d{1,4}[ -]*)\d{4}(?!\d)"#
     private static let postalPattern = #"(?<!\d)\d{3}[-－]\d{4}(?!\d)"#
     private static let postalSymbolPattern = #"〒\s*(\d{7})(?!\d)"#
     private static let namePattern = #"((?:[^\s:：]+[ 　])?[^\s:：]+)[ 　]*([様殿])(?=\s|$)"#
@@ -194,14 +194,21 @@ enum KMRedactionRules {
         for lm in labelMatches {
             if lm.inlineRemainderCount > 0 {
                 let tok = line.tokens[lm.labelTokenEnd]
-                if let inlineRange = suffixRange(of: tok.rawRange, in: text, count: lm.inlineRemainderCount) {
-                    let inlineNorm = normalized(String(text[inlineRange]))
-                    if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
-                        let end = valueEnd(in: line.tokens, after: lm.labelTokenEnd, isExpiry: lm.isExpiry)
-                        found.append(inlineRange.lowerBound..<line.tokens[end].rawRange.upperBound)
-                    }
+                guard let inlineRange = suffixRange(of: tok.rawRange, in: text, count: lm.inlineRemainderCount) else {
+                    continue
                 }
-            } else if let rightIdx = firstValueTokenIndex(in: line, after: lm.labelTokenEnd, isExpiry: lm.isExpiry) {
+                let inlineNorm = normalized(String(text[inlineRange]))
+                if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
+                    let end = valueEnd(in: line.tokens, after: lm.labelTokenEnd, isExpiry: lm.isExpiry)
+                    found.append(inlineRange.lowerBound..<line.tokens[end].rawRange.upperBound)
+                    continue
+                }
+                // Trailing parenthetical notes or punctuation (e.g. "会員番号(代表):") leave the actual value in the next token.
+                if !isLabelAnnotationOrSymbolRemainder(inlineNorm) {
+                    continue
+                }
+            }
+            if let rightIdx = firstValueTokenIndex(in: line, after: lm.labelTokenEnd, isExpiry: lm.isExpiry) {
                 let end = valueEnd(in: line.tokens, after: rightIdx, isExpiry: lm.isExpiry)
                 found.append(line.tokens[rightIdx].rawRange.lowerBound..<line.tokens[end].rawRange.upperBound)
             }
@@ -358,20 +365,25 @@ enum KMRedactionRules {
                 if lm.inlineRemainderCount > 0 {
                     let tok = line.tokens[lm.labelTokenEnd]
                     let obs = observations[tok.obsIndex]
-                    if let inlineRange = suffixRange(of: tok.rawRange, in: obs.text, count: lm.inlineRemainderCount) {
-                        let inlineNorm = normalized(String(obs.text[inlineRange]))
-                        if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
-                            let end = valueEnd(in: line.tokens, after: lm.labelTokenEnd, isExpiry: lm.isExpiry)
-                            let rect = line.tokens[(lm.labelTokenEnd + 1)..<(end + 1)]
-                                .reduce(obs.boxForRange(inlineRange) ?? tok.rect) { $0.union($1.rect) }
-                            let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...end))
-                            maskRect(lineIdx, lm.labelRect.union(rect), observationLine: obsLine, rule: .labelInline)
-                            for idx in lm.labelTokenStart...end {
-                                maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
-                            }
-                        }
+                    guard let inlineRange = suffixRange(of: tok.rawRange, in: obs.text, count: lm.inlineRemainderCount) else {
+                        continue
                     }
-                    continue
+                    let inlineNorm = normalized(String(obs.text[inlineRange]))
+                    if isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry) {
+                        let end = valueEnd(in: line.tokens, after: lm.labelTokenEnd, isExpiry: lm.isExpiry)
+                        let rect = line.tokens[(lm.labelTokenEnd + 1)..<(end + 1)]
+                            .reduce(obs.boxForRange(inlineRange) ?? tok.rect) { $0.union($1.rect) }
+                        let obsLine = obsUnion(for: lineIdx, tokenIndices: Array(lm.labelTokenStart...end))
+                        maskRect(lineIdx, lm.labelRect.union(rect), observationLine: obsLine, rule: .labelInline)
+                        for idx in lm.labelTokenStart...end {
+                            maskedTokenIndices.insert(TokenID(line: lineIdx, token: idx))
+                        }
+                        continue
+                    }
+                    // Trailing parenthetical notes or punctuation (e.g. "会員番号(代表):") leave the actual value to the right or on adjacent lines.
+                    if !isLabelAnnotationOrSymbolRemainder(inlineNorm) {
+                        continue
+                    }
                 }
 
                 if let rightIdx = firstValueTokenIndex(in: line, after: lm.labelTokenEnd, isExpiry: lm.isExpiry) {
@@ -461,8 +473,17 @@ enum KMRedactionRules {
             if lineIdx + 1 < visualLines.count {
                 let nextLine = visualLines[lineIdx + 1]
                 let verticalGap = visualLines[lineIdx].minY - nextLine.maxY
+                func isEligibleForSplitCard(_ token: Token) -> Bool {
+                    !(allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
+                        && !(allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
+                }
                 if verticalGap <= 2.2 * max(visualLines[lineIdx].height, nextLine.height),
-                   let splitMatch = twoLineSplitCardSpan(top: tokens, bottom: nextLine.tokens) {
+                   let splitMatch = twoLineSplitCardSpan(
+                       top: tokens,
+                       bottom: nextLine.tokens,
+                       isTopEligible: { isEligibleForSplitCard(tokens[$0]) },
+                       isBottomEligible: { isEligibleForSplitCard(nextLine.tokens[$0]) }
+                   ) {
                     for tIdx in splitMatch.top { maskToken(lineIdx, tIdx, rule: .cardSplitTwoLines) }
                     for tIdx in splitMatch.bottom { maskToken(lineIdx + 1, tIdx, rule: .cardSplitTwoLines) }
                 }
@@ -911,6 +932,28 @@ enum KMRedactionRules {
         return text.contains(where: { $0.isNumber || $0 == "*" || $0 == "●" || $0 == "•" })
     }
 
+    private static func isLabelAnnotationOrSymbolRemainder(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let closingBracket: [Character: Character] = [
+            "(": ")", "[": "]", "【": "】", "「": "」", "『": "』", "〔": "〕",
+        ]
+        var expectedClose: Character?
+        for ch in text {
+            if let close = expectedClose {
+                if ch == close { expectedClose = nil }
+                continue
+            }
+            if let close = closingBracket[ch] {
+                expectedClose = close
+                continue
+            }
+            if ch.isLetter || ch.isNumber {
+                return false
+            }
+        }
+        return expectedClose == nil
+    }
+
     private static func isDateLike(_ text: String) -> Bool {
         let patterns = [
             #"^\d{2,4}[/.-]\d{1,2}[/.-]\d{1,2}$"#,
@@ -1172,11 +1215,21 @@ enum KMRedactionRules {
         return spans
     }
 
-    private static func twoLineSplitCardSpan(top: [Token], bottom: [Token]) -> (top: [Int], bottom: [Int])? {
-        let topBlocks = top.enumerated().filter { is4DigitBlock($0.element.normalizedText) }.map(\.offset)
-        let botBlocks = bottom.enumerated().filter { is4DigitBlock($0.element.normalizedText) }.map(\.offset)
+    private static func twoLineSplitCardSpan(
+        top: [Token],
+        bottom: [Token],
+        isTopEligible: (Int) -> Bool = { _ in true },
+        isBottomEligible: (Int) -> Bool = { _ in true }
+    ) -> (top: [Int], bottom: [Int])? {
+        let topBlocks = top.enumerated()
+            .filter { isTopEligible($0.offset) && is4DigitBlock($0.element.normalizedText) }
+            .map(\.offset)
+        let botBlocks = bottom.enumerated()
+            .filter { isBottomEligible($0.offset) && is4DigitBlock($0.element.normalizedText) }
+            .map(\.offset)
         guard topBlocks.count == 2, botBlocks.count == 2,
-              topBlocks[1] == topBlocks[0] + 1, botBlocks[1] == botBlocks[0] + 1 else {
+              topBlocks[1] == topBlocks[0] + 1, botBlocks[1] == botBlocks[0] + 1,
+              !top[topBlocks[1]].isColumnBreakBefore, !bottom[botBlocks[1]].isColumnBreakBefore else {
             return nil
         }
         let topRect = top[topBlocks[0]].rect.union(top[topBlocks[1]].rect)
@@ -1248,21 +1301,37 @@ enum KMRedactionRules {
     }
 
     /// Vision reads the hyphen of a thermal-printed number as any of these, and none of the digit rules look for them.
-    /// The first group also stands for a minus sign or a dash in prose, so each counts as a hyphen only between two digits;
+    /// The first group also stands for a minus sign or a dash in prose, so each counts as a hyphen only between
+    /// a digit or closing parenthesis on the left and a digit or opening parenthesis on the right (allowing one space);
     /// a discount ("−100") and a long-vowel mark in a word ("コーヒー") stay as printed.
     private static let hyphenLookalikes: Set<UInt32> = [0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212, 0xfe63, 0x30fc, 0xff70]
 
     /// Length-preserving (one scalar to one scalar, all in the BMP): callers map ranges between the raw and the normalized text.
     private static func normalized(_ text: String) -> String {
         let scalars = Array(text.unicodeScalars)
-        func isDigit(_ index: Int) -> Bool {
+        func isDigit(_ value: UInt32) -> Bool {
+            (0x30...0x39).contains(value) || (0xff10...0xff19).contains(value)
+        }
+        func isSpace(_ index: Int) -> Bool {
             guard scalars.indices.contains(index) else { return false }
             let value = scalars[index].value
-            return (0x30...0x39).contains(value) || (0xff10...0xff19).contains(value)
+            return value == 0x20 || value == 0x3000
+        }
+        func isHyphenLeft(_ index: Int) -> Bool {
+            let target = isSpace(index) ? index - 1 : index
+            guard scalars.indices.contains(target) else { return false }
+            let value = scalars[target].value
+            return isDigit(value) || value == 0x29 || value == 0xff09
+        }
+        func isHyphenRight(_ index: Int) -> Bool {
+            let target = isSpace(index) ? index + 1 : index
+            guard scalars.indices.contains(target) else { return false }
+            let value = scalars[target].value
+            return isDigit(value) || value == 0x28 || value == 0xff08
         }
         return String(String.UnicodeScalarView(scalars.enumerated().map { index, scalar in
             if scalar.value == 0x3000 { return Unicode.Scalar(0x20)! }
-            if hyphenLookalikes.contains(scalar.value), isDigit(index - 1), isDigit(index + 1) { return "-" }
+            if hyphenLookalikes.contains(scalar.value), isHyphenLeft(index - 1), isHyphenRight(index + 1) { return "-" }
             return (0xff01...0xff5e).contains(scalar.value) ? Unicode.Scalar(scalar.value - 0xfee0)! : scalar
         }))
     }
