@@ -211,7 +211,9 @@ final class KMNativeAuthModel {
             try await service.startGuest()
             response = try await service.submitStoreKitTransaction(jws: transaction.jwsRepresentation)
         }
-        await storeKit.finishTransaction(id: transaction.transactionID)
+        if response.synced {
+            await storeKit.finishTransaction(id: transaction.transactionID)
+        }
         return response
     }
 

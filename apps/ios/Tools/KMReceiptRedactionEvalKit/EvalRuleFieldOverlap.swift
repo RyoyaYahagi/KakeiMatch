@@ -9,22 +9,22 @@ import CoreGraphics
 /// the number of masks that carry the rule. A box whose ink the measurement cannot see (`EvalRegionInk.detectable`) counts nothing.
 enum EvalRuleFieldOverlap {
     static func counts(masks: [CGRect], rules: [Set<String>], fields: [(kind: String, box: CGRect)],
-                       luminance: EvalLuminance) -> [String: [String: Int]] {
+                       luminance: EvalLuminance, delta: Int = EvalInk.delta) -> [String: [String: Int]] {
         counts(masks: masks, rules: rules,
                fields: fields.map { (kind: $0.kind, box: EvalOrientedBox(rect: $0.box)) },
-               luminance: luminance)
+               luminance: luminance, delta: delta)
     }
 
     static func counts(masks: [CGRect], rules: [Set<String>], fields: [(kind: String, box: EvalOrientedBox)],
-                       luminance: EvalLuminance) -> [String: [String: Int]] {
+                       luminance: EvalLuminance, delta: Int = EvalInk.delta) -> [String: [String: Int]] {
         precondition(masks.count == rules.count, "every mask needs its rules")
         let blank = EvalInkMap(luminance: luminance, masks: [])
         // The ink of a box is the pixels at or below its threshold, as `EvalRegionInk.ink(_:)` counts them at Δ.
         let ranges: [(kind: String, box: EvalOrientedBox, region: EvalPixelRegion, threshold: Int)] = fields.compactMap { field in
             guard let region = EvalInkMap.rangePixelRegion(of: field.box, in: luminance) else { return nil }
             let profile = blank.profile(of: region)
-            guard profile.detectable(EvalInk.delta) else { return nil }
-            return (field.kind, field.box, region, profile.paper - profile.depth(EvalInk.delta))
+            guard profile.detectable(delta) else { return nil }
+            return (field.kind, field.box, region, profile.paper - profile.depth(delta))
         }
         var kindsByMask = [Set<String>](repeating: [], count: masks.count)
         for (index, mask) in masks.enumerated() {

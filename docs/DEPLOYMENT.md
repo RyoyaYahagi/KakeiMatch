@@ -18,7 +18,7 @@ Issue #39では本番route、D1、secretを準備・検証せず、本番deploy�
 
 カテゴリ分類はGemini Decisions API（`POST https://generativelanguage.googleapis.com/v1beta/decisions`）へ、コードで固定したモデル `gemini-decision-1` を指定して送ります。`workers/ai-gateway/cloudflare.config.ts` の `GEMINI_MODEL`（既定 `gemini-3.5-flash-lite`）は、レシート読み取りなどGemini Interactions APIを使う機能のモデルで、分類には効きません。本番Workerの既存 `GEMINI_API_KEY` が両方の機能で共有されるため、この変更に伴う新しいsecret登録はありません。Cloudflareの `kakeimatch` Workerで読み取り用Gemini keyが既に設定されていることを確認してください。分類のAPI要求が失敗した場合は他providerへ再送せず、分類を停止します。
 
-分類のGemini要求が失敗した場合は、既存のcircuit・metering制御に従って失敗を記録し、分類を停止します。Gemini circuitが開いている間はレシート読み取りと分類の両方を停止します。OpenCodeまたはOpenRouterへのfallbackはありません。旧 `0017_jev_upstream_circuits.sql` は過去のJev circuit記録を維持する履歴migrationであり、新Workerはその記録を参照しません。既存のJev/OpenCode/OpenRouter secretはこのWorkerの現在の設定と送信経路では使いません。運用者は他の対象で未使用と確認してからCloudflare secretを削除できます。Secretを操作する場合は現行 `cf cli search` と対象commandのhelpを確認し、値をsourceやコマンド引数へ書かないでください。
+分類のGemini要求が失敗した場合は、既存のcircuit・metering制御に従って失敗を記録し、分類を停止します。レシート読み取りと分類は別のcircuit（`gemini` と `gemini:decisions`）を持つため、一方が開いても他方は止まりません。`0024_gemini_decisions_circuit.sql` を、このWorkerを公開する前に適用してください。OpenCodeまたはOpenRouterへのfallbackはありません。旧 `0017_jev_upstream_circuits.sql` は過去のJev circuit記録を維持する履歴migrationであり、新Workerはその記録を参照しません。既存のJev/OpenCode/OpenRouter secretはこのWorkerの現在の設定と送信経路では使いません。運用者は他の対象で未使用と確認してからCloudflare secretを削除できます。Secretを操作する場合は現行 `cf cli search` と対象commandのhelpを確認し、値をsourceやコマンド引数へ書かないでください。
 
 ## ローカル開発と確認
 
