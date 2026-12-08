@@ -1,0 +1,172 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const writerMocks = vi.hoisted(() => ({
+  applyTransactionUpdates: vi.fn(),
+  findByImportedId: vi.fn(),
+  importNoReceipt: vi.fn(),
+}));
+
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/actual-reconciliation-writer", () => ({
+  createActualReconciliationWriter: () => ({
+    listOpenAccounts: async () => [{ id: "account-a", name: "テスト口座" }],
+    listExpenseCategories: async () => [{ id: "actual-cat-food", name: "食費" }],
+    applyTransactionUpdates: writerMocks.applyTransactionUpdates,
+    findByImportedId: writerMocks.findByImportedId,
+    importNoReceipt: writerMocks.importNoReceipt,
+  }),
+}));
+
+const directory = mkdtempSync(join(tmpdir(), "kakeimatch-review-actions-"));
+const databasePath = join(directory, "review-actions.sqlite");
+const testEnvironment = process.env as Record<string, string | undefined>;
+testEnvironment.NODE_ENV = "test";
+testEnvironment.APP_URL = "http://localhost:3000";
+testEnvironment.DATABASE_PATH = databasePath;
+testEnvironment.AUTH_SECRET = "test-only-auth-secret-at-least-32-characters-long";
+
+let sqlite: Database.Database;
+let repository: typeof import("./reconciliation-repository");
+let actions: typeof import("./reconciliation-review-actions");
+
+function insertStatement(id: string) {
+  const now = Date.now();
+  sqlite.prepare(`INSERT INTO statement_import (id,user_id,provider,storage_key,file_hash,encoding,header_signature,status,total_rows,imported_rows,duplicate_rows,excluded_rows,rejected_rows,created_at,completed_at)
+    VALUES (?,?,?,?,?,?,?,?,1,1,0,0,0,?,?)`).run(`import-${id}`, "user-a", "paypay", `key-${id}`, `hash-${id}`, "utf8", "synthetic", "complete", now, now);
+  sqlite.prepare(`INSERT INTO statement_transaction (id,import_id,user_id,provider,external_id,kind,used_date,used_time,posted_date,merchant,amount_yen,payment_method,source_fingerprint,duplicate_ordinal,created_at)
+    VALUES (?,?,?,?,?,'purchase','2026-09-01',NULL,NULL,?,1000,NULL,?,0,?)`).run(id, `import-${id}`, "user-a", "paypay", id, `人工店 ${id}`, id, now);
+}
+
+function insertReceipt(id: string) {
+  const now = Date.now();
+  sqlite.prepare("INSERT INTO receipt (id,owner_user_id,storage_key,content_type,file_size,created_at) VALUES (?,?,?,?,?,?)")
+    .run(id, "user-a", `key-${id}`, "image/jpeg", 20, now);
+  sqlite.prepare(`INSERT INTO receipt_registration (receipt_id,merchant,purchased_date,total_amount_yen,category_id,actual_account_id,status,imported_id,actual_transaction_id,updated_at,registered_at)
+    VALUES (?,?, '2026-09-01',1000,'food','account-a','registered',?,?,?,?)`)
+    .run(id, `人工店 ${id}`, `imported-${id}`, `actual-${id}`, now, now);
+}
+
+beforeAll(async () => {
+  repository = await import("./reconciliation-repository");
+  actions = await import("./reconciliation-review-actions");
+  sqlite = new Database(databasePath);
+  sqlite.pragma("foreign_keys = ON");
+  const now = Date.now();
+  sqlite.prepare("INSERT INTO user (id,name,email,email_verified,created_at,updated_at) VALUES (?,?,?,0,?,?)")
+    .run("user-a", "Synthetic A", "a@example.test", now, now);
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  writerMocks.applyTransactionUpdates.mockResolvedValue(undefined);
+  writerMocks.findByImportedId.mockResolvedValue(null);
+  writerMocks.importNoReceipt.mockImplementation(async (input: {
+    accountId: string; date: string; amountYen: number; merchant: string; categoryId: string; importedId: string;
+  }) => ({
+    id: `actual-${input.importedId}`,
+    importedId: input.importedId,
+    accountId: input.accountId,
+    date: input.date,
+    amountYen: input.amountYen,
+    payeeName: input.merchant,
+    categoryId: input.categoryId,
+    cleared: true,
+  }));
+});
+
+afterAll(() => {
+  sqlite?.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+describe("reconciliation review actions", () => {
+  it("allows confirmNoReceipt after a shared candidate receipt is linked by same_expense on another statement", async () => {
+    insertStatement("shared-no-receipt-1");
+    insertStatement("shared-no-receipt-2");
+    insertReceipt("shared-no-receipt-r1");
+    const runId = await repository.saveReconciliationRun({
+      userId: "user-a",
+      ruleVersion: "test-v1",
+      candidates: [
+        { statementTransactionId: "shared-no-receipt-1", receiptId: "shared-no-receipt-r1", rank: 1, score: 0.85, amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 0.8, reasons: ["amount_exact"] },
+        { statementTransactionId: "shared-no-receipt-2", receiptId: "shared-no-receipt-r1", rank: 1, score: 0.80, amountDeltaYen: 0, dateDistanceDays: 1, merchantSimilarity: 0.7, reasons: ["amount_exact"] },
+      ],
+      statementResults: [
+        { statementTransactionId: "shared-no-receipt-1", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+        { statementTransactionId: "shared-no-receipt-2", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+      ],
+      receiptResults: [
+        { receiptId: "shared-no-receipt-r1", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+      ],
+    });
+
+    await expect(actions.confirmNoReceipt({
+      userId: "user-a",
+      runId,
+      statementTransactionId: "shared-no-receipt-2",
+      categoryId: "food",
+      actualAccountId: "account-a",
+    })).rejects.toMatchObject({ code: "candidates_remaining", status: 409 });
+
+    await actions.confirmSameExpense({
+      userId: "user-a",
+      runId,
+      statementTransactionId: "shared-no-receipt-1",
+      receiptId: "shared-no-receipt-r1",
+    });
+
+    const result = await actions.confirmNoReceipt({
+      userId: "user-a",
+      runId,
+      statementTransactionId: "shared-no-receipt-2",
+      categoryId: "food",
+      actualAccountId: "account-a",
+    });
+    expect(result.status).toBe("applied");
+    expect(writerMocks.importNoReceipt).toHaveBeenCalledTimes(1);
+  });
+
+  it("maps reconciliation_receipt_already_used to 409 receipt_already_used in confirmSameExpense", async () => {
+    insertStatement("dup-action-1");
+    insertStatement("dup-action-2");
+    insertReceipt("dup-action-r1");
+    const runId = await repository.saveReconciliationRun({
+      userId: "user-a",
+      ruleVersion: "test-v1",
+      candidates: [
+        { statementTransactionId: "dup-action-1", receiptId: "dup-action-r1", rank: 1, score: 0.85, amountDeltaYen: 0, dateDistanceDays: 0, merchantSimilarity: 0.8, reasons: ["amount_exact"] },
+        { statementTransactionId: "dup-action-2", receiptId: "dup-action-r1", rank: 1, score: 0.80, amountDeltaYen: 0, dateDistanceDays: 1, merchantSimilarity: 0.7, reasons: ["amount_exact"] },
+      ],
+      statementResults: [
+        { statementTransactionId: "dup-action-1", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+        { statementTransactionId: "dup-action-2", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+      ],
+      receiptResults: [
+        { receiptId: "dup-action-r1", status: "needs_review", reasonCodes: ["candidate_requires_review"] },
+      ],
+    });
+
+    await actions.confirmSameExpense({
+      userId: "user-a",
+      runId,
+      statementTransactionId: "dup-action-1",
+      receiptId: "dup-action-r1",
+    });
+
+    const error = await actions.confirmSameExpense({
+      userId: "user-a",
+      runId,
+      statementTransactionId: "dup-action-2",
+      receiptId: "dup-action-r1",
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(actions.ReconciliationActionError);
+    expect(error).toMatchObject({
+      code: "receipt_already_used",
+      status: 409,
+    });
+  });
+});
