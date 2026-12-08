@@ -175,4 +175,43 @@ describe("reconciliation repository", () => {
       resolution: "same_expense", source: "user", receiptId: "receipt-dup-1", statementAmountYen: 1000,
     })).rejects.toThrow("reconciliation_receipt_already_used");
   });
+
+  it("enforces partial unique constraint in SQLite for duplicate same_expense receipt_id while allowing multiple no_receipt rows", async () => {
+    insertSource("user-a", "db-uniq-1");
+    insertSource("user-a", "db-uniq-2");
+    insertSource("user-a", "db-uniq-3");
+    insertSource("user-a", "db-uniq-4");
+    const runId = await repository.saveReconciliationRun({
+      userId: "user-a",
+      ruleVersion: "test-v1",
+      candidates: [],
+      statementResults: [
+        { statementTransactionId: "statement-db-uniq-1", status: "unmatched_statement", reasonCodes: ["no_candidate"] },
+        { statementTransactionId: "statement-db-uniq-2", status: "unmatched_statement", reasonCodes: ["no_candidate"] },
+        { statementTransactionId: "statement-db-uniq-3", status: "unmatched_statement", reasonCodes: ["no_candidate"] },
+        { statementTransactionId: "statement-db-uniq-4", status: "unmatched_statement", reasonCodes: ["no_candidate"] },
+      ],
+      receiptResults: [
+        { receiptId: "receipt-db-uniq-1", status: "unmatched_receipt", reasonCodes: ["no_candidate"] },
+      ],
+    });
+    const now = Date.now();
+    const insertResolution = sqlite.prepare(`
+      INSERT INTO reconciliation_resolution (
+        id, user_id, statement_transaction_id, run_id, resolution, source,
+        receipt_id, category_id, actual_account_id, imported_id, apply_status,
+        actual_transaction_id, statement_amount_yen, error_code, claim_token,
+        claim_expires_at, created_at, updated_at, applied_at
+      ) VALUES (?, ?, ?, ?, ?, 'user', ?, ?, ?, ?, 'pending', NULL, 1000, NULL, NULL, NULL, ?, ?, NULL)
+    `);
+
+    insertResolution.run("res-db-uniq-1", "user-a", "statement-db-uniq-1", runId, "same_expense", "receipt-db-uniq-1", null, null, null, now, now);
+    expect(() => {
+      insertResolution.run("res-db-uniq-2", "user-a", "statement-db-uniq-2", runId, "same_expense", "receipt-db-uniq-1", null, null, null, now, now);
+    }).toThrow(/UNIQUE constraint failed/);
+
+    insertResolution.run("res-db-uniq-3", "user-a", "statement-db-uniq-3", runId, "no_receipt", null, "food", "account-1", "kakeimatch:statement:statement-db-uniq-3", now, now);
+    insertResolution.run("res-db-uniq-4", "user-a", "statement-db-uniq-4", runId, "no_receipt", null, "food", "account-1", "kakeimatch:statement:statement-db-uniq-4", now, now);
+    expect(sqlite.prepare("SELECT count(*) AS count FROM reconciliation_resolution WHERE id IN ('res-db-uniq-3', 'res-db-uniq-4')").get()).toEqual({ count: 2 });
+  });
 });
