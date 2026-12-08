@@ -23,6 +23,8 @@ import Foundation
     private var cachedDatabase: KMStoreDatabase?
     private var cachedStore: KMInMemoryStore?
     private var cachedRevision: Int?
+    private var cachedReconciledSourceIds: (profileId: UUID, sourceIds: KMReconciledSourceIds?)?
+    private var cachedReconciledImpact: (profileId: UUID, revision: Int, impact: KMReconciledImportImpact?)?
     static func openDefault() throws -> KMSQLiteStore {
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         return try KMSQLiteStore(directory: base.appendingPathComponent("KakeiMatch", isDirectory: true))
@@ -64,6 +66,7 @@ import Foundation
     }
     private func discardCache() {
         cachedProfileId = nil; cachedDatabase = nil; cachedStore = nil; cachedRevision = nil
+        cachedReconciledSourceIds = nil; cachedReconciledImpact = nil
     }
     /// Return the published snapshot for `profileId`, reloading when the profile changed or another
     /// connection committed a newer revision. The caller must use a working copy before mutating.
@@ -239,6 +242,48 @@ import Foundation
         let db = try database()
         guard let manifest = try db.provenance("manifest.json"), let local = try db.provenance("local-data.json") else { return [] }
         return try KMBackupSchema.validate(manifest: manifest, local: local).1
+    }
+    func detectReconciledImportImpact() async -> KMReconciledImportImpact? {
+        do {
+            return try await serialized {
+                let profileId = try profile().current
+                let (db, store, revision) = try cachedSnapshot(profileId: profileId)
+                if let cached = cachedReconciledImpact, cached.profileId == profileId, cached.revision == revision {
+                    return cached.impact
+                }
+                guard KMReconciledImportDetector.needsProvenanceInspection(transactions: store.transactionValues) else {
+                    cachedReconciledImpact = (profileId, revision, nil)
+                    return nil
+                }
+                let sourceIds: KMReconciledSourceIds?
+                if let cached = cachedReconciledSourceIds, cached.profileId == profileId {
+                    sourceIds = cached.sourceIds
+                } else if try db.hasProvenance("actual-budget.zip"),
+                          let actualZIP = try db.provenance("actual-budget.zip") {
+                    let parsed = try KMActualImport.reconciledSourceIds(actualZIP: actualZIP)
+                    cachedReconciledSourceIds = (profileId, parsed)
+                    sourceIds = parsed
+                } else {
+                    cachedReconciledSourceIds = (profileId, nil)
+                    sourceIds = nil
+                }
+                guard let sourceIds else {
+                    cachedReconciledImpact = (profileId, revision, nil)
+                    return nil
+                }
+                let impact = KMReconciledImportDetector.detectImpact(
+                    profileId: profileId,
+                    transactions: store.transactionValues,
+                    reconciledRootIds: sourceIds.rootIds,
+                    reconciledSplitIds: sourceIds.splitIds
+                )
+                cachedReconciledImpact = (profileId, revision, impact)
+                return impact
+            }
+        } catch {
+            // Fail-safe: detection is read-only and must never block or disrupt existing flows.
+            return nil
+        }
     }
     private func cleanup(_ target: URL, after error: Error) throws -> Never {
         do { try FileManager.default.removeItem(at: target) }

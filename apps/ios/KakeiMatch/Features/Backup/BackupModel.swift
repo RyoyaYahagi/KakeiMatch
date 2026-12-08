@@ -6,6 +6,7 @@ import Observation
 /// The model never writes household data itself and never bypasses backup validation.
 @MainActor @Observable
 final class KMBackupModel {
+    private let noticeStore: KMReconciledImportNoticeStore
     private(set) var lastExportAt: Date?
     private(set) var canRestorePrevious = false
     private(set) var isLoading = true
@@ -14,17 +15,31 @@ final class KMBackupModel {
     private(set) var exportStatus: String?
     private(set) var importStatus: String?
     private(set) var previousStatus: String?
+    private(set) var reconciledImportImpact: KMReconciledImportImpact?
+
+    init(noticeStore: KMReconciledImportNoticeStore = KMReconciledImportNoticeStore()) {
+        self.noticeStore = noticeStore
+    }
+
+    var reconciledProtectionNoticeCopy: KMReconciledProtectionNoticeCopy? {
+        guard let impact = reconciledImportImpact else { return nil }
+        return .backup(affectedCount: impact.totalAffectedCount)
+    }
 
     func load(_ repositories: KMRepositories?) async {
         isLoading = true
         defer { isLoading = false }
-        guard let repositories else { return }
+        guard let repositories else {
+            reconciledImportImpact = nil
+            return
+        }
         do {
             lastExportAt = try await repositories.settings.settings().lastExportAt
             canRestorePrevious = hasPreviousProfile(repositories)
         } catch {
             exportStatus = "保存状況を確認できません。\(error.localizedDescription)"
         }
+        reconciledImportImpact = await repositories.localStore?.detectReconciledImportImpact()
     }
 
     /// Generates the backup and returns its file, which the screen hands straight to the share
@@ -76,6 +91,8 @@ final class KMBackupModel {
             try await store.importBackup(from: url)
             lastExportAt = (try? await repositories.settings.settings())?.lastExportAt
             canRestorePrevious = hasPreviousProfile(repositories)
+            noticeStore.clear()
+            reconciledImportImpact = await store.detectReconciledImportImpact()
             importStatus = KMBackupPresentation.restored
             return true
         } catch {
@@ -98,6 +115,8 @@ final class KMBackupModel {
             try await store.returnToPreviousProfile()
             lastExportAt = (try? await repositories.settings.settings())?.lastExportAt
             canRestorePrevious = hasPreviousProfile(repositories)
+            noticeStore.clear()
+            reconciledImportImpact = await store.detectReconciledImportImpact()
             previousStatus = KMBackupPresentation.previousRestored
             return true
         } catch {

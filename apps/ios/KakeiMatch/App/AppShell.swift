@@ -8,6 +8,7 @@ struct AppShell: View {
     @State private var entryInitialValues: KMEntryInitialValues?
     @State private var budgetRouteMonth: KMYearMonth?
     @State private var settingsAccountsRoute = false
+    @State private var settingsBackupRoute = false
     @State private var recordsSearchInitialDraft: KMRecordsSearchDraft?
     @State private var recordsRefreshToken = 0
     @State private var deletionNotice = KMDeletionNoticeModel()
@@ -69,6 +70,8 @@ struct AppShell: View {
                                     switch tab {
                                     case .home: HomeView(onNavigate: { tab = $0 }, onOpenBudget: { month in
                                         budgetRouteMonth = month
+                                        settingsAccountsRoute = false
+                                        settingsBackupRoute = false
                                         tab = .settings
                                     }, onOpenCategorySearch: { month, categoryId in
                                         recordsSearchInitialDraft = KMRecordsSearchDraft.forCategory(categoryId, in: month)
@@ -80,16 +83,28 @@ struct AppShell: View {
                                     case .records: RecordsView(refreshToken: recordsRefreshToken,
                                         initialSearch: recordsSearchInitialDraft,
                                         onConsumeInitialSearch: { recordsSearchInitialDraft = nil },
-                                        onOpenAccounts: { settingsAccountsRoute = true; tab = .settings },
+                                        onOpenAccounts: {
+                                            budgetRouteMonth = nil
+                                            settingsBackupRoute = false
+                                            settingsAccountsRoute = true
+                                            tab = .settings
+                                        },
                                         onDeleted: { deletionNotice.show($0) })
                                     case .reconciliation: ReconciliationView(onCreateRecord: { initialValues in
                                         entryInitialValues = initialValues
                                         entry = .expense
+                                    }, onOpenBackup: {
+                                        budgetRouteMonth = nil
+                                        settingsAccountsRoute = false
+                                        settingsBackupRoute = true
+                                        tab = .settings
                                     })
                                     case .settings: SettingsView(initialBudgetMonth: budgetRouteMonth,
                                         initialAccounts: settingsAccountsRoute,
+                                        initialBackup: settingsBackupRoute,
                                         onBudgetBack: { budgetRouteMonth = nil },
                                         onAccountsBack: { settingsAccountsRoute = false },
+                                        onBackupBack: { settingsBackupRoute = false },
                                         onOpenMoneyForward: { moneyForwardRoute = true })
                                     }
                                 }
@@ -115,7 +130,10 @@ struct AppShell: View {
                     }
                 }
                 KMBottomNavigation(selection: Binding(get: { tab }, set: { destination in
-                    if destination != .settings { settingsAccountsRoute = false }
+                    if destination != .settings {
+                        settingsAccountsRoute = false
+                        settingsBackupRoute = false
+                    }
                     if destination != .records { recordsSearchInitialDraft = nil }
                     deletionNotice.clearTransientStatus()
                     tab = destination
@@ -227,6 +245,7 @@ struct AppShell: View {
         // PWA's undo handler returns to the records page after restoring.
         entry = nil
         settingsAccountsRoute = false
+        settingsBackupRoute = false
         recordsSearchInitialDraft = nil
         recordsRefreshToken += 1
         tab = .records

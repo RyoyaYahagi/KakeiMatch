@@ -22,8 +22,10 @@ private enum KMSettingsPage: Equatable {
 struct SettingsView: View {
     var initialBudgetMonth: KMYearMonth? = nil
     var initialAccounts = false
+    var initialBackup = false
     var onBudgetBack: () -> Void = {}
     var onAccountsBack: () -> Void = {}
+    var onBackupBack: () -> Void = {}
     var onOpenMoneyForward: () -> Void = {}
     @Environment(\.repositories) private var repositories
     @State private var model = KMSettingsModel()
@@ -34,15 +36,19 @@ struct SettingsView: View {
     @AppStorage(KMReconciliationAnalysisRecording.defaultsKey) private var recordsReconciliationAnalysis = true
 #endif
 
-    init(initialBudgetMonth: KMYearMonth? = nil, initialAccounts: Bool = false,
+    init(initialBudgetMonth: KMYearMonth? = nil, initialAccounts: Bool = false, initialBackup: Bool = false,
          onBudgetBack: @escaping () -> Void = {}, onAccountsBack: @escaping () -> Void = {},
+         onBackupBack: @escaping () -> Void = {},
          onOpenMoneyForward: @escaping () -> Void = {}) {
         self.initialBudgetMonth = initialBudgetMonth
         self.initialAccounts = initialAccounts
+        self.initialBackup = initialBackup
         self.onBudgetBack = onBudgetBack
         self.onAccountsBack = onAccountsBack
+        self.onBackupBack = onBackupBack
         self.onOpenMoneyForward = onOpenMoneyForward
         let initialPage: KMSettingsPage = initialAccounts ? .accounts
+            : initialBackup ? .backup
             : (initialBudgetMonth == nil ? .root : .budget)
         _page = State(initialValue: initialPage)
     }
@@ -59,7 +65,7 @@ struct SettingsView: View {
             case .categoryRules: KMMasterManagementView(initialPage: .rules, onBack: { page = .root })
             case .categories: KMMasterManagementView(initialPage: .categories, onBack: { page = .root })
             case .accounts: KMMasterManagementView(initialPage: .accounts, onBack: { page = .root; onAccountsBack() })
-            case .backup: KMBackupView(onBack: { page = .root }, onDataRestored: {
+            case .backup: KMBackupView(onBack: { page = .root; onBackupBack() }, onDataRestored: {
                 Task { await model.load(repositories) }
             }, onOpenMoneyForward: onOpenMoneyForward)
 #if KM_PERSONAL

@@ -233,6 +233,9 @@ import Foundation
     func preserve(_ id: String, data: Data) throws {
         try sql.execute("INSERT INTO provenance(id,payload) VALUES(?,?)", [.text(id), .blob(data)])
     }
+    func hasProvenance(_ id: String) throws -> Bool {
+        try !sql.rows("SELECT 1 FROM provenance WHERE id = ? LIMIT 1", [.text(id)]).isEmpty
+    }
     func provenance(_ id: String) throws -> Data? {
         try sql.rows("SELECT payload FROM provenance WHERE id=?", [.text(id)]).first?.data("payload")
     }
