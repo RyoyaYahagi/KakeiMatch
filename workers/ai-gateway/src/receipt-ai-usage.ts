@@ -24,35 +24,36 @@ export async function flowMac(secret: string, user: string, flow: string, stage:
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 export async function flowUsage(db: Db, user: string, month: string): Promise<number> {
-  const row = await db.prepare(`SELECT
-    (SELECT COUNT(*) FROM ai_receipt_flows WHERE user_id=? AND month=? AND kind='receipt' AND counted=1 AND dispatched=1) +
-    (SELECT COUNT(*) FROM ai_category_suggestion_flows WHERE user_id=? AND month=? AND counted=1 AND dispatched=1) AS used`)
-    .bind(user, month, user, month).first<{ used: number }>();
+  const row = await db.prepare(
+    "SELECT COUNT(*) AS used FROM ai_receipt_flows WHERE user_id=? AND month=? AND kind='receipt' AND counted=1 AND dispatched=1",
+  ).bind(user, month).first<{ used: number }>();
   return row?.used ?? 0;
 }
 export async function guestDayUsage(db: Db, user: string, day: string): Promise<number> {
-  const row = await db.prepare(`SELECT
-    (SELECT COUNT(*) FROM ai_receipt_flows WHERE user_id=? AND day=? AND kind='receipt' AND counted=1 AND dispatched=1) +
-    (SELECT COUNT(*) FROM ai_category_suggestion_flows WHERE user_id=? AND day=? AND counted=1 AND dispatched=1) AS used`)
-    .bind(user, day, user, day).first<{ used: number }>();
+  const row = await db.prepare(
+    "SELECT COUNT(*) AS used FROM ai_receipt_flows WHERE user_id=? AND day=? AND kind='receipt' AND counted=1 AND dispatched=1",
+  ).bind(user, day).first<{ used: number }>();
   return row?.used ?? 0;
 }
 export type FlowKind = "receipt" | "contact-submit" | "contact-transcribe" | "contact-interview";
 /** Effective entitlements come from resolveEffectiveEntitlement (manual grants + StoreKit subscriptions). Everyone on the free tier shares the Tokyo daily cap and address cap. */
-export type FlowLimits = { guestDaily: number; guestAddressDaily: number; contactSubmitAddressDaily: number };
+export type FlowLimits = {
+  guestDaily: number;
+  guestAddressDaily: number;
+  categorySuggestionDaily: number;
+  categorySuggestionAddressDaily: number;
+  contactSubmitAddressDaily: number;
+};
 export type FlowReservation = "reserved" | "ai_quota_exceeded" | "invalid_flow";
 function quotaCondition(kind: FlowKind, user: string, now: number, ipDayMac: string, limits: FlowLimits): { sql: string; values: unknown[] } {
   const day = dayKey(now);
   if (kind === "receipt") return {
     sql: `CASE WHEN daily THEN
-        ((SELECT COUNT(*) FROM ai_receipt_flows WHERE user_id = ? AND day = ? AND kind = 'receipt' AND counted = 1) +
-         (SELECT COUNT(*) FROM ai_category_suggestion_flows WHERE user_id = ? AND day = ? AND counted = 1)) < ?
-        AND ((SELECT COUNT(*) FROM ai_receipt_flows WHERE ip_day_mac = ? AND day = ? AND kind = 'receipt' AND counted = 1) +
-             (SELECT COUNT(*) FROM ai_category_suggestion_flows WHERE ip_day_mac = ? AND day = ? AND counted = 1)) < ?
+        (SELECT COUNT(*) FROM ai_receipt_flows WHERE user_id = ? AND day = ? AND kind = 'receipt' AND counted = 1) < ?
+        AND (SELECT COUNT(*) FROM ai_receipt_flows WHERE ip_day_mac = ? AND day = ? AND kind = 'receipt' AND counted = 1) < ?
       ELSE monthly_limit IS NULL OR
-        ((SELECT COUNT(*) FROM ai_receipt_flows WHERE user_id = ? AND month = ? AND kind = 'receipt' AND counted = 1) +
-         (SELECT COUNT(*) FROM ai_category_suggestion_flows WHERE user_id = ? AND month = ? AND counted = 1)) < monthly_limit END`,
-    values: [user, day, user, day, limits.guestDaily, ipDayMac, day, ipDayMac, day, limits.guestAddressDaily, user, monthKey(now), user, monthKey(now)],
+        (SELECT COUNT(*) FROM ai_receipt_flows WHERE user_id = ? AND month = ? AND kind = 'receipt' AND counted = 1) < monthly_limit END`,
+    values: [user, day, limits.guestDaily, ipDayMac, day, limits.guestAddressDaily, user, monthKey(now)],
   };
   // Each submission opens a GitHub Issue, so a per-address daily cap stops floods.
   if (kind === "contact-submit") return {
@@ -111,6 +112,35 @@ export async function attemptFlow(db: Db, user: string, flow: string, stage: "ge
   return (result.meta?.changes ?? 0) > 0;
 }
 
+function categorySuggestionQuotaCondition(
+  user: string,
+  now: number,
+  ipDayMac: string,
+  limits: FlowLimits,
+): { sql: string; values: unknown[] } {
+  const day = dayKey(now);
+  // Keep standalone category suggestions separate from receipt quota; paid tiers skip the
+  // address cap to avoid shared-NAT false blocks while still honoring manual suspension (0).
+  return {
+    sql: `CASE WHEN daily THEN
+        (SELECT COUNT(*) FROM ai_category_suggestion_flows WHERE user_id = ? AND day = ? AND counted = 1) < ?
+        AND (SELECT COUNT(*) FROM ai_category_suggestion_flows WHERE ip_day_mac = ? AND day = ? AND counted = 1) < ?
+      ELSE (monthly_limit IS NULL OR monthly_limit > 0)
+        AND (SELECT COUNT(*) FROM ai_category_suggestion_flows WHERE user_id = ? AND day = ? AND counted = 1) < ? END`,
+    values: [
+      user, day, limits.categorySuggestionDaily,
+      ipDayMac, day, limits.categorySuggestionAddressDaily,
+      user, day, limits.categorySuggestionDaily,
+    ],
+  };
+}
+
+function releaseCategorySuggestionStatement(db: Db, user: string, flow: string | null, before?: number): AccountD1Statement {
+  return db.prepare(`DELETE FROM ai_category_suggestion_flows WHERE user_id=? AND dispatched=0 ${flow === null ? "AND created_at<=?" : "AND flow_id=?"}
+    AND NOT EXISTS(SELECT 1 FROM ai_provider_cost_events WHERE user_id=ai_category_suggestion_flows.user_id AND flow_id=ai_category_suggestion_flows.flow_id)`)
+    .bind(user, flow ?? before);
+}
+
 /** Reserves a short-lived, data-minimal flow for a standalone category suggestion. */
 export async function reserveCategorySuggestionFlow(
   db: Db,
@@ -125,29 +155,30 @@ export async function reserveCategorySuggestionFlow(
   const effective = await resolveEffectiveEntitlement(db, user, now, storeKitEnv);
   const daily = effective.period === "day" ? 1 : 0;
   const monthlyLimit = effective.period === "month" ? effective.monthlyAiLimit : null;
-  const quota = quotaCondition("receipt", user, now, ipDayMac, limits);
-  const result = await db.prepare(`INSERT INTO ai_category_suggestion_flows(user_id,flow_id,month,day,ip_day_mac,input_mac,created_at,attempts)
+  const quota = categorySuggestionQuotaCondition(user, now, ipDayMac, limits);
+  const [released, , reservation, attempt] = await db.batch<AccountD1BatchResult>([
+    releaseCategorySuggestionStatement(db, user, null, now - 120),
+    db.prepare(`INSERT INTO ai_category_suggestion_flows(user_id,flow_id,month,day,ip_day_mac,input_mac,created_at,attempts)
     SELECT ?,?,?,?,?,?,?,0 FROM (
       SELECT ? AS daily, ? AS monthly_limit
     ) WHERE ${quota.sql}
     ON CONFLICT(user_id,flow_id) DO NOTHING`)
-    .bind(user, flow, monthKey(now), dayKey(now), ipDayMac, mac, now, daily, monthlyLimit, ...quota.values).run();
-  if (!result.success) throw new Error("flow_reservation_unavailable");
-  const exists = await db.prepare("SELECT flow_id FROM ai_category_suggestion_flows WHERE user_id=? AND flow_id=?")
-    .bind(user, flow).first<{ flow_id: string }>();
-  if (!exists) return "ai_quota_exceeded";
-  const attempt = await db.prepare(`UPDATE ai_category_suggestion_flows SET attempts=attempts+1
-    WHERE user_id=? AND flow_id=? AND input_mac=? AND attempts<3 AND created_at<=? AND created_at>?`)
-    .bind(user, flow, mac, now, now - CATEGORY_SUGGESTION_LIFETIME_SECONDS).run();
-  return (attempt.meta?.changes ?? 0) === 1 ? "reserved" : "invalid_flow";
+      .bind(user, flow, monthKey(now), dayKey(now), ipDayMac, mac, now, daily, monthlyLimit, ...quota.values),
+    db.prepare("SELECT flow_id FROM ai_category_suggestion_flows WHERE user_id=? AND flow_id=?").bind(user, flow),
+    db.prepare(`UPDATE ai_category_suggestion_flows SET attempts=attempts+1
+    WHERE user_id=? AND flow_id=? AND input_mac=? AND attempts<? AND created_at<=? AND created_at>?`)
+      .bind(user, flow, mac, MAX_ATTEMPTS, now, now - CATEGORY_SUGGESTION_LIFETIME_SECONDS),
+  ]);
+  if (!released?.success) throw new Error("flow_reservation_unavailable");
+  if (!reservation?.results?.length) return "ai_quota_exceeded";
+  return (attempt?.meta?.changes ?? 0) > 0 ? "reserved" : "invalid_flow";
 }
 export function markCategorySuggestionDispatchedStatement(db: Db, user: string, flow: string, eventId: string): AccountD1Statement {
   return db.prepare(`UPDATE ai_category_suggestion_flows SET dispatched=1,counted=1 WHERE user_id=? AND flow_id=?
     AND EXISTS(SELECT 1 FROM ai_provider_cost_events WHERE id=?)`).bind(user, flow, eventId);
 }
-export async function releaseUndispatchedCategorySuggestionFlow(db: Db, user: string, flow: string): Promise<void> {
-  const result = await db.prepare(`DELETE FROM ai_category_suggestion_flows WHERE user_id=? AND flow_id=? AND dispatched=0
-    AND NOT EXISTS(SELECT 1 FROM ai_provider_cost_events WHERE user_id=? AND flow_id=?)`).bind(user, flow, user, flow).run();
+export async function releaseUndispatchedCategorySuggestionFlow(db: Db, user: string, flow: string | null, before?: number): Promise<void> {
+  const result = await releaseCategorySuggestionStatement(db, user, flow, before).run();
   if (!result.success) throw new Error("flow_reservation_unavailable");
 }
 export async function allowCategory(db: Db, user: string, flow: string, mac: string): Promise<void> {

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { resolveEffectiveEntitlement } from './entitlements';
+import { resolveCategorySuggestionDailyLimit, resolveEffectiveEntitlement } from './entitlements';
 import {
   dayKey,
   reserveCategorySuggestionFlow,
@@ -12,7 +12,7 @@ import { sqliteD1 } from './test-support/sqlite-d1';
 import { usageSummary, type AccountD1Binding, type GatewayEnv } from './worker';
 
 const NOW = Math.floor(Date.parse('2026-10-06T03:00:00Z') / 1000);
-const LIMITS: FlowLimits = { guestDaily: 3, guestAddressDaily: 20, contactSubmitAddressDaily: 10 };
+const LIMITS: FlowLimits = { guestDaily: 3, guestAddressDaily: 20, categorySuggestionDaily: 20, categorySuggestionAddressDaily: 60, contactSubmitAddressDaily: 10 };
 const PRODUCT_PLANS = JSON.stringify({
   'jp.kakeimatch.pro.monthly': { plan: 'pro', monthlyAiLimit: 100 },
   'jp.kakeimatch.family.monthly': { plan: 'family', monthlyAiLimit: null },
@@ -134,6 +134,7 @@ describe('resolveEffectiveEntitlement and quota wiring', () => {
       monthlyAiLimit: 0,
     });
     expect(await reserveFlow(db, 'manual-zero', crypto.randomUUID(), 'mac', NOW, LIMITS, 'receipt', 'addr', env)).toBe('ai_quota_exceeded');
+    expect(await reserveCategorySuggestionFlow(db, 'manual-zero', crypto.randomUUID(), 'cat-mac', NOW, LIMITS, 'addr', env)).toBe('ai_quota_exceeded');
   });
 
   it('picks the higher limit when both manual grant and StoreKit subscription exist', async () => {
@@ -206,7 +207,7 @@ describe('resolveEffectiveEntitlement and quota wiring', () => {
     });
   });
 
-  it('applies monthly quota for guest_devices principals who have a StoreKit purchase or paid manual grant', async () => {
+  it('applies monthly receipt quota and separate category suggestion quota for guest_devices principals with paid grants', async () => {
     seedUser('guest-with-sub', true);
     seedSubscription('guest-with-sub', { productId: 'jp.kakeimatch.pro.monthly' });
 
@@ -227,11 +228,23 @@ describe('resolveEffectiveEntitlement and quota wiring', () => {
     sqlite
       .prepare("INSERT INTO account_entitlements(user_id, plan, monthly_ai_limit, updated_at) VALUES ('guest-with-manual', 'pro', 7, ?)")
       .run(NOW);
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 7; i++) {
       expect(await reserveFlow(db, 'guest-with-manual', crypto.randomUUID(), `mac-${i}`, NOW, LIMITS, 'receipt', 'addr', env)).toBe('reserved');
     }
-    expect(await reserveCategorySuggestionFlow(db, 'guest-with-manual', crypto.randomUUID(), 'cat-mac', NOW, LIMITS, 'addr', env)).toBe('reserved');
     expect(await reserveFlow(db, 'guest-with-manual', crypto.randomUUID(), 'mac-7', NOW, LIMITS, 'receipt', 'addr', env)).toBe('ai_quota_exceeded');
+    const oneCategoryPerDay: FlowLimits = { ...LIMITS, categorySuggestionDaily: 1 };
+    expect(await reserveCategorySuggestionFlow(db, 'guest-with-manual', crypto.randomUUID(), 'cat-mac-0', NOW, oneCategoryPerDay, 'addr', env)).toBe('reserved');
+    expect(await reserveCategorySuggestionFlow(db, 'guest-with-manual', crypto.randomUUID(), 'cat-mac-1', NOW, oneCategoryPerDay, 'addr', env)).toBe('ai_quota_exceeded');
+  });
+
+  it('resolves AI_CATEGORY_SUGGESTION_DAILY_LIMIT with default 20 fallback on invalid input', () => {
+    expect(resolveCategorySuggestionDailyLimit()).toBe(20);
+    expect(resolveCategorySuggestionDailyLimit({})).toBe(20);
+    expect(resolveCategorySuggestionDailyLimit({ AI_CATEGORY_SUGGESTION_DAILY_LIMIT: '15' })).toBe(15);
+    expect(resolveCategorySuggestionDailyLimit({ AI_CATEGORY_SUGGESTION_DAILY_LIMIT: '1' })).toBe(1);
+    for (const invalid of ['0', '-5', 'abc', '1.5', '', 'NaN']) {
+      expect(resolveCategorySuggestionDailyLimit({ AI_CATEGORY_SUGGESTION_DAILY_LIMIT: invalid })).toBe(20);
+    }
   });
 
   it('fails closed when STOREKIT_PRODUCT_PLANS_JSON is missing or subscription is ineligible', async () => {

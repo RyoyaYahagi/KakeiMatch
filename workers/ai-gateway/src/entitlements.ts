@@ -25,6 +25,7 @@ export type EffectiveEntitlement =
   | { period: 'month'; plan: Plan; monthlyAiLimit: number | null };
 
 const DEFAULT_GUEST_DAILY_AI_LIMIT = 3;
+export const DEFAULT_CATEGORY_SUGGESTION_DAILY_LIMIT = 20;
 const PLAN_RANK: Record<Plan, number> = { free: 0, pro: 1, family: 2 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -38,6 +39,11 @@ function isPlan(value: unknown): value is Plan {
 export function resolveDailyLimit(env?: { AI_GUEST_DAILY_LIMIT?: string }): number {
   const configured = Number(env?.AI_GUEST_DAILY_LIMIT);
   return Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_GUEST_DAILY_AI_LIMIT;
+}
+
+export function resolveCategorySuggestionDailyLimit(env?: { AI_CATEGORY_SUGGESTION_DAILY_LIMIT?: string }): number {
+  const configured = Number(env?.AI_CATEGORY_SUGGESTION_DAILY_LIMIT);
+  return Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_CATEGORY_SUGGESTION_DAILY_LIMIT;
 }
 
 /**
