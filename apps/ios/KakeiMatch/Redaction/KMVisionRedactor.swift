@@ -14,7 +14,7 @@ public enum KMVisionRedactor {
     private static let maxResizeAttempts = 12
     private static let pixelGateDarkLumaThreshold: UInt8 = 24
     private static let pixelGateMinDarkFraction: Double = 0.95
-    private static let inkDelta = 48
+    static let inkDelta = 36
     private static let inkMinDepth = 16
     private static let inkDepthShare = 0.5
     private static let inkPaperPercentile = 0.9
