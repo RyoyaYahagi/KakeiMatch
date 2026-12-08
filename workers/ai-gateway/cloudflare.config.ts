@@ -41,6 +41,7 @@ export default defineConfig(({ mode, isPreview }) => {
         AI_EMERGENCY_STOP: bindings.secret(),
         AI_GUARDRAILS_JSON: bindings.secret(),
         AI_GUEST_DAILY_LIMIT: bindings.text('3'),
+        AI_CATEGORY_SUGGESTION_DAILY_LIMIT: bindings.text('20'),
         GEMINI_API_KEY: bindings.secret(),
         GITHUB_ISSUES_TOKEN: bindings.secret(),
         GITHUB_ISSUES_REPOSITORY: bindings.text('RyoyaYahagi/KakeiMatch'),
