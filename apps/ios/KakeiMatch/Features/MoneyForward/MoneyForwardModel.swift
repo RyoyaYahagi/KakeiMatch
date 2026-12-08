@@ -163,6 +163,8 @@ final class KMMoneyForwardModel {
     private enum Suggestion: Equatable { case category(name: String), none }
     private var suggestions: [String: Suggestion] = [:]
     @ObservationIgnored private var pendingSuggestionKey: String?
+    @ObservationIgnored private var startingGuest = false
+    @ObservationIgnored private var suggestionTask: Task<Void, Never>?
 
     /// The candidate shown under its group row, so it stays next to the row it belongs to.
     func suggestionText(for key: String) -> String? {
@@ -211,7 +213,9 @@ final class KMMoneyForwardModel {
 
     /// Creates the guest session behind the dialog, then repeats the suggestion the person asked for.
     func confirmGuestStart() async {
-        guard needsGuestStart else { return }
+        guard !startingGuest, needsGuestStart else { return }
+        startingGuest = true
+        defer { startingGuest = false }
         #if DEBUG
         // Simulator cannot complete App Attest, so return early to keep the dialog open for screenshot capture.
         if KMMoneyForwardFixture.scenario == "guestStart" { return }
@@ -222,7 +226,11 @@ final class KMMoneyForwardModel {
             needsGuestStart = false
             if let key = pendingSuggestionKey {
                 pendingSuggestionKey = nil
-                await suggestCategory(for: key)
+                // Closing KMGuestStartDialog cancels its `.task`, so run the category suggestion in a model-owned
+                // task (`suggestionTask`) that survives dialog dismissal.
+                let task = Task { await self.suggestCategory(for: key) }
+                suggestionTask = task
+                await task.value
             }
         } catch let failure as KMAPIError {
             guard needsGuestStart else { return }
