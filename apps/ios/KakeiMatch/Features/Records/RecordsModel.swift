@@ -17,7 +17,12 @@ final class KMRecordsModel {
     var search = KMRecordsSearchDraft() {
         didSet {
             guard search != oldValue, page == .search, repositories != nil, !suppressLiveSearch else { return }
-            scheduleLiveSearch()
+            let textOnlyChange = oldValue.kind == search.kind
+                && oldValue.categoryId == search.categoryId
+                && oldValue.accountId == search.accountId
+                && oldValue.startDate == search.startDate
+                && oldValue.endDate == search.endDate
+            scheduleLiveSearch(debounced: textOnlyChange)
         }
     }
     var appliedSearch = KMRecordsSearchDraft()
@@ -45,8 +50,10 @@ final class KMRecordsModel {
     @ObservationIgnored private var searchRevision = 0
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var suppressLiveSearch = false
+    @ObservationIgnored private let searchDebounce: Duration
 
-    init(initialSearch: KMRecordsSearchDraft? = nil) {
+    init(initialSearch: KMRecordsSearchDraft? = nil, searchDebounce: Duration = .milliseconds(250)) {
+        self.searchDebounce = searchDebounce
         if let initialSearch {
             page = .search
             searchOrigin = true
@@ -125,9 +132,14 @@ final class KMRecordsModel {
         await searchTask?.value
     }
 
-    private func scheduleLiveSearch() {
+    private func scheduleLiveSearch(debounced: Bool) {
         searchTask?.cancel()
+        let delay = debounced ? searchDebounce : .zero
         searchTask = Task { [weak self] in
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+            }
+            guard !Task.isCancelled else { return }
             await self?.executeSearch()
         }
     }

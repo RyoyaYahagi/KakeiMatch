@@ -81,9 +81,15 @@ enum KMRecordsPresentation {
 
     static func summary(_ row: KMTransaction, accounts: [KMAccount], receipt: KMReceipt?,
                         filter: KMRecordsFilter = .all, search: Bool = false, needsReview: Bool = false) -> KMRecordSummary {
-        var account = accounts.first { $0.id == row.accountId }?.name
+        let accountsById = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return summary(row, accountsById: accountsById, receipt: receipt, filter: filter, search: search, needsReview: needsReview)
+    }
+
+    static func summary(_ row: KMTransaction, accountsById: [String: KMAccount], receipt: KMReceipt?,
+                        filter: KMRecordsFilter = .all, search: Bool = false, needsReview: Bool = false) -> KMRecordSummary {
+        var account = accountsById[row.accountId]?.name
         if search, row.kind == .transfer, let destination = row.transferAccountId {
-            account = "振替先 " + (accounts.first { $0.id == destination }?.name ?? "利用不可")
+            account = "振替先 " + (accountsById[destination]?.name ?? "利用不可")
         }
         return KMRecordSummary(kind: KMRecordKind(rawValue: row.kind.rawValue)!, amountYen: row.amountYen,
             date: row.date.rawValue, payeeName: row.payeeName, categoryName: row.categoryName, categoryID: row.categoryId,

@@ -33,7 +33,7 @@ struct KMRecordsSearchView: View {
                     .accessibilityLabel("キーワード").accessibilityIdentifier("transaction-search-keyword")
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($focused, equals: "keyword")
-                    .submitLabel(.search).onSubmit { focused = nil; advanced = false }
+                    .submitLabel(.search).onSubmit { focused = nil; advanced = false; Task { await model.performSearch() } }
             }
             .padding(.horizontal, KMSpacing.space3).frame(minHeight: 48)
             .background(KMColor.surface, in: RoundedRectangle(cornerRadius: KMRadius.lg))
@@ -72,18 +72,24 @@ struct KMRecordsSearchView: View {
                         .accessibilityIdentifier("records.searchTotal")
                 }
             }.padding(.horizontal, KMSpacing.space1).padding(.top, KMSpacing.space4).padding(.bottom, KMSpacing.space2)
-            VStack(spacing: 0) {
-                if model.searchRows.isEmpty && !model.busy && !model.searching && model.error == nil {
+            let accountsById = Dictionary(model.accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let showsEmpty = model.searchRows.isEmpty && !model.busy && !model.searching && model.error == nil
+            LazyVStack(spacing: 0) {
+                if showsEmpty {
                     Text("条件に一致する記録はありません。").font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, KMSpacing.space3)
                 }
                 ForEach(model.searchRows) { row in
-                    KMRecordRow(record: KMRecordsPresentation.summary(row, accounts: model.accounts, receipt: nil, search: true),
+                    KMRecordRow(record: KMRecordsPresentation.summary(row, accountsById: accountsById, receipt: nil, search: true),
                         identifier: "records.row.\(row.id)") { focused = nil; Task { await model.open(row) } }
                         .accessibilityAddTraits(.isButton)
                 }
             }
-            .overlay(alignment: .top) { Rectangle().fill(KMColor.border).frame(height: 1) }
+            .overlay(alignment: .top) {
+                if showsEmpty || !model.searchRows.isEmpty {
+                    Rectangle().fill(KMColor.border).frame(height: 1)
+                }
+            }
         }
         .foregroundStyle(KMColor.text)
         .disabled(model.busy)
