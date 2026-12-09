@@ -190,7 +190,9 @@ export async function handleStoreKitTransactionPost(
     } else if (tx.expiresAt > existing.expires_at) {
       nextExpiresAt = tx.expiresAt;
     }
-    if (nextExpiresAt === null || nextExpiresAt > now) {
+    // Base promotion on the incoming tx's own expiresAt so resending an unrenewed
+    // past-expiry tx during in_grace_period does not promote it via the future grace expiry.
+    if (tx.expiresAt === null || tx.expiresAt > now) {
       if (
         existing.status === 'expired' ||
         existing.status === 'in_billing_retry' ||

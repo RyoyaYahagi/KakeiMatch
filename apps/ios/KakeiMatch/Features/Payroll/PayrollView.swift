@@ -271,7 +271,7 @@ struct PayrollView: View {
     private var dateSelection: Binding<Date> {
         Binding(get: {
             let parts = model.paymentDate.split(separator: "-").compactMap { Int($0) }
-            guard parts.count == 3 else { return repositories?.referenceDate ?? Date() }
+            guard parts.count == 3 else { return repositories?.currentDate ?? Date() }
             return tokyoCalendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) ?? Date()
         }, set: { date in
             let parts = tokyoCalendar.dateComponents([.year, .month, .day], from: date)

@@ -125,8 +125,8 @@ final class KMReceiptModel {
             return .init(count: 0, text: "カテゴリ別の金額を確認できません")
         }
     }
-    var today: KMDate { KMDate(instant: repositories?.referenceDate ?? Date()) }
-    var now: Date { repositories?.fixtureName == nil ? Date() : repositories!.referenceDate }
+    var today: KMDate { KMDate(instant: repositories?.currentDate ?? Date()) }
+    var now: Date { repositories?.currentDate ?? Date() }
     /// PWA local-ui.ts:read — the unfinished form, raw text included, saved after a short delay.
     var draftSnapshot: KMReceiptDraft {
         .init(merchant: merchant, purchasedDate: date, purchasedTime: time.isEmpty ? nil : time,
@@ -536,7 +536,12 @@ final class KMReceiptModel {
 
     /// Writes the current form to the draft record. A deleted pending receipt is not recreated.
     func saveDraft() async {
-        guard let receipt, let repositories, !didSave, !saving else { return }
+        guard !saving else { return }
+        await persistDraft()
+    }
+
+    private func persistDraft() async {
+        guard let receipt, let repositories, !didSave else { return }
         do {
             try await repositories.receipts.saveReceiptDraft(draftSnapshot, receiptId: receipt.id, at: now)
             displayedDraft = draftSnapshot; draftSavedOnce = true
@@ -764,12 +769,14 @@ final class KMReceiptModel {
 
     func save() async {
         guard canSave, !saving, !didSave, !isReading, let repositories else { return }
-        // Keep the latest edit before validation/registration; failed saves leave this draft for retry.
-        await flushDraft()
-        draftTask?.cancel(); draftTask = nil
+        // Set before the first await so concurrent taps cannot pass the guard while flushing the draft.
         saving = true; error = nil; blockedByUnclassifiedItems = false
         KMContactDiagnosticRecorder.shared.recordAction(.receiptSaveStarted, screen: .records)
         defer { saving = false }
+        // Keep the latest edit before validation/registration; failed saves leave this draft for retry.
+        draftTask?.cancel(); draftTask = nil
+        await persistDraft()
+        error = nil
         await reviewTask?.value
         do {
             let total = try KMEntryPresentation.parseAmountYen(amount, allowsZero: receipt?.image != nil)

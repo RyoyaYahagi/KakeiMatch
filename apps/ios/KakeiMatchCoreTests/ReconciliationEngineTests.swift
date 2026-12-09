@@ -336,4 +336,32 @@ struct ReconciliationEngineTests {
         #expect(!result.candidates.contains { $0.receiptId == "r3" })
         #expect(result.statementResults.map(\.status) == [.needsReview, .needsReview, .needsReview, .needsReview])
     }
+
+    @Test func ignoresEmptyNormalizedMerchantAliasKeys() {
+        let emptyAliases: Set<String> = [
+            KMReconciliationEngine.aliasKey("", "青空商店"),
+            KMReconciliationEngine.aliasKey("---", "青空商店"),
+            KMReconciliationEngine.aliasKey("", "")
+        ]
+        let emptyStatement = KMReconciliationEngine.run(
+            statements: [statement("s1", merchant: "")],
+            receipts: [receipt("r1", merchant: "青空商店")],
+            aliases: emptyAliases)
+        #expect(emptyStatement.statementResults.first?.status == .needsReview)
+        #expect(emptyStatement.candidates.first?.reasons.contains("merchant_alias_match") == false)
+
+        let punctuationOnlyStatement = KMReconciliationEngine.run(
+            statements: [statement("s2", merchant: "---")],
+            receipts: [receipt("r2", merchant: "青空商店")],
+            aliases: emptyAliases)
+        #expect(punctuationOnlyStatement.statementResults.first?.status == .needsReview)
+        #expect(punctuationOnlyStatement.candidates.first?.reasons.contains("merchant_alias_match") == false)
+
+        let emptyReceipt = KMReconciliationEngine.run(
+            statements: [statement("s3", merchant: "青空商店")],
+            receipts: [receipt("r3", merchant: "   ")],
+            aliases: emptyAliases)
+        #expect(emptyReceipt.statementResults.first?.status == .needsReview)
+        #expect(emptyReceipt.candidates.first?.reasons.contains("merchant_alias_match") == false)
+    }
 }

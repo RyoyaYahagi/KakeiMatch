@@ -1078,4 +1078,99 @@ extension ReceiptModelTests {
         #expect(itemRules.map(\.normalizedName) == [targetName])
         #expect(itemRules.first?.categoryId == food.id)
     }
+
+    @Test func concurrentSaveCallsDuringDraftFlushPersistDraftAndRegisterOnlyOnce() async throws {
+        let fixture = try KMFixtureLoader.load(named: "receipt")
+        let receipt = try #require(try await fixture.receipts.receipts().first)
+        let gatedReceipts = GatedReceiptRepository(base: fixture.receipts)
+        let repositories = KMRepositories(
+            transactions: fixture.transactions, accounts: fixture.accounts, categories: fixture.categories,
+            payees: fixture.payees, receipts: gatedReceipts, statements: fixture.statements,
+            reconciliation: fixture.reconciliation, budgets: fixture.budgets, recurring: fixture.recurring,
+            payroll: fixture.payroll, categoryLearning: fixture.categoryLearning, settings: fixture.settings,
+            referenceDate: fixture.referenceDate, fixtureName: fixture.fixtureName
+        )
+
+        let model = KMReceiptModel()
+        await model.load(repositories, receiptID: receipt.id)
+        model.accountId = try #require(model.accounts.first?.id)
+        let category = try #require(model.categories.first)
+        model.setAllItemCategories(category.id)
+        let transactionsBefore = try await repositories.transactions.transactions(matching: .init()).count
+
+        gatedReceipts.armDraftGate()
+        let first = Task { @MainActor in await model.save() }
+        await gatedReceipts.waitForDraftGateEntry()
+        #expect(model.saving == true)
+
+        let second = Task { @MainActor in await model.save() }
+        await second.value
+
+        gatedReceipts.releaseDraftGate()
+        await first.value
+
+        #expect(model.didSave == true)
+        #expect(model.saving == false)
+        #expect(model.error == nil)
+        #expect(gatedReceipts.draftSaveCount == 1)
+        #expect(gatedReceipts.registerCallCount == 1)
+        #expect(try await repositories.transactions.transactions(matching: .init()).count == transactionsBefore + 1)
+    }
+}
+
+@MainActor
+private final class GatedReceiptRepository: ReceiptRepository {
+    private let base: any ReceiptRepository
+    private var armed = false
+    private var entered = false
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    private var gateContinuation: CheckedContinuation<Void, Never>?
+    private(set) var draftSaveCount = 0
+    private(set) var registerCallCount = 0
+
+    init(base: any ReceiptRepository) { self.base = base }
+
+    func armDraftGate() {
+        armed = true
+        entered = false
+    }
+
+    func waitForDraftGateEntry() async {
+        if entered { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
+
+    func releaseDraftGate() {
+        gateContinuation?.resume()
+        gateContinuation = nil
+    }
+
+    func receipts() async throws -> [KMReceipt] { try await base.receipts() }
+    func receipt(id: String) async throws -> KMReceipt? { try await base.receipt(id: id) }
+    func saveReceipt(_ receipt: KMReceipt) async throws { try await base.saveReceipt(receipt) }
+    func receiptImage(blobId: String) async throws -> Data? { try await base.receiptImage(blobId: blobId) }
+    func saveReceiptImage(data: Data, contentType: String, replacingReceiptId: String?, at timestamp: Date) async throws -> KMReceipt {
+        try await base.saveReceiptImage(data: data, contentType: contentType, replacingReceiptId: replacingReceiptId, at: timestamp)
+    }
+    func receiptDraft(receiptId: String) async throws -> KMReceiptDraft? { try await base.receiptDraft(receiptId: receiptId) }
+    func saveReceiptDraft(_ draft: KMReceiptDraft, receiptId: String, at timestamp: Date) async throws {
+        draftSaveCount += 1
+        if armed {
+            armed = false
+            entered = true
+            entryWaiters.forEach { $0.resume() }
+            entryWaiters.removeAll()
+            await withCheckedContinuation { gateContinuation = $0 }
+        }
+        try await base.saveReceiptDraft(draft, receiptId: receiptId, at: timestamp)
+    }
+    func deleteReceiptDraft(receiptId: String) async throws { try await base.deleteReceiptDraft(receiptId: receiptId) }
+    func deleteReceipt(id: String) async throws { try await base.deleteReceipt(id: id) }
+    func registerReceipt(id: String, at timestamp: Date) async throws -> KMReceipt {
+        registerCallCount += 1
+        return try await base.registerReceipt(id: id, at: timestamp)
+    }
+    func editReceipt(id: String, value: KMConfirmedReceipt, expectedUpdatedAt: Date, at timestamp: Date) async throws -> KMReceipt {
+        try await base.editReceipt(id: id, value: value, expectedUpdatedAt: expectedUpdatedAt, at: timestamp)
+    }
 }

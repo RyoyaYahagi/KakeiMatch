@@ -162,4 +162,61 @@ import Testing
         let savedReminder = try #require(await reopenedAgain.recurringTransactions().first { $0.id == reminder.id })
         #expect(savedReminder.nextDate == KMDate(rawValue: "2027-01-01"))
     }
+
+    @Test(arguments: [false, true]) func runRecurringIsolatesScheduleWithClosedAccountOrHiddenCategory(durable: Bool) async throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let memory = KMInMemoryStore(accounts: [
+            .init(id: "bank", name: "銀行", accountType: .bank),
+            .init(id: "closed-bank", name: "閉鎖予定口座", accountType: .bank)
+        ], categories: [
+            .init(id: "food", name: "食費"),
+            .init(id: "hidden-cat", name: "非表示予定")
+        ])
+        let repo: KMRepositories
+        if durable {
+            let store = try KMSQLiteStore(directory: directory)
+            try database(store).save(memory)
+            repo = KMRepositories(persistent: store)
+        } else {
+            repo = KMRepositories(inMemory: memory, referenceDate: now)
+        }
+        let september = ISO8601DateFormatter().date(from: "2026-09-15T03:30:00Z")!
+        let brokenAccount = KMRecurringTransaction(id: "broken-account", name: "閉鎖口座の定期", kind: .expense, amountYen: 1_000,
+            categoryId: "food", accountId: "closed-bank", frequency: .monthly, startDate: KMDate(rawValue: "2026-10-01"),
+            postsTransaction: true, nextDate: nil, completed: false, editable: true)
+        let brokenCategory = KMRecurringTransaction(id: "broken-category", name: "非表示カテゴリの定期", kind: .expense, amountYen: 2_000,
+            categoryId: "hidden-cat", accountId: "bank", frequency: .monthly, startDate: KMDate(rawValue: "2026-10-01"),
+            postsTransaction: true, nextDate: nil, completed: false, editable: true)
+        let healthy = KMRecurringTransaction(id: "healthy", name: "正常な定期", kind: .expense, amountYen: 3_000,
+            categoryId: "food", accountId: "bank", frequency: .monthly, startDate: KMDate(rawValue: "2026-10-01"),
+            postsTransaction: true, nextDate: nil, completed: false, editable: true)
+
+        try await repo.recurring.saveRecurringForCatchUp(brokenAccount, at: september)
+        try await repo.recurring.saveRecurringForCatchUp(brokenCategory, at: september)
+        try await repo.recurring.saveRecurringForCatchUp(healthy, at: september)
+
+        try await repo.accounts.saveAccount(.init(id: "closed-bank", name: "閉鎖予定口座", closed: true, accountType: .bank))
+        try await repo.categories.saveCategory(.init(id: "hidden-cat", name: "非表示予定", hidden: true))
+
+        let today = KMDate(instant: now)
+        try await repo.recurring.runRecurring(through: today, at: now)
+
+        let rows = try await repo.transactions.transactions(matching: .init(limit: nil))
+        #expect(rows.count == 1)
+        #expect(rows.first?.payeeName == "正常な定期")
+        #expect(rows.first?.date == KMDate(rawValue: "2026-10-01"))
+
+        let savedSchedules = try await repo.recurring.recurringTransactions()
+        #expect(savedSchedules.first { $0.id == "healthy" }?.nextDate == KMDate(rawValue: "2026-11-01"))
+        #expect(savedSchedules.first { $0.id == "broken-account" }?.nextDate == KMDate(rawValue: "2026-10-01"))
+        #expect(savedSchedules.first { $0.id == "broken-category" }?.nextDate == KMDate(rawValue: "2026-10-01"))
+
+        if !durable {
+            let model = KMRecurringModel()
+            await model.load(repo)
+            #expect(model.error == nil)
+            #expect(model.schedules.count == 3)
+        }
+    }
 }

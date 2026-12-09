@@ -306,7 +306,7 @@ struct AppShell: View {
                 return
             }
             do {
-                let at = repositories.fixtureName == nil ? Date() : repositories.referenceDate
+                let at = repositories.currentDate
                 _ = try await repositories.reconciliation.runReconciliation(id: UUID().uuidString, at: at)
                 reviewCountError = nil
             } catch {

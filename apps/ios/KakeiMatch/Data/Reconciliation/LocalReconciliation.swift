@@ -320,13 +320,19 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
                       value.source != .automatic || row.amountYen == target else { throw KMReconciliationError("actual_readback_mismatch") }
                 guard row.isSplit != true || row.amountYen == target else { throw KMReconciliationError("split_amount_adjustment_unsupported") }
                 transactions[rowIndex] = try KMLedgerReconciliation.updated(row, amountYen: value.source == .user ? target : nil, cleared: true)
-                if value.source == .user, let merchant = value.statementSnapshot?.merchant, let payee = snapshot.payeeName, merchant != payee {
-                    let key = KMReconciliationEngine.aliasKey(merchant, payee)
-                    if !aliases.contains(where: { KMReconciliationEngine.aliasKey($0.merchant, $0.aliasMerchant) == key }) {
-                        let formatter = ISO8601DateFormatter()
-                        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                        aliases.append(.init(merchant: merchant, aliasMerchant: payee,
-                            learnedBy: value.id + ":" + formatter.string(from: value.createdAt)))
+                if value.source == .user, let merchant = value.statementSnapshot?.merchant, let payee = snapshot.payeeName {
+                    // Align with TS b5be5da: never learn aliases when either side normalizes to empty
+                    // or both sides normalize to the same merchant.
+                    let normalizedMerchant = KMReconciliationEngine.normalizeMerchant(merchant)
+                    let normalizedPayee = KMReconciliationEngine.normalizeMerchant(payee)
+                    if !normalizedMerchant.isEmpty, !normalizedPayee.isEmpty, normalizedMerchant != normalizedPayee {
+                        let key = KMReconciliationEngine.aliasKey(merchant, payee)
+                        if !aliases.contains(where: { KMReconciliationEngine.aliasKey($0.merchant, $0.aliasMerchant) == key }) {
+                            let formatter = ISO8601DateFormatter()
+                            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                            aliases.append(.init(merchant: merchant, aliasMerchant: payee,
+                                learnedBy: value.id + ":" + formatter.string(from: value.createdAt)))
+                        }
                     }
                 }
             } else if value.resolution != .ignored {

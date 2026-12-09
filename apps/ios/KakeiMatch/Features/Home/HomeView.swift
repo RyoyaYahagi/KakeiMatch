@@ -79,8 +79,8 @@ struct HomeView: View {
             }
             .buttonStyle(.plain).foregroundStyle(KMColor.text)
             .frame(minHeight: KMLayout.minimumHit)
-            if let repositories, month != KMDate(instant: repositories.referenceDate).yearMonth {
-                Button("当月へ戻る") { selectMonth(KMDate(instant: repositories.referenceDate).yearMonth) }
+            if let repositories, month != KMDate(instant: repositories.currentDate).yearMonth {
+                Button("当月へ戻る") { selectMonth(KMDate(instant: repositories.currentDate).yearMonth) }
                     .font(KMTypography.note).foregroundStyle(KMColor.primary)
                     .frame(minHeight: KMLayout.minimumHit)
                     .accessibilityIdentifier("home.month.current")
@@ -665,11 +665,11 @@ struct HomeView: View {
     }
 
     private var currentMonth: KMYearMonth? {
-        repositories.map { KMDate(instant: $0.referenceDate).yearMonth }
+        repositories.map { KMDate(instant: $0.currentDate).yearMonth }
     }
 
     private var today: KMDate {
-        KMDate(instant: repositories?.referenceDate ?? Date())
+        KMDate(instant: repositories?.currentDate ?? Date())
     }
 
     @MainActor private func load() async {
@@ -677,7 +677,7 @@ struct HomeView: View {
             errorMessage = "家計データを読み込めません。"
             return
         }
-        if selectedMonth == nil { selectedMonth = KMDate(instant: repositories.referenceDate).yearMonth }
+        if selectedMonth == nil { selectedMonth = KMDate(instant: repositories.currentDate).yearMonth }
         guard let month = selectedMonth else { return }
         // 月を切り替えたとき・読み込み直したときは、開いた行を閉じて、覚えた記録を捨てる。
         expandedCategoryId = nil

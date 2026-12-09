@@ -69,7 +69,7 @@ final class KMEntryFormModel {
         loading = true
         error = nil
         do {
-            let today = KMDate(instant: repositories.referenceDate)
+            let today = KMDate(instant: repositories.currentDate)
             let categories = try await repositories.categories.categories(includeHidden: false)
             let accounts = try await repositories.accounts.accounts(asOf: today, includeClosed: false)
             let recent = try await repositories.transactions.recordDays(matching: KMTransactionQuery(limit: 100)).flatMap(\.records)

@@ -45,8 +45,17 @@ struct KMBudgetView: View {
             }
 
             if model.isLoading { ProgressView().tint(KMColor.primary).frame(maxWidth: .infinity).padding(.vertical, KMSpacing.space4) }
-            else if let error = model.error { Text(error).font(KMTypography.note).foregroundStyle(KMColor.danger).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("budget.error") }
             else if let summary = model.summary {
+                // Keep the form visible when a save/validation error occurs so the user can correct inputs and retry.
+                if let error = model.error {
+                    Text(error)
+                        .font(KMTypography.note).foregroundStyle(KMColor.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(KMSpacing.space2)
+                        .background(KMColor.dangerSoft, in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityIdentifier("budget.error")
+                }
                 Text(model.saved ? "予算を保存しました。" : "")
                     .font(KMTypography.note).foregroundStyle(KMColor.primary).accessibilityIdentifier("budget.status")
                 VStack(alignment: .leading, spacing: KMSpacing.space2) {
@@ -119,6 +128,8 @@ struct KMBudgetView: View {
                         .font(KMTypography.body(14)).foregroundStyle(KMColor.primary).frame(maxWidth: .infinity, minHeight: 44)
                         .accessibilityIdentifier(model.mode == .default ? "budget.reset.default" : "budget.reset.monthly")
                 }
+            } else if let error = model.error {
+                Text(error).font(KMTypography.note).foregroundStyle(KMColor.danger).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("budget.error")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

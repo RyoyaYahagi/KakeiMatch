@@ -26,6 +26,7 @@ final class KMNativeAuthModel {
     @ObservationIgnored private var liveStoreKit: (any KMStoreKitServicing)?
     @ObservationIgnored private let storeKitSandboxFlagEnabled: Bool
     @ObservationIgnored private var storeKitObserverStarted = false
+    @ObservationIgnored private var inFlightStoreKitSubmissions: [UInt64: Task<KMStoreKitTransactionResponse, any Error>] = [:]
     @ObservationIgnored private let skippedTransactionStore: any KMStoreKitSkippedTransactionStoring
 
     init(
@@ -115,16 +116,29 @@ final class KMNativeAuthModel {
             showStoreKitSandboxSection = false
             return
         }
+        guard !Task.isCancelled else { return }
         showStoreKitSandboxSection = true
         if !storeKitObserverStarted {
             storeKitObserverStarted = true
             await storeKit.startObservingUpdates { [weak self] transaction in
                 await self?.handleObservedStoreKitTransaction(transaction)
             }
+            if !storeKitObserverStarted || Task.isCancelled {
+                storeKitObserverStarted = false
+                await storeKit.stopObservingUpdates()
+                return
+            }
         }
         if storeKitProducts.isEmpty {
             await reloadStoreKitProducts()
         }
+    }
+
+    func stopObservingStoreKitUpdates() async {
+        guard storeKitObserverStarted else { return }
+        storeKitObserverStarted = false
+        let storeKit = injectedStoreKit ?? liveStoreKit
+        await storeKit?.stopObservingUpdates()
     }
 
     func reloadStoreKitProducts() async {
@@ -194,6 +208,8 @@ final class KMNativeAuthModel {
     private func handleObservedStoreKitTransaction(_ transaction: KMStoreKitVerifiedTransaction) async {
         guard showStoreKitSandboxSection else { return }
         guard !skippedTransactionStore.contains(transactionID: transaction.transactionID) else { return }
+        // Avoid duplicating work when purchase/restore or an earlier update is already submitting this transaction.
+        guard inFlightStoreKitSubmissions[transaction.transactionID] == nil else { return }
         let storeKit = resolvedStoreKitService()
         do {
             let response = try await submitStoreKitTransactionAndFinish(transaction, storeKit: storeKit)
@@ -209,26 +225,34 @@ final class KMNativeAuthModel {
         _ transaction: KMStoreKitVerifiedTransaction,
         storeKit: any KMStoreKitServicing
     ) async throws -> KMStoreKitTransactionResponse {
-        guard transaction.isSandboxOrXcode else {
-            throw KMStoreKitError.productionEnvironmentRejected
+        if let existing = inFlightStoreKitSubmissions[transaction.transactionID] {
+            return try await existing.value
         }
-        guard let service = resolvedService() else {
-            throw KMAPIError.notConfigured
+        let task = Task<KMStoreKitTransactionResponse, any Error> {
+            guard transaction.isSandboxOrXcode else {
+                throw KMStoreKitError.productionEnvironmentRejected
+            }
+            guard let service = self.resolvedService() else {
+                throw KMAPIError.notConfigured
+            }
+            let response: KMStoreKitTransactionResponse
+            do {
+                response = try await service.submitStoreKitTransaction(jws: transaction.jwsRepresentation)
+            } catch let error as KMAPIError where error == .nativeAuthenticationRequired {
+                try await service.startGuest()
+                response = try await service.submitStoreKitTransaction(jws: transaction.jwsRepresentation)
+            }
+            if response.synced {
+                await storeKit.finishTransaction(id: transaction.transactionID)
+                self.skippedTransactionStore.remove(transactionID: transaction.transactionID)
+            } else if let reason = response.reason, reason.isPermanent {
+                self.skippedTransactionStore.record(transactionID: transaction.transactionID)
+            }
+            return response
         }
-        let response: KMStoreKitTransactionResponse
-        do {
-            response = try await service.submitStoreKitTransaction(jws: transaction.jwsRepresentation)
-        } catch let error as KMAPIError where error == .nativeAuthenticationRequired {
-            try await service.startGuest()
-            response = try await service.submitStoreKitTransaction(jws: transaction.jwsRepresentation)
-        }
-        if response.synced {
-            await storeKit.finishTransaction(id: transaction.transactionID)
-            skippedTransactionStore.remove(transactionID: transaction.transactionID)
-        } else if let reason = response.reason, reason.isPermanent {
-            skippedTransactionStore.record(transactionID: transaction.transactionID)
-        }
-        return response
+        inFlightStoreKitSubmissions[transaction.transactionID] = task
+        defer { inFlightStoreKitSubmissions.removeValue(forKey: transaction.transactionID) }
+        return try await task.value
     }
 
     private static func storeKitSyncMessage(_ response: KMStoreKitTransactionResponse, restored: Bool) -> String {

@@ -221,14 +221,17 @@ export async function createFeedbackIssue(input: FeedbackAdminInput & {
   const title = sanitizeFeedbackMessage(input.draft.title).replace(/[\r\n\x00-\x1f]/g, ' ').trim();
   const draftBody = sanitizeFeedbackMessage(input.draft.body);
   if (!title || title.length > 120 || !draftBody.trim() || draftBody.length > 8000) throw new Error('invalid_issue_draft');
-  const claim = await input.db.prepare("UPDATE feedback_submissions SET github_issue_state='in_progress',updated_at=? WHERE id=? AND github_issue_state='ready'").bind(input.now, input.id).run();
-  if (!claim.success || claim.meta?.changes !== 1) throw new Error('issue_submission_unknown');
   let diagnostics = 'なし';
   if (row.diagnostic_json_sanitized) diagnostics = row.diagnostic_json_sanitized;
   const body = `${draftBody}\n\n## 診断情報（sanitized）\n\n\`\`\`json\n${diagnostics}\n\`\`\`\n\nfeedback_id: \`${row.id}\``;
   const idempotencyMarker = `kakeimatch-feedback:${row.id}`;
-  const requested = await audit(input.db, input.adminUserId, 'feedback_issue_requested', input.id, input.now).run();
-  if (!requested.success) throw new Error('temporarily_unavailable');
+  // Claim in_progress and record the audit log atomically so an audit failure cannot strand the row.
+  const claimResults = await input.db.batch<{ success?: boolean; meta?: { changes?: number } }>([
+    input.db.prepare("UPDATE feedback_submissions SET github_issue_state='in_progress',updated_at=? WHERE id=? AND github_issue_state='ready'").bind(input.now, input.id),
+    audit(input.db, input.adminUserId, 'feedback_issue_requested', input.id, input.now),
+  ]);
+  if (!claimResults.every((entry: { success?: boolean }) => entry?.success)) throw new Error('temporarily_unavailable');
+  if ((claimResults[0] as { meta?: { changes?: number } })?.meta?.changes !== 1) throw new Error('issue_submission_unknown');
   let issue: FeedbackIssueResult;
   try { issue = await input.createIssue({ feedbackId: row.id, kind: row.kind, title, body, idempotencyMarker }); }
   catch {

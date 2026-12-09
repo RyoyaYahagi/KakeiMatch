@@ -152,4 +152,31 @@ import Testing
         try await repositories.settings.saveSettings(settings)
         #expect(try await repositories.settings.settings().theme == .dark)
     }
+
+    @Test func currentDateFollowsLiveClockInProductionAndStaysFrozenInFixtures() async throws {
+        let formatter = ISO8601DateFormatter()
+        let launchInstant = try #require(formatter.date(from: "2026-10-14T14:55:00Z")) // 2026-10-14 23:55 JST
+        let nextDayInstant = try #require(formatter.date(from: "2026-10-14T15:05:00Z")) // 2026-10-15 00:05 JST
+        let store = KMInMemoryStore(accounts: [.init(id: "cash", name: "合成現金")],
+                                    categories: [.init(id: "food", name: "食費")])
+
+        var liveNow = launchInstant
+        let production = KMRepositories(inMemory: store, referenceDate: launchInstant, clock: { liveNow })
+        #expect(KMDate(instant: production.currentDate).rawValue == "2026-10-14")
+
+        // Crossing midnight in production advances `currentDate` instead of staying pinned to `referenceDate`.
+        liveNow = nextDayInstant
+        #expect(KMDate(instant: production.currentDate).rawValue == "2026-10-15")
+        #expect(KMDate(instant: production.referenceDate).rawValue == "2026-10-14")
+
+        let entryForm = KMEntryFormModel(kind: .expense)
+        await entryForm.load(production)
+        #expect(entryForm.today.rawValue == "2026-10-15")
+        #expect(entryForm.date == "2026-10-15")
+
+        // Fixture runs keep `currentDate` pinned to `referenceDate` regardless of wall-clock movement.
+        let fixture = KMRepositories(inMemory: store, referenceDate: launchInstant, fixtureName: "empty", clock: { liveNow })
+        #expect(fixture.currentDate == launchInstant)
+        #expect(KMDate(instant: fixture.currentDate).rawValue == "2026-10-14")
+    }
 }

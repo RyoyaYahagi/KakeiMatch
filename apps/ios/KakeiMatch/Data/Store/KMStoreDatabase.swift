@@ -6,6 +6,8 @@ import Foundation
     let sql: KMSQLite
     /// Revision read by the latest `load()`; `save` compares it unless the caller passes one.
     private(set) var loadedRevision: Int?
+    /// Number of `BEGIN IMMEDIATE` migration transactions entered on init; a test pins already-migrated opens skip it.
+    private(set) var statementProviderMigrationTransactionCountForTesting = 0
     init(url: URL) throws {
         sql = try KMSQLite(url: url)
         let version = try sql.rows("PRAGMA user_version").first?.int("user_version") ?? -1
@@ -69,8 +71,12 @@ import Foundation
     /// One-time, flag-guarded (`KMAppSettings.statementProviderDefaultMigrated`, no schema bump). Fills an unset
     /// `statementProvider` of known credit card accounts from the account name; never overwrites a stored value.
     private func migrateStatementProviderDefaults() throws {
+        // Avoid acquiring a BEGIN IMMEDIATE write lock on every connection open once migrated.
+        // A missing or malformed settings row is reported by `load()`, not by this migration.
+        guard let initial = (try? values("settings", KMAppSettings.self))?.first, !initial.statementProviderDefaultMigrated else { return }
         try sql.transaction {
-            // A missing or malformed settings row is reported by `load()`, not by this migration.
+            statementProviderMigrationTransactionCountForTesting += 1
+            // Re-check inside the write transaction so concurrent openers cannot migrate twice.
             guard var settings = (try? values("settings", KMAppSettings.self))?.first, !settings.statementProviderDefaultMigrated else { return }
             let result = KMStatementProviderDefaults.applyingBulkDefaults(to: try values("accounts", KMAccount.self))
             if !result.changedIds.isEmpty {
@@ -108,7 +114,10 @@ import Foundation
             categories: try values("categories", KMCategory.self), groups: try values("groups", KMCategoryGroup.self),
             receipts: try values("receipts", KMReceipt.self), budgetId: settings.budgetId)
         store.payeeValues = try values("payees", KMPayee.self)
-        store.receiptDraftValues = Dictionary(uniqueKeysWithValues: try values("receipt-drafts", KMLocalRecord<KMReceiptDraft>.self).map { ($0.id, $0) })
+        store.receiptDraftValues = try Dictionary(
+            kmUniqueKeysWithValues: try values("receipt-drafts", KMLocalRecord<KMReceiptDraft>.self).map { ($0.id, $0) },
+            onDuplicate: KMDataError.invalidData("端末DBの下書き記録が重複しています。")
+        )
         store.importValues = try values("imports", KMLocalRecord<KMStatementImport>.self)
         store.statementValues = try values("statements", KMStatementTransaction.self)
         store.runValues = try values("runs", KMReconciliationRun.self)
@@ -251,5 +260,17 @@ import Foundation
     func snapshot(to url: URL) throws {
         guard !FileManager.default.fileExists(atPath: url.path) else { throw KMPortableBackup.invalid() }
         try sql.execute("VACUUM INTO ?", [.text(url.path)])
+    }
+}
+
+extension Dictionary {
+    /// Throws instead of trapping via `fatalError` when external or corrupted input contains duplicate keys.
+    init<S: Sequence>(kmUniqueKeysWithValues pairs: S, onDuplicate error: any Error) throws where S.Element == (Key, Value) {
+        self.init(minimumCapacity: pairs.underestimatedCount)
+        for (key, value) in pairs {
+            guard updateValue(value, forKey: key) == nil else {
+                throw error
+            }
+        }
     }
 }

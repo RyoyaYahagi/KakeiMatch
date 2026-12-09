@@ -150,7 +150,13 @@ import Foundation
                         auditedDates: auditedBySchedule[schedule.id] ?? [],
                         importedIds: importedIds)
                     if !missing.isEmpty {
-                        try await working.catchUpRecurring(id: schedule.id, dates: missing, through: today, at: timestamp)
+                        do {
+                            try await working.catchUpRecurring(id: schedule.id, dates: missing, through: today, at: timestamp)
+                        } catch {
+                            // Isolate per-schedule failures (e.g. closed account or hidden category)
+                            // so healthy schedules still run and the recurring screen remains loadable.
+                            continue
+                        }
                         for date in missing {
                             auditedBySchedule[schedule.id, default: []].insert(date)
                             importedIds.insert(KMRecurringScheduleService.importedId(scheduleId: schedule.id, date: date))
