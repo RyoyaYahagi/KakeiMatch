@@ -754,6 +754,7 @@ public enum KMVisionRedactor {
         // Cap overlap below 1.0 to avoid degenerate zero-stride tiling.
         let overlap = min(max(overlapRatio, 0), 0.5)
         let minSide = max(1, minTileSidePx)
+        guard imageWidth >= minSide, imageHeight >= minSide else { return [] }
         let aspectHOverW = CGFloat(imageHeight) / CGFloat(imageWidth)
         let aspectWOverH = CGFloat(imageWidth) / CGFloat(imageHeight)
 
@@ -762,17 +763,23 @@ public enum KMVisionRedactor {
 
         if aspectHOverW >= 1.25 {
             rows = min(maxTiles, max(2, Int(aspectHOverW.rounded())))
-            while rows > 1 && barcodeTileLength(total: imageHeight, count: rows, overlapRatio: overlap) < minSide {
+            while rows > 1 {
+                let tileLen = barcodeTileLength(total: imageHeight, count: rows, overlapRatio: overlap)
+                if tileLen >= minSide && tileLen < imageHeight { break }
                 rows -= 1
             }
         } else if aspectWOverH >= 1.25 {
             cols = min(maxTiles, max(2, Int(aspectWOverH.rounded())))
-            while cols > 1 && barcodeTileLength(total: imageWidth, count: cols, overlapRatio: overlap) < minSide {
+            while cols > 1 {
+                let tileLen = barcodeTileLength(total: imageWidth, count: cols, overlapRatio: overlap)
+                if tileLen >= minSide && tileLen < imageWidth { break }
                 cols -= 1
             }
         } else {
-            cols = barcodeTileLength(total: imageWidth, count: 2, overlapRatio: overlap) >= minSide ? 2 : 1
-            rows = barcodeTileLength(total: imageHeight, count: 2, overlapRatio: overlap) >= minSide ? 2 : 1
+            let halfW = barcodeTileLength(total: imageWidth, count: 2, overlapRatio: overlap)
+            let halfH = barcodeTileLength(total: imageHeight, count: 2, overlapRatio: overlap)
+            cols = (halfW >= minSide && halfW < imageWidth) ? 2 : 1
+            rows = (halfH >= minSide && halfH < imageHeight) ? 2 : 1
             if cols * rows > maxTiles {
                 if imageWidth >= imageHeight {
                     rows = 1
@@ -893,10 +900,12 @@ public enum KMVisionRedactor {
     ) -> [InkBandCandidate] {
         let width = raster.width
         let height = raster.height
-        guard width > 0, height > 0, raster.pixels.count >= width * height,
+        guard width > 0, height > 0,
               config.maxBands > 0, config.maxTotalHeightFraction > 0 else {
             return []
         }
+        let (expectedPixels, overflow) = width.multipliedReportingOverflow(by: height)
+        guard !overflow, raster.pixels.count >= expectedPixels else { return [] }
 
         let scanMinX: Int
         let scanMaxX: Int
@@ -932,7 +941,7 @@ public enum KMVisionRedactor {
             darkHistogram[level] = count
             darkTotal += count
         }
-        let minDarkPixels = max(config.minRowDarkPixels, Int(ceil(config.minRowDarkFraction * Double(scanW))))
+        let minDarkPixels = max(1, max(config.minRowDarkPixels, Int(ceil(config.minRowDarkFraction * Double(scanW)))))
         guard darkTotal >= minDarkPixels else { return [] }
 
         let inkFloor = histogramLevel(darkHistogram, fraction: inkFloorPercentile)
@@ -1070,8 +1079,10 @@ public enum KMVisionRedactor {
             let pEnd = min(height, band.end + padY)
             if var last = paddedBands.last,
                !last.wasSplit && !band.wasSplit,
-               pStart <= last.paddedEnd {
-                // Keeping split halves separate prevents padding overlap from undoing the maxBandHeightPx split.
+               pStart <= last.paddedEnd,
+               !(last.rawEnd..<band.start).contains(where: { rowCovered[$0] }),
+               (max(last.paddedEnd, pEnd) - last.paddedStart) <= maxBandHeightPx + 2 * padY {
+                // Keeping split halves and covered-row-separated bands separate prevents oversized crops.
                 last.paddedEnd = max(last.paddedEnd, pEnd)
                 last.rawEnd = max(last.rawEnd, band.end)
                 paddedBands[paddedBands.count - 1] = last
@@ -1241,7 +1252,7 @@ public enum KMVisionRedactor {
                 $0.rect.contains(candidate.rect) || intersectionOverUnion($0.rect, candidate.rect) > 0.8
             }
             let alreadyMasked = regions.contains {
-                $0.contains(candidate.rect) || intersectionOverUnion($0.rect, candidate.rect) > 0.8
+                $0.contains(candidate.rect) || intersectionOverUnion($0, candidate.rect) > 0.8
             }
             if !duplicate && !alreadyMasked {
                 unmaskedDigitCandidates.append(candidate)
