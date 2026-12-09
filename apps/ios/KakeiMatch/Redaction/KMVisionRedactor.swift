@@ -556,18 +556,30 @@ public enum KMVisionRedactor {
     /// Vision misses small or fine-pitch 1D symbols at full resolution that it finds once the photo is reduced,
     /// so the detector also runs on reduced copies. Boxes are normalized, so no mapping back is needed.
     /// Only the full-size pass may throw: the extra passes cannot add a new failure.
+    /// Unions overlapping detections from reduced-scale passes so a partial full-res box cannot discard a wider full-symbol box.
+    static func mergeBarcodeBoxes<Tag>(
+        _ primary: [(rect: CGRect, tag: Tag)],
+        with extra: [(rect: CGRect, tag: Tag)]
+    ) -> [(rect: CGRect, tag: Tag)] {
+        var merged = primary
+        for candidate in extra {
+            if let idx = merged.firstIndex(where: { intersectionOverUnion($0.rect, candidate.rect) > 0.2 }) {
+                merged[idx].rect = merged[idx].rect.union(candidate.rect)
+            } else {
+                merged.append(candidate)
+            }
+        }
+        return merged
+    }
+
     private static func detectBarcodes(on image: CGImage) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)] {
-        var found = try await DetectBarcodesRequest().perform(on: image).map { ($0.boundingBox.cgRect, $0.symbology) }
+        var found = try await DetectBarcodesRequest().perform(on: image).map { (rect: $0.boundingBox.cgRect, tag: $0.symbology) }
         for scale in [0.5, 0.25] as [CGFloat] {
             guard let reduced = reducedCopy(of: image, scale: scale),
                   let extra = try? await DetectBarcodesRequest().perform(on: reduced) else { continue }
-            for observation in extra {
-                let rect = observation.boundingBox.cgRect
-                if found.contains(where: { intersectionOverUnion($0.0, rect) > 0.2 }) { continue }
-                found.append((rect, observation.symbology))
-            }
+            found = mergeBarcodeBoxes(found, with: extra.map { (rect: $0.boundingBox.cgRect, tag: $0.symbology) })
         }
-        return found.map { (rect: $0.0, symbology: $0.1) }
+        return found.map { (rect: $0.rect, symbology: $0.tag) }
     }
 
     static func reducedCopy(of image: CGImage, scale: CGFloat) -> CGImage? {
@@ -870,9 +882,22 @@ public enum KMVisionRedactor {
         guard !basePx.isEmpty, !basePx.isNull else { throw Failure(preview: nil) }
 
         let h = effectiveCharHeightPx(for: mask, imageHeight: height, defaultCharHeightPx: defaultCharHeightPx)
-        // A 1D barcode box from the detector is tight to the decoded bars, so its margin follows the symbol, not the character height.
-        let symbolPadX = kind == .barcode1D ? 0.25 * basePx.width : 0
-        let symbolPadY = kind == .barcode1D ? 0.35 * basePx.height : 0
+        // A barcode box from the detector is tight to the decoded bars/modules, so its margin follows the symbol orientation and size.
+        let symbolPadX: CGFloat
+        let symbolPadY: CGFloat
+        switch kind {
+        case .barcode1D:
+            let barsVertical = basePx.width >= basePx.height
+            symbolPadX = (barsVertical ? 0.25 : 0.35) * basePx.width
+            symbolPadY = (barsVertical ? 0.35 : 0.25) * basePx.height
+        case .barcode2D:
+            // Without a symbol-relative margin, effectiveCharHeightPx clamps 2D codes down to a few pixels.
+            symbolPadX = 0.08 * basePx.width
+            symbolPadY = 0.08 * basePx.height
+        case .text:
+            symbolPadX = 0
+            symbolPadY = 0
+        }
         let rawPadLeft = max(2.0, 0.25 * h, symbolPadX)
         let rawPadRight = max(2.0, 0.25 * h, symbolPadX)
         let rawPadBottom = max(2.0, 0.15 * h, symbolPadY)
@@ -1096,19 +1121,23 @@ public enum KMVisionRedactor {
             let symbolHeight = barsVertical ? basePx.height : basePx.width
             let barMax = max(1, Int(ceil(symbolHeight)))
             let widthMax = max(1, Int(ceil(symbolHeight)))
+            // Bridge inter-bar white spaces along the bar-array axis while stopping at quiet zones.
+            let barGapStop = max(2, min(12, Int(ceil(0.12 * symbolHeight))))
             if barsVertical {
                 maxUp = barMax
                 maxDown = barMax
                 maxLeft = widthMax
                 maxRight = widthMax
+                horizGapStop = barGapStop
+                vertGapStop = 1
             } else {
                 maxLeft = barMax
                 maxRight = barMax
                 maxUp = widthMax
                 maxDown = widthMax
+                horizGapStop = 1
+                vertGapStop = barGapStop
             }
-            horizGapStop = 1
-            vertGapStop = 1
         case .barcode2D:
             let symbolHeight = min(basePx.width, basePx.height)
             let sideMax = max(1, Int(ceil(symbolHeight)))
