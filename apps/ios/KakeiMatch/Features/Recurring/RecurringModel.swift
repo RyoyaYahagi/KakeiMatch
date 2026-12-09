@@ -25,14 +25,22 @@ final class KMRecurringModel {
             isLoading = false
             return
         }
+        var runError: (any Error)?
         do {
             let now = repositories.currentDate
             let today = KMDate(instant: now)
             // Preserve the existing household-open behavior: automatically process due dates.
             try await repositories.recurring.runRecurring(through: today, at: now)
+        } catch {
+            // Keep loading the recurring list even if automatic execution fails, so users can fix or delete schedules.
+            runError = error
+        }
+        do {
             try await reload(repositories)
-            error = nil
-        } catch { self.error = "定期登録を読み込めませんでした。\(error.localizedDescription)" }
+            error = runError.map { "定期登録の自動処理に失敗しました。\($0.localizedDescription)" }
+        } catch {
+            self.error = "定期登録を読み込めませんでした。\(error.localizedDescription)"
+        }
         isLoading = false
     }
 

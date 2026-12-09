@@ -1,6 +1,7 @@
 import type { AccountD1BatchResult, AccountEnv } from './account-db';
 import { parseStoreKitConfig, type StoreKitEnv } from './entitlements';
 import {
+  createAppStoreServerApiJwt,
   fetchAllSubscriptionStatuses,
   parseStoreKitApiConfig,
   type StoreKitApiEnv,
@@ -20,6 +21,7 @@ export interface ReconcileStoreSubscriptionsOptions {
   batchLimit?: number;
   reconcileIntervalSeconds?: number;
   expiredLookbackSeconds?: number;
+  apiTimeoutMs?: number;
   /** Trust-anchor injection is for synthetic unit tests only. No HTTP/binding can supply it. */
   storeKitTestTrustAnchor?: Uint8Array;
 }
@@ -232,6 +234,15 @@ export async function reconcileStoreSubscriptions(
     errors: 0,
   };
 
+  // Reuse one JWT across the batch to avoid repeating PKCS#8 key import and ES256 signing per row.
+  const batchJwt =
+    rows.length > 0
+      ? await createAppStoreServerApiJwt(apiConfig, {
+          nowSeconds: () => now,
+          bundleId: EXPECTED_BUNDLE_ID,
+        })
+      : undefined;
+
   for (const row of rows) {
     summary.checked += 1;
     try {
@@ -243,6 +254,8 @@ export async function reconcileStoreSubscriptions(
           fetch: options.fetch,
           nowSeconds: () => now,
           bundleId: EXPECTED_BUNDLE_ID,
+          jwt: batchJwt,
+          timeoutMs: options.apiTimeoutMs,
         },
       );
 
@@ -291,9 +304,12 @@ export async function reconcileStoreSubscriptions(
       }
 
       const effectiveSignedDateMs = Math.max(tx.signedDateMs, renewal?.signedDateMs ?? 0);
+      const mapped = mapAppleStatusToLocal(match.appleStatus, tx, renewal, now);
+      const isRevocation = mapped.status === 'revoked';
 
-      // Invariant: never overwrite newer state with an older signedDate.
-      if (effectiveSignedDateMs < row.latest_signed_date_ms) {
+      // Revocations bypass signedDate ordering so a refund/revoke is never dropped behind a newer
+      // non-revocation event, matching storekit-notifications.ts.
+      if (!isRevocation && effectiveSignedDateMs < row.latest_signed_date_ms) {
         await env.ACCOUNT_DB
           .prepare('UPDATE store_subscriptions SET last_reconciled_at = ? WHERE original_transaction_id = ?')
           .bind(now, row.original_transaction_id)
@@ -302,42 +318,82 @@ export async function reconcileStoreSubscriptions(
         continue;
       }
 
-      const mapped = mapAppleStatusToLocal(match.appleStatus, tx, renewal, now);
       const nextAutoRenewStatus = renewal?.autoRenewStatus ?? row.auto_renew_status;
 
-      const updated = await env.ACCOUNT_DB
-        .prepare(
-          `UPDATE store_subscriptions
-           SET product_id = ?,
-               status = ?,
-               expires_at = ?,
-               revoked_at = ?,
-               revocation_reason = ?,
-               latest_transaction_id = ?,
-               latest_signed_date_ms = ?,
-               auto_renew_status = ?,
-               last_reconciled_at = ?,
-               updated_at = ?
-           WHERE original_transaction_id = ?
-             AND latest_signed_date_ms <= ?
-             AND revoked_at IS NULL
-             AND status != 'revoked'`,
-        )
-        .bind(
-          tx.productId,
-          mapped.status,
-          mapped.expiresAt,
-          mapped.revokedAt,
-          mapped.revocationReason,
-          tx.transactionId,
-          effectiveSignedDateMs,
-          nextAutoRenewStatus,
-          now,
-          now,
-          row.original_transaction_id,
-          row.latest_signed_date_ms,
-        )
-        .run();
+      const updated = isRevocation
+        ? await env.ACCOUNT_DB
+            .prepare(
+              `UPDATE store_subscriptions
+               SET product_id = ?,
+                   status = ?,
+                   expires_at = ?,
+                   revoked_at = ?,
+                   revocation_reason = ?,
+                   latest_transaction_id = ?,
+                   latest_signed_date_ms = MAX(latest_signed_date_ms, ?),
+                   auto_renew_status = ?,
+                   last_reconciled_at = ?,
+                   updated_at = ?
+               WHERE original_transaction_id = ?
+                 AND revoked_at IS NULL
+                 AND status != 'revoked'
+                 AND (
+                   latest_transaction_id = ?
+                   OR expires_at IS NULL
+                   OR ? IS NULL
+                   OR expires_at <= ?
+                 )`,
+            )
+            .bind(
+              tx.productId,
+              mapped.status,
+              mapped.expiresAt,
+              mapped.revokedAt,
+              mapped.revocationReason,
+              tx.transactionId,
+              effectiveSignedDateMs,
+              nextAutoRenewStatus,
+              now,
+              now,
+              row.original_transaction_id,
+              tx.transactionId,
+              tx.expiresAt,
+              tx.expiresAt,
+            )
+            .run()
+        : await env.ACCOUNT_DB
+            .prepare(
+              `UPDATE store_subscriptions
+               SET product_id = ?,
+                   status = ?,
+                   expires_at = ?,
+                   revoked_at = ?,
+                   revocation_reason = ?,
+                   latest_transaction_id = ?,
+                   latest_signed_date_ms = ?,
+                   auto_renew_status = ?,
+                   last_reconciled_at = ?,
+                   updated_at = ?
+               WHERE original_transaction_id = ?
+                 AND latest_signed_date_ms <= ?
+                 AND revoked_at IS NULL
+                 AND status != 'revoked'`,
+            )
+            .bind(
+              tx.productId,
+              mapped.status,
+              mapped.expiresAt,
+              mapped.revokedAt,
+              mapped.revocationReason,
+              tx.transactionId,
+              effectiveSignedDateMs,
+              nextAutoRenewStatus,
+              now,
+              now,
+              row.original_transaction_id,
+              row.latest_signed_date_ms,
+            )
+            .run();
 
       if (!updated.success) throw new Error('storekit_reconcile_write_failed');
       if ((updated.meta?.changes ?? 0) === 1) {

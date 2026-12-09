@@ -813,6 +813,105 @@ struct StoreKitNativeAuthModelTests {
         #expect(await service.submittedJWS == ["other.tx.jws"])
         #expect(await storeKit.finishedTransactionIDs == [5302])
     }
+
+    @Test func concurrentObservedUpdateAndPurchaseShareSingleSubmission() async throws {
+        let tx = KMStoreKitVerifiedTransaction(
+            transactionID: 6001,
+            productID: KMStoreKitConfiguration.proMonthlyProductID,
+            jwsRepresentation: "concurrent.tx.jws",
+            isSandboxOrXcode: true
+        )
+        let service = GatedStoreKitAuthService()
+        let storeKit = FakeStoreKitService(sandbox: true, purchaseOutcome: .purchased(tx))
+        let model = KMNativeAuthModel(
+            service: service,
+            storeKit: storeKit,
+            storeKitSandboxFlagEnabled: true
+        )
+        await model.loadStoreKitSandboxIfNeeded()
+
+        let observedTask = Task { await storeKit.emitObservedTransaction(tx) }
+        await service.waitForSubmitEntry()
+
+        // Both a duplicate update and an explicit purchase for the same transaction ID must join/skip instead of resubmitting.
+        let duplicateObservedTask = Task { await storeKit.emitObservedTransaction(tx) }
+        let purchaseTask = Task { @MainActor in
+            await model.purchaseStoreKitProduct(id: KMStoreKitConfiguration.proMonthlyProductID)
+        }
+        await duplicateObservedTask.value
+        for _ in 0..<10 { await Task.yield() }
+
+        await service.releaseSubmit()
+        await observedTask.value
+        await purchaseTask.value
+
+        #expect(await service.submittedJWS == ["concurrent.tx.jws"])
+        #expect(await storeKit.finishedTransactionIDs == [6001])
+        #expect(model.storeKitErrorMessage == nil)
+    }
+
+    @Test func stopObservingStoreKitUpdatesStopsObserverAndAllowsRestart() async throws {
+        let storeKit = FakeStoreKitService(sandbox: true)
+        let model = KMNativeAuthModel(
+            service: RecordingStoreKitAuthService(results: []),
+            storeKit: storeKit,
+            storeKitSandboxFlagEnabled: true
+        )
+
+        await model.loadStoreKitSandboxIfNeeded()
+        #expect(await storeKit.observerStarted == true)
+
+        await model.stopObservingStoreKitUpdates()
+        #expect(await storeKit.observerStarted == false)
+
+        await model.loadStoreKitSandboxIfNeeded()
+        #expect(await storeKit.observerStarted == true)
+    }
+}
+
+private actor GatedStoreKitAuthService: KMNativeAuthService {
+    nonisolated let appAttestSupported = true
+    private(set) var submittedJWS: [String] = []
+    private var entered = false
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func waitForSubmitEntry() async {
+        if entered { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
+
+    func releaseSubmit() {
+        continuation?.resume()
+        continuation = nil
+    }
+
+    func nativeConfiguration() async throws -> KMNativeConfiguration {
+        .init(available: true, rpId: "preview.example.test", appAttestEnvironment: "development")
+    }
+    func signInWithPasskey() async throws {}
+    func registerPasskey(context _: String, name _: String) async throws {}
+    func addPasskey(name _: String) async throws {}
+    func startGuest() async throws {}
+    func accountUsage() async throws -> KMAIUsage { throw KMAPIError.nativeAuthenticationRequired }
+    func guestUsage() async throws -> KMAIUsage {
+        .init(plan: .guest, period: .day, month: nil, day: try KMDate("2026-10-14"),
+              used: 2, limit: 5, remaining: 3, supportId: nil)
+    }
+    func issueAccountAIToken() async throws { throw KMAPIError.nativeAuthenticationRequired }
+    func submitStoreKitTransaction(jws: String) async throws -> KMStoreKitTransactionResponse {
+        submittedJWS.append(jws)
+        entered = true
+        entryWaiters.forEach { $0.resume() }
+        entryWaiters.removeAll()
+        await withCheckedContinuation { continuation = $0 }
+        return KMStoreKitTransactionResponse(
+            synced: true,
+            status: .active,
+            expiresAt: nil,
+            productId: KMStoreKitConfiguration.proMonthlyProductID
+        )
+    }
 }
 
 @Suite
@@ -912,5 +1011,29 @@ struct StoreKitLocalConfigurationTests {
 
         let entitlements = await service.currentEntitlements()
         #expect(entitlements.contains(where: { $0.productID == KMStoreKitConfiguration.proMonthlyProductID }))
+    }
+
+    @Test func outOfScopeProductIsNotRetainedInPendingTransactions() async throws {
+        let configURL = try #require(
+            Bundle(for: StoreKitTestBundleToken.self)
+                .url(forResource: "KakeiMatchSandbox", withExtension: "storekit")
+        )
+        let session = try SKTestSession(contentsOf: configURL)
+        session.resetToDefaultState()
+        session.disableDialogs = true
+        session.clearTransactions()
+
+        let purchasingService = KMStoreKitService()
+        let outcome = try await purchasingService.purchase(productID: KMStoreKitConfiguration.proMonthlyProductID)
+        guard case .purchased(let transaction) = outcome else {
+            Issue.record("Expected purchased outcome, got \(outcome)")
+            return
+        }
+        await purchasingService.finishTransaction(id: transaction.transactionID)
+
+        let filteredService = KMStoreKitService(productIDs: ["jp.kakeimatch.unrelated.product"])
+        let entitlements = await filteredService.currentEntitlements()
+        #expect(entitlements.isEmpty)
+        #expect(await filteredService.pendingTransactionCountForTesting == 0)
     }
 }

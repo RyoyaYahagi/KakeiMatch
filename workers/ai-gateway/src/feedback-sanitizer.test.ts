@@ -71,3 +71,19 @@ it('redacts fullwidth phone numbers, prolonged-mark phone numbers, fullwidth ema
   expect(clean).toContain('[郵便番号]');
   expect(clean).toContain('連絡先は');
 });
+it('preserves YYYY-MM-DD dates while still redacting adjacent phone numbers', () => {
+  const message = [
+    '発生日: 2026-12-09',
+    '発生日時: 2026-04-01 12:30',
+    '全角日付: ２０２６－０３－１５',
+    '日付と電話番号: 2026-12-09 090-1234-5678 と +81-3-1234-5678',
+  ].join('\n');
+  const clean = sanitizeFeedbackMessage(message);
+
+  expect(clean).toContain('発生日: 2026-12-09');
+  expect(clean).toContain('発生日時: 2026-04-01 12:30');
+  expect(clean).toContain('全角日付: 2026-03-15');
+  expect(clean).toContain('日付と電話番号: 2026-12-09 [電話番号] と [電話番号]');
+  expect(clean).not.toContain('090-1234-5678');
+  expect(clean).not.toContain('1234-5678');
+});

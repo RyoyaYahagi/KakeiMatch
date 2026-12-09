@@ -44,6 +44,9 @@ struct KMNativeAuthView: View {
         .task {
             await model.loadStoreKitSandboxIfNeeded()
         }
+        .onDisappear {
+            Task { await model.stopObservingStoreKitUpdates() }
+        }
     }
 
     private var backButton: some View {

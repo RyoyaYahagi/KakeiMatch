@@ -236,4 +236,190 @@ struct AIGuestStartModelTests {
         #expect(model.error?.contains(KMAIFailureMessage.message(.rateLimited)) == true)
         #expect(model.error?.contains("写真は破棄しました") == true)
     }
+
+    @Test func resetCancelsPendingCategorySuggestionAndDiscardsStaleResult() async throws {
+        let gate = MoneyForwardAsyncGate()
+        let attest = GatedAIAttest(assertionGate: gate)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MoneyForwardSuggestionStubProtocol.self]
+        let credentials = AICredentials()
+        credentials.write(Data(AIAttest.keyID.utf8), key: "app-attest-key-id")
+        credentials.write(Data([1]), key: "app-attest-registered")
+        credentials.write(Data(("{\"sessionToken\":\"" + String(repeating: "a", count: 43) + "\",\"expiresAt\":1800000600}").utf8), key: "guest")
+        let gatedAPI = KMWorkerAPI(
+            configuration: try KMAPIConfiguration(baseURL: URL(string: "https://synthetic.example.test")!),
+            session: URLSession(configuration: configuration), credentials: credentials, appAttest: attest,
+            now: { Date(timeIntervalSince1970: 1_800_000_000) }
+        )
+
+        let model = KMMoneyForwardModel(api: gatedAPI)
+        let repositories = try KMFixtureLoader.load(named: "receipt")
+        await model.load(repositories)
+        await model.loadCSV(data: Data(Self.unresolvedCSV.utf8), name: "synthetic.csv", repositories: repositories)
+        let key = try #require(model.categoryGroups.first?.key)
+
+        let task = try #require(model.startCategorySuggestion(for: key))
+        await gate.waitForEntry()
+        #expect(model.isBusy == true)
+
+        model.reset()
+        #expect(model.phase == .select)
+        #expect(model.isBusy == false)
+
+        await gate.release()
+        await task.value
+
+        #expect(model.suggestionText(for: key) == nil)
+        #expect(model.statusMessage == nil)
+        #expect(model.isBusy == false)
+    }
+
+    @Test func busyConfirmBlocksConcurrentImportAndNavigationActions() async throws {
+        let fixture = try KMFixtureLoader.load(named: "receipt")
+        let gatedStatements = GatedStatementRepository(base: fixture.statements)
+        let repositories = KMRepositories(
+            transactions: fixture.transactions, accounts: fixture.accounts, categories: fixture.categories,
+            payees: fixture.payees, receipts: fixture.receipts, statements: gatedStatements,
+            reconciliation: fixture.reconciliation, budgets: fixture.budgets, recurring: fixture.recurring,
+            payroll: fixture.payroll, categoryLearning: fixture.categoryLearning, settings: fixture.settings,
+            referenceDate: fixture.referenceDate, fixtureName: fixture.fixtureName
+        )
+
+        let model = KMMoneyForwardModel(api: try api(guest: true))
+        await model.load(repositories)
+        await model.loadCSV(data: Data(Self.unresolvedCSV.utf8), name: "synthetic.csv", repositories: repositories)
+        let key = try #require(model.categoryGroups.first?.key)
+        model.setCategoryTag("unclassified", for: key)
+        await model.preview(repositories)
+        try #require(model.phase == .preview)
+
+        gatedStatements.armImportGate()
+        let first = Task { @MainActor in await model.confirm(repositories) }
+        await gatedStatements.waitForImportGateEntry()
+        #expect(model.isBusy == true)
+
+        // Concurrent operations while an import is in-flight must be ignored.
+        await model.confirm(repositories)
+        await model.preview(repositories)
+        model.backToMapping()
+        model.reset()
+        #expect(model.phase == .preview)
+
+        gatedStatements.releaseImportGate()
+        await first.value
+
+        #expect(model.phase == .result)
+        #expect(model.isBusy == false)
+        #expect(gatedStatements.importCallCount == 1)
+    }
+}
+
+private final class MoneyForwardSuggestionStubProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let path = request.url?.path ?? ""
+        let body: String
+        switch path {
+        case "/api/native/challenge":
+            body = #"{"challengeId":"00000000-0000-4000-8000-000000000008","challenge":""# + KMNativeCrypto.base64URL(Data(repeating: 6, count: 32)) + #"","expiresAt":1800000060}"#
+        case "/api/native/ai/token":
+            body = #"{"token":""# + String(repeating: "T", count: 43) + #"","expiresAt":1800000600}"#
+        case "/api/native/config":
+            body = #"{"available":true,"rpId":"synthetic.example.test","appAttestEnvironment":"development"}"#
+        case "/api/native/ai/category-suggestion":
+            body = #"{"categoryId":null}"#
+        default:
+            body = "{}"
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+private actor MoneyForwardAsyncGate {
+    private var entered = false
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func suspend() async {
+        entered = true
+        entryWaiters.forEach { $0.resume() }
+        entryWaiters.removeAll()
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func waitForEntry() async {
+        if entered { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private struct GatedAIAttest: KMAppAttesting {
+    let assertionGate: MoneyForwardAsyncGate
+    var isSupported: Bool { true }
+    func generateKey() async throws -> String { AIAttest.keyID }
+    func attest(keyID: String, clientDataHash: Data) async throws -> Data { Data([0x01]) }
+    func assertion(keyID: String, clientDataHash: Data) async throws -> Data {
+        await assertionGate.suspend()
+        return Data([0x02])
+    }
+}
+
+@MainActor
+private final class GatedStatementRepository: StatementRepository {
+    private let base: any StatementRepository
+    private var armed = false
+    private var entered = false
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    private var gateContinuation: CheckedContinuation<Void, Never>?
+    private(set) var importCallCount = 0
+
+    init(base: any StatementRepository) { self.base = base }
+
+    func armImportGate() {
+        armed = true
+        entered = false
+    }
+
+    func waitForImportGateEntry() async {
+        if entered { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
+
+    func releaseImportGate() {
+        gateContinuation?.resume()
+        gateContinuation = nil
+    }
+
+    func statementImports() async throws -> [KMLocalRecord<KMStatementImport>] { try await base.statementImports() }
+    func statementTransactions() async throws -> [KMStatementTransaction] { try await base.statementTransactions() }
+    func importStatement(data: Data, provider: KMStatementProvider, at timestamp: Date) async throws -> KMStatementImportResult {
+        try await base.importStatement(data: data, provider: provider, at: timestamp)
+    }
+    func previewMoneyForward(rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice], at timestamp: Date) async throws -> [KMMoneyForwardPreview] {
+        try await base.previewMoneyForward(rows: rows, mappings: mappings, choices: choices, at: timestamp)
+    }
+    func importMoneyForward(id: String, rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice], rememberMappings: Bool, at timestamp: Date) async throws -> KMMoneyForwardBatch {
+        importCallCount += 1
+        if armed {
+            armed = false
+            entered = true
+            entryWaiters.forEach { $0.resume() }
+            entryWaiters.removeAll()
+            await withCheckedContinuation { gateContinuation = $0 }
+        }
+        return try await base.importMoneyForward(id: id, rows: rows, mappings: mappings, choices: choices, rememberMappings: rememberMappings, at: timestamp)
+    }
+    func moneyForwardHistory() async throws -> [KMMoneyForwardBatch] { try await base.moneyForwardHistory() }
+    func moneyForwardRules() async throws -> KMMoneyForwardMappings { try await base.moneyForwardRules() }
+    func undoMoneyForward(id: String, at timestamp: Date) async throws { try await base.undoMoneyForward(id: id, at: timestamp) }
 }

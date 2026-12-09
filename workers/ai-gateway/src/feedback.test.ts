@@ -83,6 +83,30 @@ describe('feedback Inbox persistence and admin operations', () => {
     expect(sqlite.prepare('SELECT action FROM admin_audit_log ORDER BY created_at').all().map(row => row.action)).toEqual(['feedback_analysis_requested', 'feedback_analyzed', 'feedback_issue_requested', 'feedback_issue_created']);
   });
 
+  it('keeps github_issue_state ready and retryable when the request audit log write fails', async () => {
+    const saved = await submitContactToInbox({ db, user: 'feedback-user', flowId: 'flow-audit-fail', inputMac: 'hmac-audit', kind: 'bug', message: '監査ログ失敗時の再試行確認', encryptionKey, now });
+    sqlite.exec(`
+      CREATE TRIGGER fail_issue_request_audit
+      BEFORE INSERT ON admin_audit_log
+      WHEN NEW.action = 'feedback_issue_requested'
+      BEGIN
+        SELECT RAISE(ABORT, 'audit_failed');
+      END;
+    `);
+    const createIssue = vi.fn(async () => ({ number: 28, url: 'https://github.com/Synthetic/Contact/issues/28' }));
+    const args = { db, adminUserId: 'admin', id: saved.feedbackId, repo: 'Synthetic/Contact', token: 'only-used-as-config-check',
+      draft: { title: '再試行テスト', body: '監査ログ失敗後に再実行できること' }, createIssue, now };
+
+    await expect(createFeedbackIssue(args)).rejects.toThrow('audit_failed');
+    expect(createIssue).not.toHaveBeenCalled();
+    expect(sqlite.prepare('SELECT github_issue_state FROM feedback_submissions WHERE id=?').get(saved.feedbackId))
+      .toEqual({ github_issue_state: 'ready' });
+
+    sqlite.exec('DROP TRIGGER fail_issue_request_audit');
+    expect(await createFeedbackIssue(args)).toEqual({ issueNumber: 28, issueUrl: 'https://github.com/Synthetic/Contact/issues/28' });
+    expect(createIssue).toHaveBeenCalledTimes(1);
+  });
+
   it('audits status changes and deletion, and removes records after the 90 day retention window', async () => {
     const first = await submitContactToInbox({ db, user: 'feedback-user', flowId: 'flow-3', inputMac: 'hmac-c', kind: 'question', message: '質問です', encryptionKey, now });
     await updateFeedbackStatus({ db, adminUserId: 'admin', id: first.feedbackId, status: 'resolved', now });

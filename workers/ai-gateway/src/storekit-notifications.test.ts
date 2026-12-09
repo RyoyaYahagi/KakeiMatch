@@ -1192,4 +1192,117 @@ describe('POST /api/storekit/notifications', () => {
     expect(both2Res.status).toBe(400);
     expect(await both2Res.json()).toEqual({ error: 'invalid_payload' });
   });
+
+  it('preserves grace period expires_at when DID_CHANGE_RENEWAL_STATUS arrives during in_grace_period (#1)', async () => {
+    const pastTxExpires = NOW - 600;
+    const graceExpires = NOW + 5 * 86400;
+    const origTxId = '1000000000000777';
+
+    // Seed an active subscription first
+    const txInitial = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: {
+        originalTransactionId: origTxId,
+        transactionId: '2000000000000701',
+        appAccountToken: USER_UUID,
+        signedDate: (NOW - 1000) * 1000,
+        expiresDate: (NOW + 30 * 86400) * 1000,
+      },
+    });
+    const subNotif = await signPayload(chain, {
+      notificationType: 'SUBSCRIBED',
+      subtype: 'INITIAL_BUY',
+      notificationUUID: 'uuid-grace-init',
+      version: '2.0',
+      signedDate: (NOW - 1000) * 1000,
+      data: {
+        environment: 'Sandbox',
+        bundleId: 'jp.kakeimatch.ios',
+        signedTransactionInfo: txInitial.jws,
+      },
+    });
+    expect(
+      (
+        await handleStoreKitNotificationRequest(postNotification({ signedPayload: subNotif }), env, {
+          nowSeconds: () => NOW,
+          storeKitTestTrustAnchor: chain.rootDER,
+        })
+      ).status,
+    ).toBe(200);
+
+    // Enter grace period via DID_FAIL_TO_RENEW (GRACE_PERIOD)
+    const txGrace = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: {
+        originalTransactionId: origTxId,
+        transactionId: '2000000000000701',
+        signedDate: (NOW - 500) * 1000,
+        expiresDate: pastTxExpires * 1000,
+      },
+    });
+    const renewalGrace = await signPayload(chain, {
+      originalTransactionId: origTxId,
+      autoRenewStatus: 1,
+      gracePeriodExpiresDate: graceExpires * 1000,
+      signedDate: (NOW - 500) * 1000,
+    });
+    const failNotif = await signPayload(chain, {
+      notificationType: 'DID_FAIL_TO_RENEW',
+      subtype: 'GRACE_PERIOD',
+      notificationUUID: 'uuid-grace-enter',
+      version: '2.0',
+      signedDate: (NOW - 500) * 1000,
+      data: {
+        environment: 'Sandbox',
+        bundleId: 'jp.kakeimatch.ios',
+        signedTransactionInfo: txGrace.jws,
+        signedRenewalInfo: renewalGrace,
+      },
+    });
+    expect(
+      (
+        await handleStoreKitNotificationRequest(postNotification({ signedPayload: failNotif }), env, {
+          nowSeconds: () => NOW,
+          storeKitTestTrustAnchor: chain.rootDER,
+        })
+      ).status,
+    ).toBe(200);
+
+    // Now DID_CHANGE_RENEWAL_STATUS arrives with past tx.expiresAt and no gracePeriodExpiresDate
+    const renewalChanged = await signPayload(chain, {
+      originalTransactionId: origTxId,
+      autoRenewStatus: 0,
+      signedDate: (NOW - 100) * 1000,
+    });
+    const changeNotif = await signPayload(chain, {
+      notificationType: 'DID_CHANGE_RENEWAL_STATUS',
+      subtype: 'AUTO_RENEW_DISABLED',
+      notificationUUID: 'uuid-grace-change-status',
+      version: '2.0',
+      signedDate: (NOW - 100) * 1000,
+      data: {
+        environment: 'Sandbox',
+        bundleId: 'jp.kakeimatch.ios',
+        signedTransactionInfo: txGrace.jws,
+        signedRenewalInfo: renewalChanged,
+      },
+    });
+    expect(
+      (
+        await handleStoreKitNotificationRequest(postNotification({ signedPayload: changeNotif }), env, {
+          nowSeconds: () => NOW,
+          storeKitTestTrustAnchor: chain.rootDER,
+        })
+      ).status,
+    ).toBe(200);
+
+    const row = sqlite
+      .prepare('SELECT status, expires_at, auto_renew_status FROM store_subscriptions WHERE original_transaction_id = ?')
+      .get(origTxId) as Record<string, unknown>;
+    expect(row).toEqual({
+      status: 'in_grace_period',
+      expires_at: graceExpires,
+      auto_renew_status: 0,
+    });
+  });
 });

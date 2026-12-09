@@ -190,6 +190,35 @@ private final class ControlledAppAttest: KMAppAttesting {
     }
 }
 
+private final class FirstCallGatedAppAttest: KMAppAttesting {
+    let isSupported = true
+    let firstGenerateGate: AsyncTestGate
+    private let generatedCount = Mutex(0)
+
+    init(firstGenerateGate: AsyncTestGate) {
+        self.firstGenerateGate = firstGenerateGate
+    }
+
+    func generateKey() async throws -> String {
+        let callIndex = generatedCount.withLock { count -> Int in
+            count += 1
+            return count
+        }
+        if callIndex == 1 {
+            await firstGenerateGate.suspend()
+        }
+        return FakeAppAttest.syntheticKeyID
+    }
+
+    func attest(keyID _: String, clientDataHash _: Data) async throws -> Data {
+        Data("synthetic-attestation".utf8)
+    }
+
+    func assertion(keyID _: String, clientDataHash _: Data) async throws -> Data {
+        Data("synthetic-assertion".utf8)
+    }
+}
+
 @MainActor
 private final class DelayedPasskeyAuthorizer: KMPasskeyAuthorizing {
     let gate: AsyncTestGate
@@ -573,6 +602,40 @@ struct APIClientTests {
         #expect(store.read("app-attest-key-id") == nil)
         #expect(store.read("app-attest-registered") == nil)
         #expect(appAttest.counts.withLock { $0.attestations } == 0)
+    }
+
+    @Test
+    func postLogoutEnsureNativeAttestedStartsFreshEnrollmentInsteadOfJoiningStaleTask() async throws {
+        let firstGate = AsyncTestGate()
+        let appAttest = FirstCallGatedAppAttest(firstGenerateGate: firstGate)
+        let challenge = KMNativeCrypto.base64URL(Data(repeating: 4, count: 32))
+        APIStub.reset { request in
+            switch request.url?.path {
+            case "/api/native/config":
+                return .init(body: #"{"available":true,"rpId":"synthetic.example.test","appAttestEnvironment":"development"}"#)
+            case "/api/native/challenge":
+                return .init(body: #"{"challengeId":"00000000-0000-4000-8000-000000000011","challenge":""# + challenge + #"","expiresAt":1800000060}"#)
+            case "/api/native/attest":
+                return .init(body: #"{"registered":true}"#)
+            default:
+                throw URLError(.badServerResponse)
+            }
+        }
+        let store = APITestCredentials()
+        let api = try client(credentials: store, appAttest: appAttest)
+
+        let staleEnrollment = Task { try await api.ensureNativeAttested() }
+        await firstGate.waitForEntry()
+        try await api.clearAccessToken()
+
+        // A new call after logout must start a fresh enrollment rather than joining the stale revision's task.
+        let freshKeyID = try await api.ensureNativeAttested()
+        #expect(freshKeyID == FakeAppAttest.syntheticKeyID)
+
+        await firstGate.release()
+        await #expect(throws: CancellationError.self) { _ = try await staleEnrollment.value }
+        #expect(store.read("app-attest-key-id") == Data(FakeAppAttest.syntheticKeyID.utf8))
+        #expect(store.read("app-attest-registered") == Data([1]))
     }
 
     @Test
@@ -1415,6 +1478,25 @@ struct APIClientTests {
         APIStub.reset { _ in throw URLError(.cancelled) }
         let api = try client(credentials: Self.nativeCredentials())
         await #expect(throws: CancellationError.self) { _ = try await api.usage() }
+    }
+
+    @Test
+    func nativeSendCancellationIsNotConvertedToNetworkFailure() async throws {
+        APIStub.reset { _ in throw URLError(.cancelled) }
+        let api = try client(credentials: Self.nativeCredentials())
+        await #expect(throws: CancellationError.self) { _ = try await api.nativeConfiguration() }
+
+        let store = APITestCredentials()
+        store.write(Data(FakeAppAttest.syntheticKeyID.utf8), key: "app-attest-key-id")
+        store.write(Data([1]), key: "app-attest-registered")
+        APIStub.reset { request in
+            if request.url?.path == "/api/native/config" {
+                return .init(body: #"{"available":true,"rpId":"synthetic.example.test","appAttestEnvironment":"development"}"#)
+            }
+            throw URLError(.cancelled)
+        }
+        let passkeyAPI = try client(credentials: store, appAttest: FakeAppAttest(isSupported: true))
+        await #expect(throws: CancellationError.self) { try await passkeyAPI.performNativePasskey(kind: .authenticate) }
     }
 
     @Test
