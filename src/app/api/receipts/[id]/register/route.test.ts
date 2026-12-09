@@ -142,4 +142,28 @@ describe("receipt registration API", () => {
     expect((await POST(request(), context)).status).toBe(200);
     expect(mocks.importReceipt).not.toHaveBeenCalled();
   });
+
+  it("recovers an already-written uncertain receipt even after its account is closed", async () => {
+    mocks.getDraft.mockResolvedValueOnce({ status: "failed", lastErrorCode: "actual_write_uncertain", actualAccountId: "account-a", categoryId: "food" });
+    mocks.listAccounts.mockResolvedValueOnce([]);
+    mocks.find.mockReset().mockResolvedValue(record);
+    const response = await POST(request({}), context);
+    expect(response.status).toBe(200);
+    expect(mocks.listAccounts).not.toHaveBeenCalled();
+    expect(mocks.importReceipt).not.toHaveBeenCalled();
+    expect(mocks.markSucceeded).toHaveBeenCalledWith({ receiptId, token: "claim-a" }, "transaction-a");
+  });
+
+  it("unlocks an uncertain receipt when no Actual transaction exists and its saved account is closed", async () => {
+    mocks.getDraft.mockResolvedValueOnce({ status: "failed", lastErrorCode: "actual_write_uncertain", actualAccountId: "account-a", categoryId: "food" });
+    mocks.listAccounts.mockResolvedValueOnce([]);
+    mocks.find.mockReset().mockResolvedValue(null);
+    const response = await POST(request({}), context);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "account_unavailable" });
+    expect(mocks.find).toHaveBeenCalledWith(importedId);
+    expect(mocks.listAccounts).toHaveBeenCalledTimes(1);
+    expect(mocks.importReceipt).not.toHaveBeenCalled();
+    expect(mocks.markFailed).toHaveBeenCalledWith({ receiptId, token: "claim-a" }, "registration_failed");
+  });
 });

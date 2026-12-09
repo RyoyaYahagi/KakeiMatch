@@ -240,4 +240,117 @@ describe("reconciliation review actions", () => {
       status: 409,
     });
   });
+
+  it("continues applying remaining automatic matches when one match fails during claim setup", async () => {
+    insertPair("auto-skip-1", "自動一致店1", "自動一致店1");
+    insertPair("auto-skip-2", "自動一致店2", "自動一致店2");
+    insertPair("auto-skip-3", "自動一致店3", "自動一致店3");
+    const runId = await repository.saveReconciliationRun({
+      userId: "user-a",
+      ruleVersion: "test-v1",
+      candidates: [],
+      statementResults: [
+        { statementTransactionId: "statement-auto-skip-1", status: "matched", matchedReceiptId: "receipt-auto-skip-1", reasonCodes: ["automatic_high_confidence_match"] },
+        { statementTransactionId: "statement-auto-skip-2", status: "matched", matchedReceiptId: "receipt-auto-skip-2", reasonCodes: ["automatic_high_confidence_match"] },
+        { statementTransactionId: "statement-auto-skip-3", status: "matched", matchedReceiptId: "receipt-auto-skip-3", reasonCodes: ["automatic_high_confidence_match"] },
+      ],
+      receiptResults: [
+        { receiptId: "receipt-auto-skip-1", status: "matched", matchedStatementTransactionId: "statement-auto-skip-1", reasonCodes: ["automatic_high_confidence_match"] },
+        { receiptId: "receipt-auto-skip-2", status: "matched", matchedStatementTransactionId: "statement-auto-skip-2", reasonCodes: ["automatic_high_confidence_match"] },
+        { receiptId: "receipt-auto-skip-3", status: "matched", matchedStatementTransactionId: "statement-auto-skip-3", reasonCodes: ["automatic_high_confidence_match"] },
+      ],
+    });
+    // Simulate a receipt becoming unregistered after the run snapshot was saved.
+    sqlite.prepare("DELETE FROM receipt_registration WHERE receipt_id = ?").run("receipt-auto-skip-2");
+
+    await expect(actions.applyAutomaticMatches("user-a", runId)).resolves.toBeUndefined();
+
+    const states = await repository.getResolutionStates("user-a");
+    expect(states.find((row) => row.statementTransactionId === "statement-auto-skip-1")?.applyStatus).toBe("applied");
+    expect(states.find((row) => row.statementTransactionId === "statement-auto-skip-3")?.applyStatus).toBe("applied");
+    expect(states.some((row) => row.applyStatus === "processing")).toBe(false);
+    expect(writerMocks.applyTransactionUpdates).toHaveBeenCalledWith([
+      { transactionId: "actual-auto-skip-1", cleared: true },
+      { transactionId: "actual-auto-skip-3", cleared: true },
+    ]);
+  });
+
+  it("releases already-acquired claims when applyAutomaticMatches hits a stale run mid-loop", async () => {
+    insertPair("auto-stale-1", "自動陳腐化1", "自動陳腐化1");
+    insertPair("auto-stale-2", "自動陳腐化2", "自動陳腐化2");
+    const runId = await repository.saveReconciliationRun({
+      userId: "user-a",
+      ruleVersion: "test-v1",
+      candidates: [],
+      statementResults: [
+        { statementTransactionId: "statement-auto-stale-1", status: "matched", matchedReceiptId: "receipt-auto-stale-1", reasonCodes: ["automatic_high_confidence_match"] },
+        { statementTransactionId: "statement-auto-stale-2", status: "matched", matchedReceiptId: "receipt-auto-stale-2", reasonCodes: ["automatic_high_confidence_match"] },
+      ],
+      receiptResults: [
+        { receiptId: "receipt-auto-stale-1", status: "matched", matchedStatementTransactionId: "statement-auto-stale-1", reasonCodes: ["automatic_high_confidence_match"] },
+        { receiptId: "receipt-auto-stale-2", status: "matched", matchedStatementTransactionId: "statement-auto-stale-2", reasonCodes: ["automatic_high_confidence_match"] },
+      ],
+    });
+    sqlite.exec(`
+      CREATE TRIGGER fail_stale_second
+      BEFORE INSERT ON reconciliation_resolution
+      WHEN NEW.statement_transaction_id = 'statement-auto-stale-2'
+      BEGIN
+        SELECT RAISE(ABORT, 'reconciliation_run_stale');
+      END;
+    `);
+    try {
+      await expect(actions.applyAutomaticMatches("user-a", runId)).resolves.toBeUndefined();
+    } finally {
+      sqlite.exec("DROP TRIGGER IF EXISTS fail_stale_second;");
+    }
+
+    const states = await repository.getResolutionStates("user-a");
+    expect(states.find((row) => row.statementTransactionId === "statement-auto-stale-1")).toMatchObject({
+      applyStatus: "failed",
+      claimToken: null,
+    });
+    expect(writerMocks.applyTransactionUpdates).not.toHaveBeenCalled();
+  });
+
+  it("keeps finalizing subsequent claims when markResolutionApplied fails for one claim after Actual succeeds", async () => {
+    insertPair("auto-mark-1", "自動確定店1", "自動確定店1");
+    insertPair("auto-mark-2", "自動確定店2", "自動確定店2");
+    const runId = await repository.saveReconciliationRun({
+      userId: "user-a",
+      ruleVersion: "test-v1",
+      candidates: [],
+      statementResults: [
+        { statementTransactionId: "statement-auto-mark-1", status: "matched", matchedReceiptId: "receipt-auto-mark-1", reasonCodes: ["automatic_high_confidence_match"] },
+        { statementTransactionId: "statement-auto-mark-2", status: "matched", matchedReceiptId: "receipt-auto-mark-2", reasonCodes: ["automatic_high_confidence_match"] },
+      ],
+      receiptResults: [
+        { receiptId: "receipt-auto-mark-1", status: "matched", matchedStatementTransactionId: "statement-auto-mark-1", reasonCodes: ["automatic_high_confidence_match"] },
+        { receiptId: "receipt-auto-mark-2", status: "matched", matchedStatementTransactionId: "statement-auto-mark-2", reasonCodes: ["automatic_high_confidence_match"] },
+      ],
+    });
+    sqlite.exec(`
+      CREATE TRIGGER fail_mark_applied_first
+      BEFORE UPDATE ON reconciliation_resolution
+      WHEN NEW.apply_status = 'applied' AND OLD.statement_transaction_id = 'statement-auto-mark-1'
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated_mark_applied_failure');
+      END;
+    `);
+    try {
+      await expect(actions.applyAutomaticMatches("user-a", runId)).resolves.toBeUndefined();
+    } finally {
+      sqlite.exec("DROP TRIGGER IF EXISTS fail_mark_applied_first;");
+    }
+
+    const states = await repository.getResolutionStates("user-a");
+    expect(states.find((row) => row.statementTransactionId === "statement-auto-mark-1")).toMatchObject({
+      applyStatus: "failed",
+      claimToken: null,
+    });
+    expect(states.find((row) => row.statementTransactionId === "statement-auto-mark-2")).toMatchObject({
+      applyStatus: "applied",
+      claimToken: null,
+    });
+  });
 });
