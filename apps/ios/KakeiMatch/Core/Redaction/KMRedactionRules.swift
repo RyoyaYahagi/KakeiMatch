@@ -20,23 +20,6 @@ struct KMOCRLineObservation: Sendable {
     }
 }
 
-struct KMBarcodeQuad: Equatable, Sendable {
-    let topLeft: CGPoint
-    let topRight: CGPoint
-    let bottomRight: CGPoint
-    let bottomLeft: CGPoint
-
-    var points: [CGPoint] { [topLeft, topRight, bottomRight, bottomLeft] }
-
-    var boundingBox: CGRect {
-        let minX = min(min(topLeft.x, topRight.x), min(bottomRight.x, bottomLeft.x))
-        let maxX = max(max(topLeft.x, topRight.x), max(bottomRight.x, bottomLeft.x))
-        let minY = min(min(topLeft.y, topRight.y), min(bottomRight.y, bottomLeft.y))
-        let maxY = max(max(topLeft.y, topRight.y), max(bottomRight.y, bottomLeft.y))
-        return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
-    }
-}
-
 enum KMRedactionLineKind: Sendable {
     case plain
     case afterLabel
@@ -191,38 +174,8 @@ enum KMRedactionRules {
 
     private static let footerKeywordPattern = #"(?i)(?:合計|小計|お買上計|お買上合計|買上計|お買上点数|合計点数|お預り|お預かり|お釣|おつり|クレジット|外税|内税|消費税|対象計|対象額|(?<![A-Z])(?:SUB\s*TOTAL|TOTAL|CREDIT|CHANGE)(?![A-Z]))"#
 
-    private static let phoneAnchorLabelPattern = #"(?i)(?:(?<![A-Z])(?:TEL|FAX)(?![A-Z])|電話番号|電話(?=$|[:：#\-\s(（])|[℡☎☏]|フリーダイヤル|ナビダイヤル)"#
-    private static let phoneAnchorPrefixPattern = #"(?<!\d)(?:\+81[\s\-－(（]|\(\s*0[1-9]\d{0,3}\s*\)|0[1-9]\d{0,3}[\-－(（])"#
-    private static let phonePrefixTokenPattern = #"^(?:\+81[-._~〜・･·]?)?\(?0[1-9]\d{0,3}\)?[-._~〜・･·]\d{1,4}$"#
-
     static func expectsValue(_ text: String) -> Bool {
         normalized(text).range(of: labelOnlyPattern, options: [.regularExpression, .caseInsensitive]) != nil
-    }
-
-    /// Returns true when an OCR line contains a phone label (TEL/FAX/電話/etc.) or a Japanese area-code / +81 prefix
-    /// that warrants a focused second-pass OCR strip to recover truncated or misread phone digits.
-    static func isPhoneAnchorText(_ text: String) -> Bool {
-        let norm = normalized(text)
-        if norm.range(of: phoneAnchorLabelPattern, options: [.regularExpression, .caseInsensitive]) != nil {
-            return true
-        }
-        let noDates = replacingDateTimes(in: norm)
-        if noDates.range(of: phoneAnchorPrefixPattern, options: .regularExpression) != nil {
-            return true
-        }
-        let words = noDates.split(whereSeparator: \.isWhitespace)
-        for word in words {
-            let token = String(word)
-            let substituted = applyLookalikesIfNumericHeavy(token)
-            if substituted.range(of: phonePrefixTokenPattern, options: .regularExpression) != nil {
-                return true
-            }
-            if (token.hasPrefix("(") || token.hasSuffix(")") || token.hasSuffix("-")),
-               isAreaCodePrefixToken(token) {
-                return true
-            }
-        }
-        return false
     }
 
     /// Single-line API used by unit tests and `rule-cases.json`.
@@ -332,8 +285,7 @@ enum KMRedactionRules {
     static func detectRegions(
         in observations: [KMOCRLineObservation],
         imageSize: CGSize,
-        linearBarcodes: [CGRect] = [],
-        linearBarcodeQuads: [KMBarcodeQuad] = []
+        linearBarcodes: [CGRect] = []
     ) -> KMRedactionDetection {
         let width = max(1, imageSize.width)
         let height = max(1, imageSize.height)
@@ -729,7 +681,7 @@ enum KMRedactionRules {
 
         // 1D barcode HRI tokens: cover numeric/framed HRI tokens adjacent to horizontal or vertical 1D barcodes
         // (including JAN-13 leading digits printed just outside the left guard bar).
-        if !linearBarcodes.isEmpty || !linearBarcodeQuads.isEmpty {
+        if !linearBarcodes.isEmpty {
             for lineIdx in visualLines.indices {
                 let line = visualLines[lineIdx]
                 for (tIdx, token) in line.tokens.enumerated() {
@@ -738,7 +690,7 @@ enum KMRedactionRules {
                     if (allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
                     guard isBarcodeHRIToken(token.normalizedText) else { continue }
                     let lineHeight = max(line.height, token.rect.height)
-                    let nearRectBarcode = linearBarcodes.contains { barcode in
+                    let nearBarcode = linearBarcodes.contains { barcode in
                         if barcode.width * width >= barcode.height * height {
                             let horizMargin = 0.08 * barcode.width
                             let horizOverlap = min(barcode.maxX + horizMargin, token.rect.maxX) - max(barcode.minX - horizMargin, token.rect.minX)
@@ -754,16 +706,7 @@ enum KMRedactionRules {
                             return horizGapPx <= 1.5 * charSizePx
                         }
                     }
-                    let nearQuadBarcode = !nearRectBarcode && linearBarcodeQuads.contains { quad in
-                        isTokenNearLinearBarcodeQuad(
-                            tokenRect: token.rect,
-                            lineHeight: lineHeight,
-                            quad: quad,
-                            imageWidth: width,
-                            imageHeight: height
-                        )
-                    }
-                    if nearRectBarcode || nearQuadBarcode {
+                    if nearBarcode {
                         maskToken(lineIdx, tIdx, rule: .barcodeDigits)
                     }
                 }
@@ -1168,9 +1111,8 @@ enum KMRedactionRules {
         ]
         // A phone number is looked for where dates and times are blanked out, so a date cannot start or extend a match.
         let numberSource = replacingDateTimes(in: norm)
-        let phoneSource = substitutingNumericLookalikes(in: numberSource)
         for (rule, pattern) in textPatterns {
-            let source = rule == .phone ? phoneSource : norm
+            let source = rule == .phone ? numberSource : norm
             for r in matches(pattern, in: source) {
                 if rule == .phone, let matchedRange = Range(r, in: source), !isValidPhoneMatch(String(source[matchedRange])) {
                     continue
@@ -1260,9 +1202,7 @@ enum KMRedactionRules {
                 let gapPx = (obs.boundingBox.minX - previousBox.maxX) * imageWidth
                 let charHeightPx = max(previousBox.height, obs.boundingBox.height) * imageHeight
                 let prevTail = previousText.flatMap { normalized($0).split(whereSeparator: \.isWhitespace).last.map(String.init) }
-                let prevIsPhonePrefix = prevTail.map(isPhonePrefixToken) ?? false
-                let nextStartsPhone = startsWithPhoneContinuation(obs.text)
-                let maxJoinRatio: CGFloat = (prevIsPhonePrefix && nextStartsPhone) ? 2.5 : 1.35
+                let maxJoinRatio: CGFloat = (prevTail.map(isAreaCodePrefixToken) == true && obs.text.trimmingCharacters(in: .whitespaces).first?.isNumber == true) ? 2.5 : 1.35
                 let alreadySpaced = (previousText?.last?.isWhitespace == true) || (obs.text.first?.isWhitespace == true)
                 if gapPx <= 0.5 * charHeightPx || alreadySpaced {
                     joined += gapPx <= maxJoinRatio * charHeightPx ? "" : "\n"
@@ -1602,131 +1542,6 @@ enum KMRedactionRules {
             }
             return true
         }
-    }
-
-    private static func isPhonePrefixToken(_ text: String) -> Bool {
-        if isAreaCodePrefixToken(text) {
-            return true
-        }
-        let substituted = applyLookalikesIfNumericHeavy(text)
-        return substituted.range(of: phonePrefixTokenPattern, options: .regularExpression) != nil
-    }
-
-    private static func startsWithPhoneContinuation(_ text: String) -> Bool {
-        let trimmed = normalized(text).trimmingCharacters(in: .whitespaces)
-        guard let firstSlice = trimmed.split(whereSeparator: \.isWhitespace).first else { return false }
-        var token = String(firstSlice)
-        if token.hasPrefix("-") {
-            token.removeFirst()
-        }
-        guard !token.isEmpty else { return false }
-        let substituted = applyLookalikesIfNumericHeavy(token)
-        guard substituted.first?.isNumber == true else { return false }
-        let leadingDigits = substituted.prefix(while: { $0.isNumber || $0 == "-" })
-        let digitCount = leadingDigits.filter(\.isNumber).count
-        return digitCount >= 3
-    }
-
-    /// Length-preserving token-wise lookalike substitution for numeric-heavy tokens (e.g. `O3-1234` -> `03-1234`).
-    private static func substitutingNumericLookalikes(in text: String) -> String {
-        var output = ""
-        output.reserveCapacity(text.utf8.count)
-        var cursor = text.startIndex
-        while cursor < text.endIndex {
-            if text[cursor].isWhitespace {
-                output.append(text[cursor])
-                cursor = text.index(after: cursor)
-            } else {
-                var end = cursor
-                while end < text.endIndex && !text[end].isWhitespace {
-                    end = text.index(after: end)
-                }
-                let token = String(text[cursor..<end])
-                let replaced = applyLookalikesIfNumericHeavy(token)
-                output += (replaced.utf16.count == token.utf16.count) ? replaced : token
-                cursor = end
-            }
-        }
-        return output.utf16.count == text.utf16.count ? output : text
-    }
-
-    private static func isTokenNearLinearBarcodeQuad(
-        tokenRect: CGRect,
-        lineHeight: CGFloat,
-        quad: KMBarcodeQuad,
-        imageWidth: CGFloat,
-        imageHeight: CGFloat
-    ) -> Bool {
-        let pTL = CGPoint(x: quad.topLeft.x * imageWidth, y: quad.topLeft.y * imageHeight)
-        let pTR = CGPoint(x: quad.topRight.x * imageWidth, y: quad.topRight.y * imageHeight)
-        let pBR = CGPoint(x: quad.bottomRight.x * imageWidth, y: quad.bottomRight.y * imageHeight)
-        let pBL = CGPoint(x: quad.bottomLeft.x * imageWidth, y: quad.bottomLeft.y * imageHeight)
-
-        let avgHX = 0.5 * ((pTR.x - pTL.x) + (pBR.x - pBL.x))
-        let avgHY = 0.5 * ((pTR.y - pTL.y) + (pBR.y - pBL.y))
-        let avgVX = 0.5 * ((pTL.x - pBL.x) + (pTR.x - pBR.x))
-        let avgVY = 0.5 * ((pTL.y - pBL.y) + (pTR.y - pBR.y))
-        let lenH = hypot(avgHX, avgHY)
-        let lenV = hypot(avgVX, avgVY)
-        let axisX = lenH >= lenV ? avgHX : avgVX
-        let axisY = lenH >= lenV ? avgHY : avgVY
-        let axisLen = hypot(axisX, axisY)
-        guard axisLen > 1e-3 else { return false }
-
-        let ux = axisX / axisLen
-        let uy = axisY / axisLen
-        let vx = -uy
-        let vy = ux
-
-        let cx = 0.25 * (pTL.x + pTR.x + pBR.x + pBL.x)
-        let cy = 0.25 * (pTL.y + pTR.y + pBR.y + pBL.y)
-        let corners = [pTL, pTR, pBR, pBL]
-        var qUMin = CGFloat.greatestFiniteMagnitude
-        var qUMax = -CGFloat.greatestFiniteMagnitude
-        var qVMin = CGFloat.greatestFiniteMagnitude
-        var qVMax = -CGFloat.greatestFiniteMagnitude
-        for pt in corners {
-            let dx = pt.x - cx
-            let dy = pt.y - cy
-            let u = dx * ux + dy * uy
-            let v = dx * vx + dy * vy
-            if u < qUMin { qUMin = u }
-            if u > qUMax { qUMax = u }
-            if v < qVMin { qVMin = v }
-            if v > qVMax { qVMax = v }
-        }
-
-        let tMinX = tokenRect.minX * imageWidth
-        let tMaxX = tokenRect.maxX * imageWidth
-        let tMinY = tokenRect.minY * imageHeight
-        let tMaxY = tokenRect.maxY * imageHeight
-        let tCorners = [
-            CGPoint(x: tMinX, y: tMinY),
-            CGPoint(x: tMaxX, y: tMinY),
-            CGPoint(x: tMaxX, y: tMaxY),
-            CGPoint(x: tMinX, y: tMaxY),
-        ]
-        var tUMin = CGFloat.greatestFiniteMagnitude
-        var tUMax = -CGFloat.greatestFiniteMagnitude
-        var tVMin = CGFloat.greatestFiniteMagnitude
-        var tVMax = -CGFloat.greatestFiniteMagnitude
-        for pt in tCorners {
-            let dx = pt.x - cx
-            let dy = pt.y - cy
-            let u = dx * ux + dy * uy
-            let v = dx * vx + dy * vy
-            if u < tUMin { tUMin = u }
-            if u > tUMax { tUMax = u }
-            if v < tVMin { tVMin = v }
-            if v > tVMax { tVMax = v }
-        }
-
-        let uMargin = 0.08 * (qUMax - qUMin)
-        let uOverlap = min(qUMax + uMargin, tUMax) - max(qUMin - uMargin, tUMin)
-        guard uOverlap > 0 else { return false }
-        let vGap = max(0, max(qVMin - tVMax, tVMin - qVMax))
-        let lineHeightPx = lineHeight * imageHeight
-        return vGap <= 1.5 * lineHeightPx
     }
 
     private static func isAreaCodePrefixToken(_ text: String) -> Bool {
