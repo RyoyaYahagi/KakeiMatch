@@ -678,19 +678,70 @@ public enum KMVisionRedactor {
         let score: Double
     }
 
+    /// Renders `image` into an 8-bit DeviceGray buffer with row 0 at the top edge
+    /// so pixel-level redetection fallbacks share a single orientation-invariant layout.
     static func makeGrayscaleRaster(from image: CGImage) -> GrayscaleRaster? {
-        nil
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return nil }
+        let (pixelCount, overflow) = width.multipliedReportingOverflow(by: height)
+        guard !overflow else { return nil }
+
+        // Pre-fill white so transparent regions do not read as dark ink on a matte DeviceGray context.
+        var pixels = [UInt8](repeating: 255, count: pixelCount)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else {
+                return false
+            }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        return GrayscaleRaster(width: width, height: height, pixels: pixels)
     }
 
+    /// Maps a Vision normalized box (bottom-left origin inside `cropRect`) back to full-image
+    /// Vision normalized coordinates, accounting for `CGImage.cropping(to:)` using top-left coordinates.
     static func mapNormalizedRectFromCrop(
         _ rect: CGRect,
         cropRect: CGRect,
         imageWidth: Int,
         imageHeight: Int
     ) -> CGRect? {
-        nil
+        guard imageWidth > 0, imageHeight > 0,
+              !rect.isNull, !rect.isEmpty, !rect.isInfinite,
+              !cropRect.isNull, !cropRect.isEmpty, !cropRect.isInfinite,
+              rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
+              cropRect.minX.isFinite, cropRect.minY.isFinite, cropRect.width.isFinite, cropRect.height.isFinite else {
+            return nil
+        }
+
+        let fullWidth = CGFloat(imageWidth)
+        let fullHeight = CGFloat(imageHeight)
+
+        let minX = (cropRect.minX + rect.minX * cropRect.width) / fullWidth
+        let maxX = (cropRect.minX + rect.maxX * cropRect.width) / fullWidth
+        // Convert crop bottom edge from CGImage top-left Y to Vision bottom-left Y before scaling.
+        let cropBottomFromFullBottom = fullHeight - cropRect.maxY
+        let minY = (cropBottomFromFullBottom + rect.minY * cropRect.height) / fullHeight
+        let maxY = (cropBottomFromFullBottom + rect.maxY * cropRect.height) / fullHeight
+
+        let mapped = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        let clamped = mapped.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clamped.isNull, !clamped.isEmpty else { return nil }
+        return clamped
     }
 
+    /// Computes overlapping tiles so Vision can re-scan small or long-receipt barcodes at higher
+    /// effective resolution without slicing a barcode cleanly along a boundary.
     static func barcodeTiles(
         imageWidth: Int,
         imageHeight: Int,
@@ -698,23 +749,141 @@ public enum KMVisionRedactor {
         maxTiles: Int = barcodeTileMaxCount,
         minTileSidePx: Int = barcodeTileMinSidePx
     ) -> [BarcodeTile] {
-        []
+        guard imageWidth > 0, imageHeight > 0, maxTiles >= 2 else { return [] }
+
+        // Cap overlap below 1.0 to avoid degenerate zero-stride tiling.
+        let overlap = min(max(overlapRatio, 0), 0.5)
+        let minSide = max(1, minTileSidePx)
+        let aspectHOverW = CGFloat(imageHeight) / CGFloat(imageWidth)
+        let aspectWOverH = CGFloat(imageWidth) / CGFloat(imageHeight)
+
+        var cols = 1
+        var rows = 1
+
+        if aspectHOverW >= 1.25 {
+            rows = min(maxTiles, max(2, Int(aspectHOverW.rounded())))
+            while rows > 1 && barcodeTileLength(total: imageHeight, count: rows, overlapRatio: overlap) < minSide {
+                rows -= 1
+            }
+        } else if aspectWOverH >= 1.25 {
+            cols = min(maxTiles, max(2, Int(aspectWOverH.rounded())))
+            while cols > 1 && barcodeTileLength(total: imageWidth, count: cols, overlapRatio: overlap) < minSide {
+                cols -= 1
+            }
+        } else {
+            cols = barcodeTileLength(total: imageWidth, count: 2, overlapRatio: overlap) >= minSide ? 2 : 1
+            rows = barcodeTileLength(total: imageHeight, count: 2, overlapRatio: overlap) >= minSide ? 2 : 1
+            if cols * rows > maxTiles {
+                if imageWidth >= imageHeight {
+                    rows = 1
+                } else {
+                    cols = 1
+                }
+            }
+        }
+
+        guard cols * rows > 1 else { return [] }
+
+        let tileWidth = barcodeTileLength(total: imageWidth, count: cols, overlapRatio: overlap)
+        let tileHeight = barcodeTileLength(total: imageHeight, count: rows, overlapRatio: overlap)
+        let xOrigins = barcodeTileOrigins(total: imageWidth, count: cols, tileLength: tileWidth)
+        let yOrigins = barcodeTileOrigins(total: imageHeight, count: rows, tileLength: tileHeight)
+
+        var tiles: [BarcodeTile] = []
+        tiles.reserveCapacity(cols * rows)
+        for y in yOrigins {
+            for x in xOrigins {
+                tiles.append(BarcodeTile(x: x, y: y, width: tileWidth, height: tileHeight))
+            }
+        }
+        return tiles
     }
 
+    private static func barcodeTileLength(total: Int, count: Int, overlapRatio: CGFloat) -> Int {
+        guard count > 1 else { return total }
+        // Solve L + (count - 1) * (1 - overlap) * L >= total so consecutive tiles never leave a gap.
+        let spanFactor = 1 + CGFloat(count - 1) * (1 - overlapRatio)
+        return min(total, max(1, Int(ceil(CGFloat(total) / spanFactor))))
+    }
+
+    private static func barcodeTileOrigins(total: Int, count: Int, tileLength: Int) -> [Int] {
+        guard count > 1 else { return [0] }
+        let maxOrigin = max(0, total - tileLength)
+        return (0..<count).map { index in
+            // Anchor the final tile to the exact image edge to prevent rounding gaps or out-of-bounds crops.
+            if index == count - 1 {
+                return maxOrigin
+            }
+            let raw = (Double(maxOrigin) * Double(index) / Double(count - 1)).rounded()
+            return min(maxOrigin, max(0, Int(raw)))
+        }
+    }
+
+    /// Runs full-resolution and reduced-scale barcode detection, falling back to overlapping tiles
+    /// only when whole-image passes find nothing so normal receipts incur no extra Vision latency.
     static func detectBarcodes(
         on image: CGImage,
         allowTiledFallback: Bool = true,
         runDetector: (CGImage) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)]
     ) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)] {
+        try Task.checkCancellation()
         var found = try await runDetector(image).map { (rect: $0.rect, tag: $0.symbology) }
+
         for scale in [0.5, 0.25] as [CGFloat] {
-            guard let reduced = reducedCopy(of: image, scale: scale),
-                  let extra = try? await runDetector(reduced) else { continue }
+            try Task.checkCancellation()
+            guard let reduced = reducedCopy(of: image, scale: scale) else { continue }
+            let extra: [(rect: CGRect, symbology: BarcodeSymbology)]
+            do {
+                extra = try await runDetector(reduced)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Only the full-resolution pass may fail redaction; auxiliary passes are best-effort.
+                continue
+            }
             found = mergeBarcodeBoxes(found, with: extra.map { (rect: $0.rect, tag: $0.symbology) })
         }
+
+        if allowTiledFallback && found.isEmpty {
+            let tiles = barcodeTiles(imageWidth: image.width, imageHeight: image.height)
+            for tile in tiles {
+                try Task.checkCancellation()
+                guard let cropped = image.cropping(to: tile.cropRect),
+                      cropped.width > 0, cropped.height > 0 else {
+                    continue
+                }
+                let tileDetections: [(rect: CGRect, symbology: BarcodeSymbology)]
+                do {
+                    tileDetections = try await runDetector(cropped)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    continue
+                }
+                let mapped = tileDetections.compactMap { item -> (rect: CGRect, tag: BarcodeSymbology)? in
+                    guard let mappedRect = mapNormalizedRectFromCrop(
+                        item.rect,
+                        cropRect: tile.cropRect,
+                        imageWidth: image.width,
+                        imageHeight: image.height
+                    ) else {
+                        return nil
+                    }
+                    return (rect: mappedRect, tag: item.symbology)
+                }
+                // Scan all tiles without early exit so receipts with multiple barcodes catch every symbol.
+                if !mapped.isEmpty {
+                    found = mergeBarcodeBoxes(found, with: mapped)
+                }
+            }
+        }
+
         return found.map { (rect: $0.rect, symbology: $0.tag) }
     }
 
+    /// Finds horizontal ink bands missed by primary OCR/barcodes and returns up to `config.maxBands`
+    /// candidates ordered by descending `score` (ties broken top-to-bottom) so higher-priority
+    /// header/footer bands are re-OCR'd first if work is bounded or cancelled.
     static func detectUncoveredInkBands(
         in raster: GrayscaleRaster,
         coveredBoxes: [CGRect],
@@ -722,7 +891,271 @@ public enum KMVisionRedactor {
         medianCharHeight: CGFloat? = nil,
         config: InkBandConfig = .default
     ) -> [InkBandCandidate] {
-        []
+        let width = raster.width
+        let height = raster.height
+        guard width > 0, height > 0, raster.pixels.count >= width * height,
+              config.maxBands > 0, config.maxTotalHeightFraction > 0 else {
+            return []
+        }
+
+        let scanMinX: Int
+        let scanMaxX: Int
+        if let range = scanXRangeNormalized {
+            let lower = max(0, min(1, range.lowerBound))
+            let upper = max(lower, min(1, range.upperBound))
+            scanMinX = max(0, min(width, Int(floor(lower * CGFloat(width)))))
+            scanMaxX = max(scanMinX, min(width, Int(ceil(upper * CGFloat(width)))))
+        } else {
+            scanMinX = 0
+            scanMaxX = width
+        }
+        let scanW = scanMaxX - scanMinX
+        guard scanW > 0 else { return [] }
+
+        var histogram = [Int](repeating: 0, count: 256)
+        for row in 0..<height {
+            let rowOffset = row * width
+            for col in scanMinX..<scanMaxX {
+                histogram[Int(raster.pixels[rowOffset + col])] += 1
+            }
+        }
+
+        let paper = histogramLevel(histogram, fraction: inkPaperPercentile)
+        // Compute inkFloor from pixels darker than paper - inkMinDepth so sparse pages (>95% paper)
+        // still resolve true ink darkness instead of collapsing the 5th percentile onto paper white.
+        let inkCutoff = paper - inkMinDepth
+        guard inkCutoff >= 0 else { return [] }
+        var darkHistogram = [Int](repeating: 0, count: 256)
+        var darkTotal = 0
+        for level in 0...inkCutoff {
+            let count = histogram[level]
+            darkHistogram[level] = count
+            darkTotal += count
+        }
+        let minDarkPixels = max(config.minRowDarkPixels, Int(ceil(config.minRowDarkFraction * Double(scanW))))
+        guard darkTotal >= minDarkPixels else { return [] }
+
+        let inkFloor = histogramLevel(darkHistogram, fraction: inkFloorPercentile)
+        let contrast = max(0, paper - inkFloor)
+        let depth = min(inkDelta, Int(Double(contrast) * inkDepthShare))
+        guard depth >= inkMinDepth else { return [] }
+        let inkThreshold = UInt8(max(0, min(255, paper - depth)))
+
+        var rowHasInk = [Bool](repeating: false, count: height)
+        var rowTransitions = [Int](repeating: 0, count: height)
+        for row in 0..<height {
+            let rowOffset = row * width
+            var darkCount = 0
+            var transitions = 0
+            var prevDark = false
+            for col in scanMinX..<scanMaxX {
+                let isDark = raster.pixels[rowOffset + col] <= inkThreshold
+                if isDark { darkCount += 1 }
+                if col > scanMinX && isDark != prevDark { transitions += 1 }
+                prevDark = isDark
+            }
+            let darkFraction = Double(darkCount) / Double(scanW)
+            // Capping darkFraction excludes solid blackouts, existing redaction bars, and full-width horizontal rules.
+            rowHasInk[row] = darkCount >= minDarkPixels && darkFraction <= config.maxRowDarkFraction
+            rowTransitions[row] = transitions
+        }
+
+        var rowCovered = [Bool](repeating: false, count: height)
+        for box in coveredBoxes {
+            guard !box.isNull, !box.isEmpty, !box.isInfinite else { continue }
+            let boxMinX = box.minX * CGFloat(width)
+            let boxMaxX = box.maxX * CGFloat(width)
+            if boxMaxX <= CGFloat(scanMinX) || boxMinX >= CGFloat(scanMaxX) { continue }
+            let topRow = max(0, min(height, Int(floor((1.0 - box.maxY) * CGFloat(height)))))
+            let bottomRow = max(topRow, min(height, Int(ceil((1.0 - box.minY) * CGFloat(height)))))
+            if topRow < bottomRow {
+                for row in topRow..<bottomRow {
+                    rowCovered[row] = true
+                }
+            }
+        }
+
+        let charHeightPx: CGFloat
+        if let medianCharHeight, medianCharHeight > 0 {
+            charHeightPx = max(CGFloat(config.minBandHeightPx), medianCharHeight * CGFloat(height))
+        } else {
+            charHeightPx = max(CGFloat(config.minBandHeightPx), CGFloat(height) * 0.015)
+        }
+        let mergeGapPx = max(1, Int(ceil(config.mergeGapRatio * charHeightPx)))
+        let minBandHeightPx = max(config.minBandHeightPx, Int(ceil(config.minBandHeightRatio * charHeightPx)))
+        let ratioCapPx = Int(ceil(config.maxBandHeightRatio * charHeightPx))
+        let imageCapPx = Int(ceil(config.maxBandHeightImageFraction * CGFloat(height)))
+        let maxBandHeightPx = max(config.minMaxBandHeightPx, min(ratioCapPx, imageCapPx))
+
+        var rawRuns: [(start: Int, end: Int)] = []
+        var row = 0
+        while row < height {
+            if rowHasInk[row] && !rowCovered[row] {
+                let start = row
+                while row < height && rowHasInk[row] && !rowCovered[row] {
+                    row += 1
+                }
+                rawRuns.append((start: start, end: row))
+            } else {
+                row += 1
+            }
+        }
+        guard !rawRuns.isEmpty else { return [] }
+
+        var mergedRuns: [(start: Int, end: Int)] = []
+        for run in rawRuns {
+            if let last = mergedRuns.last {
+                let gap = run.start - last.end
+                let gapHasCoveredRow = (last.end..<run.start).contains { rowCovered[$0] }
+                // Merging across covered rows would re-OCR already-read lines instead of staying strictly additive.
+                if gap <= mergeGapPx && !gapHasCoveredRow {
+                    mergedRuns[mergedRuns.count - 1].end = run.end
+                    continue
+                }
+            }
+            mergedRuns.append(run)
+        }
+
+        struct FilteredBand {
+            let start: Int
+            let end: Int
+            let wasSplit: Bool
+        }
+
+        var filteredBands: [FilteredBand] = []
+        for run in mergedRuns {
+            let bandHeight = run.end - run.start
+            if bandHeight < minBandHeightPx { continue }
+            if bandHeight <= maxBandHeightPx {
+                filteredBands.append(FilteredBand(start: run.start, end: run.end, wasSplit: false))
+                continue
+            }
+            // Oversized bands flush against the top or bottom border are almost always desk/background shadows rather than receipt text.
+            if run.start == 0 || run.end == height || bandHeight > maxBandHeightPx * 2 {
+                continue
+            }
+            let splitLower = max(run.start + minBandHeightPx, run.end - maxBandHeightPx)
+            let splitUpper = min(run.end - minBandHeightPx, run.start + maxBandHeightPx)
+            guard splitLower <= splitUpper else { continue }
+            let mid = (run.start + run.end) / 2
+            var bestSplit = mid
+            var bestTransitions = Int.max
+            var bestDist = Int.max
+            for candidateRow in splitLower...splitUpper {
+                let t = rowTransitions[candidateRow]
+                let dist = abs(candidateRow - mid)
+                if t < bestTransitions || (t == bestTransitions && dist < bestDist) {
+                    bestTransitions = t
+                    bestDist = dist
+                    bestSplit = candidateRow
+                }
+            }
+            filteredBands.append(FilteredBand(start: run.start, end: bestSplit, wasSplit: true))
+            filteredBands.append(FilteredBand(start: bestSplit, end: run.end, wasSplit: true))
+        }
+        guard !filteredBands.isEmpty else { return [] }
+
+        let padY = max(config.minPadYPx, Int(ceil(config.padYRatio * charHeightPx)))
+        struct PaddedBand {
+            var paddedStart: Int
+            var paddedEnd: Int
+            var rawStart: Int
+            var rawEnd: Int
+            let wasSplit: Bool
+        }
+
+        var paddedBands: [PaddedBand] = []
+        for band in filteredBands {
+            let pStart = max(0, band.start - padY)
+            let pEnd = min(height, band.end + padY)
+            if var last = paddedBands.last,
+               !last.wasSplit && !band.wasSplit,
+               pStart <= last.paddedEnd {
+                // Keeping split halves separate prevents padding overlap from undoing the maxBandHeightPx split.
+                last.paddedEnd = max(last.paddedEnd, pEnd)
+                last.rawEnd = max(last.rawEnd, band.end)
+                paddedBands[paddedBands.count - 1] = last
+            } else {
+                paddedBands.append(PaddedBand(
+                    paddedStart: pStart,
+                    paddedEnd: pEnd,
+                    rawStart: band.start,
+                    rawEnd: band.end,
+                    wasSplit: band.wasSplit
+                ))
+            }
+        }
+
+        var candidates: [InkBandCandidate] = []
+        candidates.reserveCapacity(paddedBands.count)
+        for band in paddedBands {
+            let cropH = band.paddedEnd - band.paddedStart
+            guard cropH > 0 else { continue }
+
+            var inkRowCount = 0
+            var totalTransitions = 0
+            for r in band.rawStart..<band.rawEnd where rowHasInk[r] && !rowCovered[r] {
+                inkRowCount += 1
+                totalTransitions += rowTransitions[r]
+            }
+            guard inkRowCount > 0 else { continue }
+
+            let centerFraction = Double(band.rawStart + band.rawEnd) / (2.0 * Double(height))
+            // Header and footer regions hold the highest concentration of missed PII (phone, store contact, card PAN, member ID).
+            let positionWeight: Double
+            if centerFraction <= 0.35 {
+                positionWeight = 1.5
+            } else if centerFraction >= 0.75 {
+                positionWeight = 1.4
+            } else {
+                positionWeight = 1.0
+            }
+
+            let rawHeightRatio = CGFloat(band.rawEnd - band.rawStart) / max(1, charHeightPx)
+            let heightFitness: Double
+            if (0.7...2.5).contains(rawHeightRatio) {
+                heightFitness = 1.0
+            } else if rawHeightRatio < 0.7 {
+                heightFitness = Double(max(0.2, rawHeightRatio / 0.7))
+            } else {
+                heightFitness = Double(max(0.2, 2.5 / rawHeightRatio))
+            }
+
+            let meanTransitions = Double(totalTransitions) / Double(inkRowCount)
+            let transitionDensity = min(1.0, meanTransitions / max(8.0, Double(scanW) * 0.04))
+            let score = positionWeight * (0.55 * transitionDensity + 0.45 * heightFitness)
+
+            let cropRect = CGRect(
+                x: CGFloat(scanMinX),
+                y: CGFloat(band.paddedStart),
+                width: CGFloat(scanW),
+                height: CGFloat(cropH)
+            )
+            let normalizedRect = mapNormalizedRectFromCrop(
+                CGRect(x: 0, y: 0, width: 1, height: 1),
+                cropRect: cropRect,
+                imageWidth: width,
+                imageHeight: height
+            ) ?? .zero
+            candidates.append(InkBandCandidate(cropRect: cropRect, normalizedRect: normalizedRect, score: score))
+        }
+
+        let ranked = candidates.sorted { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.cropRect.minY < rhs.cropRect.minY
+        }
+
+        let maxTotalHeightPx = Int(floor(config.maxTotalHeightFraction * CGFloat(height)))
+        var selected: [InkBandCandidate] = []
+        var accumulatedHeightPx = 0
+        for candidate in ranked {
+            if selected.count >= config.maxBands { break }
+            let candidateHeightPx = Int(candidate.cropRect.height.rounded())
+            if accumulatedHeightPx + candidateHeightPx > maxTotalHeightPx { continue }
+            selected.append(candidate)
+            accumulatedHeightPx += candidateHeightPx
+        }
+        return selected
     }
 
     static func filterNovelReOCRObservations(
@@ -730,14 +1163,102 @@ public enum KMVisionRedactor {
         existing: [KMOCRLineObservation],
         iouThreshold: CGFloat = 0.5
     ) -> [KMOCRLineObservation] {
-        []
+        var accepted: [KMOCRLineObservation] = []
+        for candidate in extra {
+            guard !candidate.boundingBox.isNull,
+                  !candidate.boundingBox.isEmpty,
+                  !candidate.boundingBox.isInfinite,
+                  !candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                continue
+            }
+            let overlapsExisting = existing.contains {
+                intersectionOverUnion($0.boundingBox, candidate.boundingBox) >= iouThreshold
+            }
+            if overlapsExisting { continue }
+            let overlapsAccepted = accepted.contains {
+                intersectionOverUnion($0.boundingBox, candidate.boundingBox) >= iouThreshold
+            }
+            if overlapsAccepted { continue }
+            accepted.append(candidate)
+        }
+        return accepted
     }
 
+    /// Appends only newly discovered sensitive regions from `combined` onto `primary` so re-OCR can never
+    /// weaken, alter, or re-parameterize any primary detection.
     static func mergeAdditiveTextRegions(
         primary: KMRedactionDetection,
         combined: KMRedactionDetection
     ) -> KMRedactionDetection {
-        primary
+        var regions = primary.regions
+        var regionObservationLines = primary.regionObservationLines
+        var lines = primary.lines
+        var regionRules = primary.regionRules
+        var regionTexts = primary.regionTexts
+        var addedRegions: [CGRect] = []
+
+        let syncObservationLines = primary.regionObservationLines.count == primary.regions.count
+            && combined.regionObservationLines.count == combined.regions.count
+        let syncRules = primary.regionRules.count == primary.regions.count
+            && combined.regionRules.count == combined.regions.count
+        let syncTexts = primary.regionTexts.count == primary.regions.count
+            && combined.regionTexts.count == combined.regions.count
+
+        for index in combined.regions.indices {
+            let candidate = combined.regions[index]
+            let coveredByPrimary = primary.regions.contains {
+                $0.contains(candidate) || intersectionOverUnion($0, candidate) > 0.8
+            }
+            if coveredByPrimary { continue }
+
+            regions.append(candidate)
+            addedRegions.append(candidate)
+
+            let observationLine = combined.regionObservationLines.indices.contains(index)
+                ? combined.regionObservationLines[index]
+                : candidate
+            if syncObservationLines {
+                regionObservationLines.append(observationLine)
+            }
+            lines.append(observationLine)
+            if syncRules {
+                regionRules.append(combined.regionRules[index])
+            }
+            if syncTexts {
+                regionTexts.append(combined.regionTexts[index])
+            }
+        }
+
+        // Only remove primary protected boxes that conflict with newly added sensitive masks;
+        // never adopt new non-sensitive protected boxes from re-OCR that could shrink existing masks.
+        let protectedRegions = primary.protectedRegions.filter { rect in
+            !addedRegions.contains { $0.intersects(rect) }
+        }
+
+        var unmaskedDigitCandidates = primary.unmaskedDigitCandidates
+        for candidate in combined.unmaskedDigitCandidates {
+            let duplicate = primary.unmaskedDigitCandidates.contains {
+                $0.rect.contains(candidate.rect) || intersectionOverUnion($0.rect, candidate.rect) > 0.8
+            }
+            let alreadyMasked = regions.contains {
+                $0.contains(candidate.rect) || intersectionOverUnion($0.rect, candidate.rect) > 0.8
+            }
+            if !duplicate && !alreadyMasked {
+                unmaskedDigitCandidates.append(candidate)
+            }
+        }
+
+        return KMRedactionDetection(
+            regions: regions,
+            regionObservationLines: regionObservationLines,
+            lines: lines,
+            protectedRegions: protectedRegions,
+            unmaskedDigitCandidates: unmaskedDigitCandidates,
+            medianCharHeight: primary.medianCharHeight,
+            lineTexts: primary.lineTexts,
+            regionRules: regionRules,
+            regionTexts: regionTexts
+        )
     }
 
     static func reducedCopy(of image: CGImage, scale: CGFloat) -> CGImage? {
@@ -802,11 +1323,75 @@ public enum KMVisionRedactor {
         let linearBarcodes = zip(regions, regionKinds).compactMap { rect, kind in
             kind == .barcode1D ? rect : nil
         }
-        let detected = KMRedactionRules.detectRegions(
+        let imageSize = CGSize(width: image.width, height: image.height)
+        let primary = KMRedactionRules.detectRegions(
             in: ocrLines,
-            imageSize: CGSize(width: image.width, height: image.height),
+            imageSize: imageSize,
             linearBarcodes: linearBarcodes
         )
+        var detected = primary
+
+        if allowRedetection, let raster = makeGrayscaleRaster(from: image) {
+            let coveredBoxes = ocrLines.map(\.boundingBox) + barcodes.map(\.rect)
+            let bands = detectUncoveredInkBands(
+                in: raster,
+                coveredBoxes: coveredBoxes,
+                medianCharHeight: primary.medianCharHeight
+            )
+            var reOCRObservations: [KMOCRLineObservation] = []
+            for band in bands {
+                try Task.checkCancellation()
+                guard let cropped = image.cropping(to: band.cropRect),
+                      cropped.width > 0, cropped.height > 0 else { continue }
+                let bandObservations: [KMOCRLineObservation]
+                do {
+                    bandObservations = try await recognizeText(cropped)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // Best-effort re-OCR must never turn a recoverable primary detection into `.detectionError`.
+                    continue
+                }
+                let cropRect = band.cropRect
+                let fullWidth = image.width
+                let fullHeight = image.height
+                for obs in bandObservations {
+                    guard let mappedBox = mapNormalizedRectFromCrop(
+                        obs.boundingBox,
+                        cropRect: cropRect,
+                        imageWidth: fullWidth,
+                        imageHeight: fullHeight
+                    ) else {
+                        continue
+                    }
+                    let originalBoxForRange = obs.boxForRange
+                    reOCRObservations.append(KMOCRLineObservation(
+                        text: obs.text,
+                        confidence: obs.confidence,
+                        boundingBox: mappedBox,
+                        boxForRange: { range in
+                            guard let subRect = originalBoxForRange(range) else { return nil }
+                            return mapNormalizedRectFromCrop(
+                                subRect,
+                                cropRect: cropRect,
+                                imageWidth: fullWidth,
+                                imageHeight: fullHeight
+                            )
+                        }
+                    ))
+                }
+            }
+
+            let novel = filterNovelReOCRObservations(reOCRObservations, existing: ocrLines)
+            if !novel.isEmpty {
+                let combined = KMRedactionRules.detectRegions(
+                    in: ocrLines + novel,
+                    imageSize: imageSize,
+                    linearBarcodes: linearBarcodes
+                )
+                detected = mergeAdditiveTextRegions(primary: primary, combined: combined)
+            }
+        }
         regions.append(contentsOf: detected.regions)
         regionObservationLines.append(contentsOf: detected.regionObservationLines)
         lines.append(contentsOf: detected.lines)
@@ -829,7 +1414,8 @@ public enum KMVisionRedactor {
         let protectedRegions = detected.protectedRegions.filter { rect in
             !maskedPanPrefixes.contains { $0.region.intersects(rect) }
         }
-        let text = detected.lineTexts
+        // Readability is evaluated strictly on the primary pass so re-OCR cannot alter `.unreadable` stops.
+        let text = primary.lineTexts
         return Detection(
             regions: regions,
             lines: lines,
