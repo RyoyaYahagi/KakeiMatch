@@ -189,7 +189,7 @@ final class KMMoneyForwardModel {
     func startCategorySuggestion(for key: String) -> Task<Void, Never>? {
         guard !isBusy else { return nil }
         suggestionTask?.cancel()
-        let task = Task { [weak self] in
+        let task: Task<Void, Never> = Task { [weak self] in
             await self?.suggestCategory(for: key)
         }
         suggestionTask = task
@@ -274,7 +274,7 @@ final class KMMoneyForwardModel {
                 pendingSuggestionKey = nil
                 // Closing KMGuestStartDialog cancels its `.task`, so run the category suggestion in a model-owned
                 // task (`suggestionTask`) that survives dialog dismissal.
-                let task = Task { [weak self] in await self?.suggestCategory(for: key) }
+                let task: Task<Void, Never> = Task { [weak self] in await self?.suggestCategory(for: key) }
                 suggestionTask = task
                 await task.value
             }
