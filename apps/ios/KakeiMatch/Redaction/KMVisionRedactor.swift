@@ -678,6 +678,112 @@ public enum KMVisionRedactor {
         let score: Double
     }
 
+    static let pixelBarcodeMaxCount = 6
+
+    struct PixelBarcodeConfig: Sendable, Equatable {
+        let maxCandidates: Int
+        let minLocalContrast: Int
+        let localWindowWidthPx: Int
+        let minStripeWidthPx: Int
+        let minStripeHeightPx: Int
+        let maxStripeHeightImageFraction: CGFloat
+        let minStripeAspectRatio: CGFloat
+        let minRowTransitions: Int
+        let minTransitionDensity: Double
+        let maxTransitionDensity: Double
+        let minDarkFraction: Double
+        let maxDarkFraction: Double
+        let maxBarWidthPx: Int
+        let maxVerticalGapPx: Int
+        let minColumnConsistency: Double
+        let maxColumnVerticalTransitions: Double
+        let minProjectionContrast: Double
+        let minProjectionTransitions: Int
+        let maxMedianRunWidthPx: Double
+        let minQRModulePx: Double
+        let maxQRModulePx: Double
+        let qrFinderRatioTolerance: Double
+        let qrFinderCenterTolerance: Double
+        let qrFinderSizeRatioMax: Double
+        let qrMinLegToFinderRatio: Double
+        let qrMaxLegAspectRatio: Double
+        let qrMaxRightAngleCosine: Double
+        let qrMaxSideImageFraction: CGFloat
+        let overlapExclusionIoU: CGFloat
+        let ocrOverlapExclusionFraction: CGFloat
+
+        static let `default` = PixelBarcodeConfig()
+
+        init(
+            maxCandidates: Int = KMVisionRedactor.pixelBarcodeMaxCount,
+            minLocalContrast: Int = 16,
+            localWindowWidthPx: Int = 64,
+            minStripeWidthPx: Int = 60,
+            minStripeHeightPx: Int = 18,
+            maxStripeHeightImageFraction: CGFloat = 0.25,
+            minStripeAspectRatio: CGFloat = 1.2,
+            minRowTransitions: Int = 36,
+            minTransitionDensity: Double = 0.11,
+            maxTransitionDensity: Double = 0.90,
+            minDarkFraction: Double = 0.15,
+            maxDarkFraction: Double = 0.85,
+            maxBarWidthPx: Int = 18,
+            maxVerticalGapPx: Int = 4,
+            minColumnConsistency: Double = 0.70,
+            maxColumnVerticalTransitions: Double = 2.5,
+            minProjectionContrast: Double = 14.0,
+            minProjectionTransitions: Int = 36,
+            maxMedianRunWidthPx: Double = 9.0,
+            minQRModulePx: Double = 1.5,
+            maxQRModulePx: Double = 40.0,
+            qrFinderRatioTolerance: Double = 0.55,
+            qrFinderCenterTolerance: Double = 1.2,
+            qrFinderSizeRatioMax: Double = 1.8,
+            qrMinLegToFinderRatio: Double = 2.0,
+            qrMaxLegAspectRatio: Double = 1.35,
+            qrMaxRightAngleCosine: Double = 0.35,
+            qrMaxSideImageFraction: CGFloat = 0.70,
+            overlapExclusionIoU: CGFloat = 0.15,
+            ocrOverlapExclusionFraction: CGFloat = 0.25
+        ) {
+            self.maxCandidates = maxCandidates
+            self.minLocalContrast = minLocalContrast
+            self.localWindowWidthPx = localWindowWidthPx
+            self.minStripeWidthPx = minStripeWidthPx
+            self.minStripeHeightPx = minStripeHeightPx
+            self.maxStripeHeightImageFraction = maxStripeHeightImageFraction
+            self.minStripeAspectRatio = minStripeAspectRatio
+            self.minRowTransitions = minRowTransitions
+            self.minTransitionDensity = minTransitionDensity
+            self.maxTransitionDensity = maxTransitionDensity
+            self.minDarkFraction = minDarkFraction
+            self.maxDarkFraction = maxDarkFraction
+            self.maxBarWidthPx = maxBarWidthPx
+            self.maxVerticalGapPx = maxVerticalGapPx
+            self.minColumnConsistency = minColumnConsistency
+            self.maxColumnVerticalTransitions = maxColumnVerticalTransitions
+            self.minProjectionContrast = minProjectionContrast
+            self.minProjectionTransitions = minProjectionTransitions
+            self.maxMedianRunWidthPx = maxMedianRunWidthPx
+            self.minQRModulePx = minQRModulePx
+            self.maxQRModulePx = maxQRModulePx
+            self.qrFinderRatioTolerance = qrFinderRatioTolerance
+            self.qrFinderCenterTolerance = qrFinderCenterTolerance
+            self.qrFinderSizeRatioMax = qrFinderSizeRatioMax
+            self.qrMinLegToFinderRatio = qrMinLegToFinderRatio
+            self.qrMaxLegAspectRatio = qrMaxLegAspectRatio
+            self.qrMaxRightAngleCosine = qrMaxRightAngleCosine
+            self.qrMaxSideImageFraction = qrMaxSideImageFraction
+            self.overlapExclusionIoU = overlapExclusionIoU
+            self.ocrOverlapExclusionFraction = ocrOverlapExclusionFraction
+        }
+    }
+
+    struct PixelBarcodeCandidate: Equatable, Sendable {
+        let rect: CGRect
+        let kind: MaskKind
+    }
+
     /// Renders `image` into an 8-bit DeviceGray buffer with row 0 at the top edge
     /// so pixel-level redetection fallbacks share a single orientation-invariant layout.
     static func makeGrayscaleRaster(from image: CGImage) -> GrayscaleRaster? {
@@ -1169,6 +1275,745 @@ public enum KMVisionRedactor {
         return selected
     }
 
+    /// Detects 1D vertical-stripe barcodes and 2D QR finder-pattern regions directly from grayscale pixels
+    /// as a fallback when Vision's barcode detector returns nothing in those regions.
+    static func detectPixelBarcodeRegions(
+        in raster: GrayscaleRaster,
+        coveredBarcodeBoxes: [CGRect],
+        ocrBoxes: [CGRect] = [],
+        config: PixelBarcodeConfig = .default
+    ) -> [PixelBarcodeCandidate] {
+        let width = raster.width
+        let height = raster.height
+        guard width > 0, height > 0, config.maxCandidates > 0 else { return [] }
+        let (expectedPixels, overflow) = width.multipliedReportingOverflow(by: height)
+        guard !overflow, raster.pixels.count >= expectedPixels else { return [] }
+
+        let stripeCandidates = detectPixel1DStripeBarcodes(in: raster, config: config)
+        let qrCandidates = detectPixelQRCodes(in: raster, config: config)
+
+        var combined: [PixelBarcodeCandidate] = []
+        for candidate in qrCandidates + stripeCandidates {
+            if combined.count >= config.maxCandidates { break }
+            let overlapsExistingBarcode = coveredBarcodeBoxes.contains { box in
+                guard !box.isNull, !box.isEmpty, !box.isInfinite else { return false }
+                if intersectionOverUnion(box, candidate.rect) >= config.overlapExclusionIoU {
+                    return true
+                }
+                let inter = box.intersection(candidate.rect)
+                guard !inter.isNull, !inter.isEmpty else { return false }
+                let minArea = min(box.width * box.height, candidate.rect.width * candidate.rect.height)
+                return minArea > 0 && (inter.width * inter.height) / minArea >= 0.40
+            }
+            if overlapsExistingBarcode { continue }
+
+            // Never mask over regions where Vision OCR already recognized text lines.
+            let overlapsOCR = ocrBoxes.contains { box in
+                guard !box.isNull, !box.isEmpty, !box.isInfinite else { return false }
+                let inter = box.intersection(candidate.rect)
+                guard !inter.isNull, !inter.isEmpty else { return false }
+                let minArea = min(box.width * box.height, candidate.rect.width * candidate.rect.height)
+                return minArea > 0 && (inter.width * inter.height) / minArea >= config.ocrOverlapExclusionFraction
+            }
+            if overlapsOCR { continue }
+
+            let overlapsSelf = combined.contains {
+                intersectionOverUnion($0.rect, candidate.rect) >= config.overlapExclusionIoU
+            }
+            if overlapsSelf { continue }
+
+            combined.append(candidate)
+        }
+        return combined
+    }
+
+    private static func binarizeRowLocally(
+        pixels: [UInt8],
+        rowOffset: Int,
+        width: Int,
+        windowWidth: Int,
+        minContrast: Int,
+        into isDark: inout [Bool],
+        thresholds: inout [UInt8]
+    ) {
+        let halfWin = max(8, windowWidth / 2)
+        let chunkCount = (width + halfWin - 1) / halfWin
+        var chunkMin = [Int](repeating: 255, count: chunkCount)
+        var chunkMax = [Int](repeating: 0, count: chunkCount)
+
+        for chunkIdx in 0..<chunkCount {
+            let start = chunkIdx * halfWin
+            let end = min(width, start + halfWin)
+            var lo = 255
+            var hi = 0
+            for col in start..<end {
+                let v = Int(pixels[rowOffset + col])
+                if v < lo { lo = v }
+                if v > hi { hi = v }
+            }
+            chunkMin[chunkIdx] = lo
+            chunkMax[chunkIdx] = hi
+        }
+
+        for chunkIdx in 0..<chunkCount {
+            let start = chunkIdx * halfWin
+            let end = min(width, start + halfWin)
+            let prevIdx = max(0, chunkIdx - 1)
+            let nextIdx = min(chunkCount - 1, chunkIdx + 1)
+            let winMin = min(chunkMin[chunkIdx], min(chunkMin[prevIdx], chunkMin[nextIdx]))
+            let winMax = max(chunkMax[chunkIdx], max(chunkMax[prevIdx], chunkMax[nextIdx]))
+            let contrast = winMax - winMin
+            if contrast < minContrast {
+                for col in start..<end {
+                    isDark[col] = false
+                    thresholds[col] = 0
+                }
+            } else {
+                let threshold = UInt8((winMin + winMax) / 2)
+                for col in start..<end {
+                    thresholds[col] = threshold
+                    isDark[col] = pixels[rowOffset + col] < threshold
+                }
+            }
+        }
+    }
+
+    private static func detectPixel1DStripeBarcodes(
+        in raster: GrayscaleRaster,
+        config: PixelBarcodeConfig
+    ) -> [PixelBarcodeCandidate] {
+        let width = raster.width
+        let height = raster.height
+        guard width >= config.minStripeWidthPx, height >= config.minStripeHeightPx else { return [] }
+
+        struct RowSegment {
+            let row: Int
+            let startX: Int
+            let endX: Int
+        }
+
+        struct StripeGroup {
+            var minX: Int
+            var maxX: Int
+            var minRow: Int
+            var maxRow: Int
+            var lastRow: Int
+        }
+
+        var isDark = [Bool](repeating: false, count: width)
+        var thresholds = [UInt8](repeating: 0, count: width)
+        var groups: [StripeGroup] = []
+        let rowStep = height > 1200 ? 2 : 1
+
+        for row in stride(from: 0, to: height, by: rowStep) {
+            let rowOffset = row * width
+            binarizeRowLocally(
+                pixels: raster.pixels,
+                rowOffset: rowOffset,
+                width: width,
+                windowWidth: config.localWindowWidthPx,
+                minContrast: config.minLocalContrast,
+                into: &isDark,
+                thresholds: &thresholds
+            )
+
+            // Collect horizontal transition positions along the row.
+            var segStart = -1
+            var segLastTransition = -1
+            var transitions = 0
+            var rowSegments: [RowSegment] = []
+
+            func finalizeSegment(endX: Int) {
+                guard segStart >= 0 else { return }
+                let segW = endX - segStart
+                guard segW >= config.minStripeWidthPx,
+                      transitions >= config.minRowTransitions else {
+                    return
+                }
+                let density = Double(transitions) / Double(segW)
+                guard density >= config.minTransitionDensity,
+                      density <= config.maxTransitionDensity else {
+                    return
+                }
+                var darkCount = 0
+                for col in segStart..<endX where isDark[col] {
+                    darkCount += 1
+                }
+                let darkFrac = Double(darkCount) / Double(segW)
+                guard darkFrac >= config.minDarkFraction,
+                      darkFrac <= config.maxDarkFraction else {
+                    return
+                }
+                rowSegments.append(RowSegment(row: row, startX: segStart, endX: endX))
+            }
+
+            for col in 1..<width {
+                if isDark[col] != isDark[col - 1] {
+                    if segStart < 0 {
+                        segStart = max(0, col - min(config.maxBarWidthPx, col))
+                        segLastTransition = col
+                        transitions = 1
+                    } else if col - segLastTransition <= config.maxBarWidthPx {
+                        segLastTransition = col
+                        transitions += 1
+                    } else {
+                        let endX = min(width, segLastTransition + min(config.maxBarWidthPx, width - segLastTransition))
+                        finalizeSegment(endX: endX)
+                        segStart = max(0, col - min(config.maxBarWidthPx, col))
+                        segLastTransition = col
+                        transitions = 1
+                    }
+                }
+            }
+            if segStart >= 0 {
+                let endX = min(width, segLastTransition + min(config.maxBarWidthPx, width - segLastTransition))
+                finalizeSegment(endX: endX)
+            }
+
+            for seg in rowSegments {
+                let segW = seg.endX - seg.startX
+                var matchedIdx: Int?
+                for idx in groups.indices.reversed() {
+                    if seg.row - groups[idx].lastRow > config.maxVerticalGapPx { continue }
+                    let overlap = min(groups[idx].maxX, seg.endX) - max(groups[idx].minX, seg.startX)
+                    let minW = min(groups[idx].maxX - groups[idx].minX, segW)
+                    if overlap > 0 && Double(overlap) >= 0.5 * Double(minW) {
+                        matchedIdx = idx
+                        break
+                    }
+                }
+                if let idx = matchedIdx {
+                    groups[idx].minX = min(groups[idx].minX, seg.startX)
+                    groups[idx].maxX = max(groups[idx].maxX, seg.endX)
+                    groups[idx].maxRow = seg.row + 1
+                    groups[idx].lastRow = seg.row
+                } else {
+                    groups.append(StripeGroup(
+                        minX: seg.startX,
+                        maxX: seg.endX,
+                        minRow: seg.row,
+                        maxRow: seg.row + 1,
+                        lastRow: seg.row
+                    ))
+                }
+            }
+        }
+
+        let maxBoxHeightPx = max(config.minStripeHeightPx, Int(ceil(config.maxStripeHeightImageFraction * CGFloat(height))))
+        var results: [PixelBarcodeCandidate] = []
+
+        for group in groups {
+            let boxW = group.maxX - group.minX
+            let boxH = group.maxRow - group.minRow
+            guard boxW >= config.minStripeWidthPx,
+                  boxH >= config.minStripeHeightPx,
+                  boxH <= maxBoxHeightPx,
+                  CGFloat(boxW) / CGFloat(boxH) >= config.minStripeAspectRatio else {
+                continue
+            }
+
+            // Compute vertical column projection and column-wise vertical consistency.
+            var colMean = [Double](repeating: 0, count: boxW)
+            for row in group.minRow..<group.maxRow {
+                let rowOffset = row * width
+                for i in 0..<boxW {
+                    colMean[i] += Double(raster.pixels[rowOffset + group.minX + i])
+                }
+            }
+            for i in 0..<boxW {
+                colMean[i] /= Double(boxH)
+            }
+
+            // Local adaptive thresholds on the 1D vertical projection.
+            let halfWin = max(8, config.localWindowWidthPx / 2)
+            let chunkCount = (boxW + halfWin - 1) / halfWin
+            var chunkMin = [Double](repeating: 255, count: chunkCount)
+            var chunkMax = [Double](repeating: 0, count: chunkCount)
+            for c in 0..<chunkCount {
+                let s = c * halfWin
+                let e = min(boxW, s + halfWin)
+                var lo = 255.0
+                var hi = 0.0
+                for i in s..<e {
+                    if colMean[i] < lo { lo = colMean[i] }
+                    if colMean[i] > hi { hi = colMean[i] }
+                }
+                chunkMin[c] = lo
+                chunkMax[c] = hi
+            }
+
+            var projDark = [Bool](repeating: false, count: boxW)
+            var projThresh = [Double](repeating: 0, count: boxW)
+            var maxLocalContrast = 0.0
+            for c in 0..<chunkCount {
+                let s = c * halfWin
+                let e = min(boxW, s + halfWin)
+                let prev = max(0, c - 1)
+                let next = min(chunkCount - 1, c + 1)
+                let winMin = min(chunkMin[c], min(chunkMin[prev], chunkMin[next]))
+                let winMax = max(chunkMax[c], max(chunkMax[prev], chunkMax[next]))
+                let contrast = winMax - winMin
+                if contrast > maxLocalContrast { maxLocalContrast = contrast }
+                if contrast >= config.minProjectionContrast {
+                    let t = (winMin + winMax) * 0.5
+                    for i in s..<e {
+                        projThresh[i] = t
+                        projDark[i] = colMean[i] < t
+                    }
+                }
+            }
+            guard maxLocalContrast >= config.minProjectionContrast else { continue }
+
+            // Trim leading/trailing quiet margins on the projection.
+            var firstDark = -1
+            var lastDark = -1
+            for i in 0..<boxW where projDark[i] {
+                if firstDark < 0 { firstDark = i }
+                lastDark = i
+            }
+            guard firstDark >= 0, lastDark - firstDark + 1 >= config.minStripeWidthPx else { continue }
+
+            let trimmedStart = firstDark
+            let trimmedEnd = lastDark + 1
+            let trimmedW = trimmedEnd - trimmedStart
+
+            var projTransitions = 0
+            var runWidths: [Int] = []
+            var currentRun = 1
+            for i in (trimmedStart + 1)..<trimmedEnd {
+                if projDark[i] != projDark[i - 1] {
+                    projTransitions += 1
+                    runWidths.append(currentRun)
+                    currentRun = 1
+                } else {
+                    currentRun += 1
+                }
+            }
+            runWidths.append(currentRun)
+            let projDensity = Double(projTransitions) / Double(trimmedW)
+            guard projTransitions >= config.minProjectionTransitions,
+                  projDensity >= config.minTransitionDensity,
+                  projDensity <= config.maxTransitionDensity,
+                  !runWidths.isEmpty else {
+                continue
+            }
+            let sortedRuns = runWidths.sorted()
+            let medianRun = Double(sortedRuns[sortedRuns.count / 2])
+            guard medianRun <= config.maxMedianRunWidthPx else { continue }
+
+            // Verify vertical column consistency across the trimmed width (rejects text lines).
+            var consistentColumns = 0
+            var totalVerticalTransitions = 0
+            let maxAllowedColVTrans = max(2, boxH / 12)
+            for i in trimmedStart..<trimmedEnd {
+                let col = group.minX + i
+                let thresh = projThresh[i]
+                guard thresh > 0 else { continue }
+                var darkRows = 0
+                var vTrans = 0
+                var prevDark = false
+                for row in group.minRow..<group.maxRow {
+                    let d = Double(raster.pixels[row * width + col]) < thresh
+                    if d { darkRows += 1 }
+                    if row > group.minRow && d != prevDark { vTrans += 1 }
+                    prevDark = d
+                }
+                totalVerticalTransitions += vTrans
+                let darkFrac = Double(darkRows) / Double(boxH)
+                if (darkFrac >= 0.70 || darkFrac <= 0.30) && vTrans <= maxAllowedColVTrans {
+                    consistentColumns += 1
+                }
+            }
+
+            let consistency = Double(consistentColumns) / Double(trimmedW)
+            let meanVTrans = Double(totalVerticalTransitions) / Double(trimmedW)
+            guard consistency >= config.minColumnConsistency,
+                  meanVTrans <= config.maxColumnVerticalTransitions else {
+                continue
+            }
+
+            let finalMinX = group.minX + trimmedStart
+            let finalMaxX = group.minX + trimmedEnd
+            let normRect = CGRect(
+                x: CGFloat(finalMinX) / CGFloat(width),
+                y: CGFloat(height - group.maxRow) / CGFloat(height),
+                width: CGFloat(finalMaxX - finalMinX) / CGFloat(width),
+                height: CGFloat(boxH) / CGFloat(height)
+            ).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            guard !normRect.isNull, !normRect.isEmpty else { continue }
+            results.append(PixelBarcodeCandidate(rect: normRect, kind: .barcode1D))
+        }
+
+        return results
+    }
+
+    private static func matchesFinderRatio(
+        _ r0: Int, _ r1: Int, _ r2: Int, _ r3: Int, _ r4: Int,
+        config: PixelBarcodeConfig
+    ) -> Bool {
+        let total = r0 + r1 + r2 + r3 + r4
+        guard total >= 7 else { return false }
+        let unit = Double(total) / 7.0
+        guard unit >= config.minQRModulePx, unit <= config.maxQRModulePx else { return false }
+        let tol = max(1.0, config.qrFinderRatioTolerance * unit)
+        let centerTol = max(1.5, config.qrFinderCenterTolerance * unit)
+        return abs(Double(r0) - unit) <= tol
+            && abs(Double(r1) - unit) <= tol
+            && abs(Double(r2) - 3.0 * unit) <= centerTol
+            && abs(Double(r3) - unit) <= tol
+            && abs(Double(r4) - unit) <= tol
+    }
+
+    private static func detectPixelQRCodes(
+        in raster: GrayscaleRaster,
+        config: PixelBarcodeConfig
+    ) -> [PixelBarcodeCandidate] {
+        let width = raster.width
+        let height = raster.height
+        guard width >= 21, height >= 21 else { return [] }
+
+        struct FinderCluster {
+            var sumX: Double
+            var sumY: Double
+            var sumSize: Double
+            var count: Int
+
+            var centerX: Double { sumX / Double(count) }
+            var centerY: Double { sumY / Double(count) }
+            var size: Double { sumSize / Double(count) }
+        }
+
+        var isDark = [Bool](repeating: false, count: width)
+        var thresholds = [UInt8](repeating: 0, count: width)
+        var clusters: [FinderCluster] = []
+        let rowStep = height > 800 ? 2 : 1
+
+        for row in stride(from: 0, to: height, by: rowStep) {
+            let rowOffset = row * width
+            binarizeRowLocally(
+                pixels: raster.pixels,
+                rowOffset: rowOffset,
+                width: width,
+                windowWidth: config.localWindowWidthPx,
+                minContrast: config.minLocalContrast,
+                into: &isDark,
+                thresholds: &thresholds
+            )
+
+            // Track 5 alternating runs: [Dark, Light, Dark, Light, Dark].
+            var runs = [0, 0, 0, 0, 0]
+            var currentState = 0 // 0=dark, 1=light, 2=dark, 3=light, 4=dark; -1=uninitialized
+
+            for col in 0..<width {
+                let d = isDark[col]
+                if currentState < 0 {
+                    if d {
+                        currentState = 0
+                        runs = [1, 0, 0, 0, 0]
+                    }
+                    continue
+                }
+                let expectDark = (currentState % 2 == 0)
+                if d == expectDark {
+                    runs[currentState] += 1
+                } else if currentState < 4 {
+                    currentState += 1
+                    runs[currentState] = 1
+                } else {
+                    // Finished a 5-run [D, L, D, L, D] ending at col - 1.
+                    if matchesFinderRatio(runs[0], runs[1], runs[2], runs[3], runs[4], config: config) {
+                        let totalH = runs[0] + runs[1] + runs[2] + runs[3] + runs[4]
+                        let cx = col - runs[4] - runs[3] - runs[2] / 2
+                        if cx >= 0, cx < width, thresholds[cx] > 0 {
+                            let thresh = thresholds[cx]
+                            if let (cy, totalV) = crossCheckVerticalFinder(
+                                pixels: raster.pixels,
+                                width: width,
+                                height: height,
+                                cx: cx,
+                                startY: row,
+                                threshold: thresh,
+                                expectedTotal: totalH,
+                                config: config
+                            ),
+                               crossCheckDiagonalFinder(
+                                pixels: raster.pixels,
+                                width: width,
+                                height: height,
+                                cx: cx,
+                                cy: cy,
+                                threshold: thresh,
+                                expectedTotal: (totalH + totalV) / 2,
+                                config: config
+                               ) {
+                                let estSize = Double(totalH + totalV) * 0.5
+                                var merged = false
+                                for idx in clusters.indices {
+                                    let dx = Double(cx) - clusters[idx].centerX
+                                    let dy = Double(cy) - clusters[idx].centerY
+                                    let dist = hypot(dx, dy)
+                                    let existingSize = clusters[idx].size
+                                    if dist <= 0.5 * max(estSize, existingSize)
+                                        && max(estSize, existingSize) / max(1.0, min(estSize, existingSize)) <= 1.5 {
+                                        clusters[idx].sumX += Double(cx)
+                                        clusters[idx].sumY += Double(cy)
+                                        clusters[idx].sumSize += estSize
+                                        clusters[idx].count += 1
+                                        merged = true
+                                        break
+                                    }
+                                }
+                                if !merged {
+                                    clusters.append(FinderCluster(
+                                        sumX: Double(cx),
+                                        sumY: Double(cy),
+                                        sumSize: estSize,
+                                        count: 1
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                    // Shift runs left by 2: [r2, r3, r4, 1(light), 0].
+                    runs = [runs[2], runs[3], runs[4], 1, 0]
+                    currentState = 3
+                }
+            }
+        }
+
+        // Require at least 2 scanline confirmations per finder center to filter single-row coincidences.
+        let confirmed = clusters.filter { $0.count >= 2 }
+        guard confirmed.count >= 3 else { return [] }
+
+        let maxSidePx = config.qrMaxSideImageFraction * CGFloat(min(width, height))
+        var results: [PixelBarcodeCandidate] = []
+
+        for i in 0..<(confirmed.count - 2) {
+            for j in (i + 1)..<(confirmed.count - 1) {
+                for k in (j + 1)..<confirmed.count {
+                    let a = confirmed[i]
+                    let b = confirmed[j]
+                    let c = confirmed[k]
+
+                    let minS = min(a.size, min(b.size, c.size))
+                    let maxS = max(a.size, max(b.size, c.size))
+                    guard minS > 0, maxS / minS <= config.qrFinderSizeRatioMax else { continue }
+                    let meanFinderSize = (a.size + b.size + c.size) / 3.0
+
+                    let dab = hypot(a.centerX - b.centerX, a.centerY - b.centerY)
+                    let dbc = hypot(b.centerX - c.centerX, b.centerY - c.centerY)
+                    let dca = hypot(c.centerX - a.centerX, c.centerY - a.centerY)
+
+                    // Identify right-angle vertex opposite the longest side.
+                    let topLeft: FinderCluster
+                    let p1: FinderCluster
+                    let p2: FinderCluster
+                    let leg1: Double
+                    let leg2: Double
+                    if dab >= dbc && dab >= dca {
+                        topLeft = c; p1 = a; p2 = b; leg1 = dca; leg2 = dbc
+                    } else if dbc >= dab && dbc >= dca {
+                        topLeft = a; p1 = b; p2 = c; leg1 = dab; leg2 = dca
+                    } else {
+                        topLeft = b; p1 = a; p2 = c; leg1 = dab; leg2 = dbc
+                    }
+
+                    let shortLeg = min(leg1, leg2)
+                    let longLeg = max(leg1, leg2)
+                    guard shortLeg >= config.qrMinLegToFinderRatio * meanFinderSize,
+                          CGFloat(longLeg) <= maxSidePx,
+                          longLeg / max(1.0, shortLeg) <= config.qrMaxLegAspectRatio else {
+                        continue
+                    }
+
+                    let v1x = p1.centerX - topLeft.centerX
+                    let v1y = p1.centerY - topLeft.centerY
+                    let v2x = p2.centerX - topLeft.centerX
+                    let v2y = p2.centerY - topLeft.centerY
+                    let dot = v1x * v2x + v1y * v2y
+                    let cosTheta = abs(dot) / max(1e-6, leg1 * leg2)
+                    guard cosTheta <= config.qrMaxRightAngleCosine else { continue }
+
+                    // Infer 4th corner and expand by half finder size to cover outer edges of the QR code.
+                    let p4x = p1.centerX + p2.centerX - topLeft.centerX
+                    let p4y = p1.centerY + p2.centerY - topLeft.centerY
+                    let pad = 0.55 * meanFinderSize
+                    let minX = max(0, Int(floor(min(min(topLeft.centerX, p1.centerX), min(p2.centerX, p4x)) - pad)))
+                    let maxX = min(width, Int(ceil(max(max(topLeft.centerX, p1.centerX), max(p2.centerX, p4x)) + pad)))
+                    let minY = max(0, Int(floor(min(min(topLeft.centerY, p1.centerY), min(p2.centerY, p4y)) - pad)))
+                    let maxY = min(height, Int(ceil(max(max(topLeft.centerY, p1.centerY), max(p2.centerY, p4y)) + pad)))
+
+                    let boxW = maxX - minX
+                    let boxH = maxY - minY
+                    guard boxW >= 21, boxH >= 21 else { continue }
+
+                    // Verify interior contains data-module transitions.
+                    let midRow = (minY + maxY) / 2
+                    let midRowOffset = midRow * width
+                    var midMin = 255
+                    var midMax = 0
+                    for x in minX..<maxX {
+                        let v = Int(raster.pixels[midRowOffset + x])
+                        if v < midMin { midMin = v }
+                        if v > midMax { midMax = v }
+                    }
+                    guard midMax - midMin >= config.minLocalContrast else { continue }
+                    let midThresh = UInt8((midMin + midMax) / 2)
+                    var midTransitions = 0
+                    var prevD = raster.pixels[midRowOffset + minX] < midThresh
+                    for x in (minX + 1)..<maxX {
+                        let d = raster.pixels[midRowOffset + x] < midThresh
+                        if d != prevD { midTransitions += 1 }
+                        prevD = d
+                    }
+                    guard midTransitions >= 6 else { continue }
+
+                    let normRect = CGRect(
+                        x: CGFloat(minX) / CGFloat(width),
+                        y: CGFloat(height - maxY) / CGFloat(height),
+                        width: CGFloat(boxW) / CGFloat(width),
+                        height: CGFloat(boxH) / CGFloat(height)
+                    ).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                    guard !normRect.isNull, !normRect.isEmpty else { continue }
+                    results.append(PixelBarcodeCandidate(rect: normRect, kind: .barcode2D))
+                }
+            }
+        }
+
+        return results
+    }
+
+    private static func crossCheckVerticalFinder(
+        pixels: [UInt8],
+        width: Int,
+        height: Int,
+        cx: Int,
+        startY: Int,
+        threshold: UInt8,
+        expectedTotal: Int,
+        config: PixelBarcodeConfig
+    ) -> (cy: Int, total: Int)? {
+        let maxSearch = max(24, expectedTotal * 2)
+        let minY = max(0, startY - maxSearch)
+        let maxY = min(height - 1, startY + maxSearch)
+        guard pixels[startY * width + cx] < threshold else { return nil }
+
+        // Center dark run up & down.
+        var up = startY
+        while up > minY && pixels[(up - 1) * width + cx] < threshold { up -= 1 }
+        var down = startY
+        while down < maxY && pixels[(down + 1) * width + cx] < threshold { down += 1 }
+        let r2 = down - up + 1
+
+        // Upper light (r1) and outer dark (r0).
+        var r1 = 0
+        var y = up - 1
+        while y >= minY && pixels[y * width + cx] >= threshold { r1 += 1; y -= 1 }
+        guard r1 > 0 else { return nil }
+        var r0 = 0
+        while y >= minY && pixels[y * width + cx] < threshold { r0 += 1; y -= 1 }
+        guard r0 > 0 else { return nil }
+
+        // Lower light (r3) and outer dark (r4).
+        var r3 = 0
+        y = down + 1
+        while y <= maxY && pixels[y * width + cx] >= threshold { r3 += 1; y += 1 }
+        guard r3 > 0 else { return nil }
+        var r4 = 0
+        while y <= maxY && pixels[y * width + cx] < threshold { r4 += 1; y += 1 }
+        guard r4 > 0 else { return nil }
+
+        guard matchesFinderRatio(r0, r1, r2, r3, r4, config: config) else { return nil }
+        let total = r0 + r1 + r2 + r3 + r4
+        guard abs(Double(total - expectedTotal)) <= 0.45 * Double(max(total, expectedTotal)) else { return nil }
+        let cy = (up + down) / 2
+        return (cy: cy, total: total)
+    }
+
+    private static func crossCheckDiagonalFinder(
+        pixels: [UInt8],
+        width: Int,
+        height: Int,
+        cx: Int,
+        cy: Int,
+        threshold: UInt8,
+        expectedTotal: Int,
+        config: PixelBarcodeConfig
+    ) -> Bool {
+        let maxSteps = max(24, expectedTotal * 2)
+        guard cx >= 0, cx < width, cy >= 0, cy < height,
+              pixels[cy * width + cx] < threshold else {
+            return false
+        }
+
+        var negSteps = 0
+        while negSteps < maxSteps {
+            let nx = cx - negSteps - 1
+            let ny = cy - negSteps - 1
+            if nx < 0 || ny < 0 || pixels[ny * width + nx] >= threshold { break }
+            negSteps += 1
+        }
+        var posSteps = 0
+        while posSteps < maxSteps {
+            let nx = cx + posSteps + 1
+            let ny = cy + posSteps + 1
+            if nx >= width || ny >= height || pixels[ny * width + nx] >= threshold { break }
+            posSteps += 1
+        }
+        let r2 = negSteps + posSteps + 1
+
+        var r1 = 0
+        var step = negSteps + 1
+        while step < maxSteps {
+            let nx = cx - step
+            let ny = cy - step
+            if nx < 0 || ny < 0 || pixels[ny * width + nx] < threshold { break }
+            r1 += 1; step += 1
+        }
+        guard r1 > 0 else { return false }
+        var r0 = 0
+        while step < maxSteps {
+            let nx = cx - step
+            let ny = cy - step
+            if nx < 0 || ny < 0 || pixels[ny * width + nx] >= threshold { break }
+            r0 += 1; step += 1
+        }
+        guard r0 > 0 else { return false }
+
+        var r3 = 0
+        step = posSteps + 1
+        while step < maxSteps {
+            let nx = cx + step
+            let ny = cy + step
+            if nx >= width || ny >= height || pixels[ny * width + nx] < threshold { break }
+            r3 += 1; step += 1
+        }
+        guard r3 > 0 else { return false }
+        var r4 = 0
+        while step < maxSteps {
+            let nx = cx + step
+            let ny = cy + step
+            if nx >= width || ny >= height || pixels[ny * width + nx] >= threshold { break }
+            r4 += 1; step += 1
+        }
+        guard r4 > 0 else { return false }
+
+        let total = r0 + r1 + r2 + r3 + r4
+        // Diagonal step is sqrt(2) * pixel spacing, so expected pixel steps along diagonal ~ expectedTotal.
+        let unit = Double(total) / 7.0
+        guard unit >= config.minQRModulePx * 0.7, unit <= config.maxQRModulePx * 1.4 else { return false }
+        let tol = max(1.5, config.qrFinderRatioTolerance * 1.2 * unit)
+        let centerTol = max(2.0, config.qrFinderCenterTolerance * 1.2 * unit)
+        guard abs(Double(r0) - unit) <= tol,
+              abs(Double(r1) - unit) <= tol,
+              abs(Double(r2) - 3.0 * unit) <= centerTol,
+              abs(Double(r3) - unit) <= tol,
+              abs(Double(r4) - unit) <= tol else {
+            return false
+        }
+        return abs(Double(total) - Double(expectedTotal)) <= 0.55 * Double(max(total, expectedTotal))
+    }
+
     static func filterNovelReOCRObservations(
         _ extra: [KMOCRLineObservation],
         existing: [KMOCRLineObservation],
@@ -1331,6 +2176,24 @@ public enum KMVisionRedactor {
         var regionRules = barcodes.map { _ in KMRedactionRule.barcode }
         var regionTexts = barcodes.map { _ in "" }
         var regionKinds = barcodes.map { maskKind(for: $0.symbology) }
+
+        let redetectionRaster = allowRedetection ? makeGrayscaleRaster(from: image) : nil
+        if let raster = redetectionRaster {
+            let pixelBarcodes = detectPixelBarcodeRegions(
+                in: raster,
+                coveredBarcodeBoxes: barcodes.map(\.rect),
+                ocrBoxes: ocrLines.map(\.boundingBox)
+            )
+            for candidate in pixelBarcodes {
+                regions.append(candidate.rect)
+                regionObservationLines.append(candidate.rect)
+                lines.append(candidate.rect)
+                regionRules.append(.barcode)
+                regionTexts.append("")
+                regionKinds.append(candidate.kind)
+            }
+        }
+
         let linearBarcodes = zip(regions, regionKinds).compactMap { rect, kind in
             kind == .barcode1D ? rect : nil
         }
@@ -1342,8 +2205,10 @@ public enum KMVisionRedactor {
         )
         var detected = primary
 
-        if allowRedetection, let raster = makeGrayscaleRaster(from: image) {
-            let coveredBoxes = ocrLines.map(\.boundingBox) + barcodes.map(\.rect)
+        if allowRedetection, let raster = redetectionRaster {
+            let coveredBoxes = ocrLines.map(\.boundingBox) + zip(regions, regionRules).compactMap { rect, rule in
+                rule == .barcode ? rect : nil
+            }
             let bands = detectUncoveredInkBands(
                 in: raster,
                 coveredBoxes: coveredBoxes,
