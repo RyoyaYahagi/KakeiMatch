@@ -86,7 +86,9 @@
       "@better-auth/drizzle-adapter": "1.7.26",
       "@better-auth/passkey": "1.7.26",
       "better-auth": "1.7.26",
-      "postcss": "8.5.28"
+      "postcss": "8.5.28",
+      "cross-spawn@>=7.0.0 <7.1.2": "7.1.2",
+      "ws@>=8.0.0 <8.23.1": "8.23.1"
     }
   }
 }
