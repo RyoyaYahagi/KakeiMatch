@@ -126,6 +126,101 @@ struct KMReceiptRedactionTests {
         #expect(detection.regions.allSatisfy { $0.maxX < 0.7 })
     }
 
+    @Test(arguments: [
+        "03(1234)−5678",
+        "03 (1234) − 5678",
+        "03−(1234)−5678",
+        "03 − (1234) − 5678",
+        "(03)−1234−5678",
+        "（０３）ー１２３４ー５６７８",
+        "(03) − 1234 − 5678",
+        "03 − 1234 − 5678",
+        "+81 3 − 1234 − 5678",
+    ])
+    func masksUnicodeHyphenPhoneNumbersWithParensOrSpaces(_ text: String) {
+        let line = "お問い合わせ " + text
+        let masks = KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false)
+        #expect(masks.contains { String(line[$0]) == text })
+
+        let detected = Self.detectedOffsets(in: line)
+        #expect(Self.offsets(of: text, in: line).allSatisfy(detected.contains))
+    }
+
+    @Test
+    func keepsUnicodeMinusDiscountsAndLongVowelWordsUnmasked() {
+        for text in ["値引 −100", "コーヒー 250円"] {
+            #expect(KMRedactionRules.ranges(in: text, confidence: 0.99, afterLabel: false).isEmpty)
+        }
+    }
+
+    @Test
+    func masksLabelValueAfterTrailingAnnotationOrSymbol() {
+        let cases: [(text: String, hidden: [String], kept: [String])] = [
+            ("会員番号(ポイント): 1234", ["1234"], []),
+            ("会員番号（仮）: 1234", ["1234"], []),
+            ("有効期限(月/年): 08/29", ["08/29"], []),
+            ("承認番号※: 096532", ["096532"], []),
+            ("Member ID(Temp): 1234", ["1234"], []),
+            ("期限切れ 1200", [], ["1200"]),
+            ("会員番号なし 1200", [], ["1200"]),
+        ]
+        for entry in cases {
+            let ranges = KMRedactionRules.ranges(in: entry.text, confidence: 0.98, afterLabel: false)
+            let masked = Self.maskedOffsets(ranges, in: entry.text)
+            let detected = Self.detectedOffsets(in: entry.text)
+            for (name, offsets) in [("ranges", masked), ("detectRegions", detected)] {
+                for part in entry.hidden {
+                    #expect(Self.offsets(of: part, in: entry.text).allSatisfy(offsets.contains), "\(name) leaks \(part) in \(entry.text)")
+                }
+                for part in entry.kept {
+                    #expect(Self.offsets(of: part, in: entry.text).allSatisfy { !offsets.contains($0) }, "\(name) masks \(part) in \(entry.text)")
+                }
+            }
+        }
+
+        let multiLine = [
+            KMOCRLineObservation(text: "会員番号(代表):", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.56, width: 0.28, height: 0.04)),
+            KMOCRLineObservation(text: "1234", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.10, height: 0.04)),
+        ]
+        let detection = KMRedactionRules.detectRegions(in: multiLine, imageSize: CGSize(width: 1000, height: 1000))
+        #expect(detection.regionRules == [.labelBelow])
+        #expect(detection.regions.contains { $0.minY <= 0.501 && $0.maxY >= 0.539 })
+    }
+
+    @Test
+    func twoLineSplitCardSpanRespectsColumnBreaksRegistrationAndProtectedRanges() {
+        let imageSize = CGSize(width: 1000, height: 1000)
+
+        let genuineSplit = [
+            KMOCRLineObservation(text: "4111 1111", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.56, width: 0.18, height: 0.04)),
+            KMOCRLineObservation(text: "1111 1111", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.50, width: 0.18, height: 0.04)),
+        ]
+        let genuineDetection = KMRedactionRules.detectRegions(in: genuineSplit, imageSize: imageSize)
+        #expect(genuineDetection.regionRules == [.cardSplitTwoLines, .cardSplitTwoLines, .cardSplitTwoLines, .cardSplitTwoLines])
+
+        let columnSeparated = [
+            KMOCRLineObservation(text: "1001", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.56, width: 0.08, height: 0.04)),
+            KMOCRLineObservation(text: "1200", confidence: 0.98, boundingBox: CGRect(x: 0.70, y: 0.56, width: 0.08, height: 0.04)),
+            KMOCRLineObservation(text: "1002", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.08, height: 0.04)),
+            KMOCRLineObservation(text: "1500", confidence: 0.98, boundingBox: CGRect(x: 0.70, y: 0.50, width: 0.08, height: 0.04)),
+        ]
+        #expect(KMRedactionRules.detectRegions(in: columnSeparated, imageSize: imageSize).regions.isEmpty)
+
+        let withRegistration = [
+            KMOCRLineObservation(text: "登録番号 T 1234 5678 90123", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.56, width: 0.48, height: 0.04)),
+            KMOCRLineObservation(text: "1001 1200", confidence: 0.98, boundingBox: CGRect(x: 0.15, y: 0.50, width: 0.18, height: 0.04)),
+        ]
+        let regDetection = KMRedactionRules.detectRegions(in: withRegistration, imageSize: imageSize)
+        #expect(!regDetection.regionRules.contains(.cardSplitTwoLines))
+        #expect(regDetection.regions.allSatisfy { $0.maxY < 0.55 })
+
+        let withProtectedPrice = [
+            KMOCRLineObservation(text: "1001 1200 円", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.56, width: 0.22, height: 0.04)),
+            KMOCRLineObservation(text: "1002 1500 円", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.22, height: 0.04)),
+        ]
+        #expect(KMRedactionRules.detectRegions(in: withProtectedPrice, imageSize: imageSize).regions.isEmpty)
+    }
+
     @Test
     func detectionFailureCannotReturnSendableResult() async throws {
         let data = try Self.receipt(degraded: false).data
