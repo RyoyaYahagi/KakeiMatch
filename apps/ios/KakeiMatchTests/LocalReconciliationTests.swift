@@ -356,4 +356,29 @@ struct LocalReconciliationTests {
         }
         return Data(text.utf8)
     }
+
+    @Test func sameExpenseSkipsAliasLearningWhenNormalizedMerchantIsEmptyOrIdentical() throws {
+        func runAndConfirm(statementMerchant: String, payeeName: String) throws -> [KMReconciliationAlias] {
+            var state = KMLocalReconciliation(
+                statements: [statement("s", amount: 1000, merchant: statementMerchant)],
+                imports: [],
+                transactions: [.init(id: "t", date: KMDate(rawValue: "2026-10-01"), amountYen: -980, kind: .expense,
+                    payeeName: payeeName, accountId: "card")],
+                accounts: [.init(id: "card", name: "PayPayカード", accountType: .creditCard, statementProvider: .paypayCard)],
+                categories: [.init(id: "food", name: "食費")])
+            _ = try state.run(id: "run", at: now)
+            let decision = try state.sameExpense(runId: "run", statementId: "s", receiptId: "actual:t", at: now)
+            #expect(decision.status == .applied)
+            return state.aliases
+        }
+
+        #expect(try runAndConfirm(statementMerchant: "---", payeeName: "人工ストア").isEmpty)
+        #expect(try runAndConfirm(statementMerchant: "人工ストア", payeeName: "   ").isEmpty)
+        #expect(try runAndConfirm(statementMerchant: "人工ストア ", payeeName: "人工ストア").isEmpty)
+
+        let learned = try runAndConfirm(statementMerchant: "青空ストア", payeeName: "青空商店")
+        #expect(learned.count == 1)
+        #expect(learned.first?.merchant == "青空ストア")
+        #expect(learned.first?.aliasMerchant == "青空商店")
+    }
 }

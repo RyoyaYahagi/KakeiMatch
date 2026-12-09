@@ -43,7 +43,10 @@ struct KMReconciledSourceIds: Equatable, Sendable {
               metadata["budgetName"] is String else { throw KMDataError.invalidData("家計簿のmetadataが不正です。") }
         let store = try readActual(url: dbURL, budgetId: budgetId)
         try apply(records: backup.records, to: store, budgetId: budgetId)
-        store.imageValues = Dictionary(uniqueKeysWithValues: backup.artifacts.map { ($0.metadata.id, $0.data) })
+        store.imageValues = try Dictionary(
+            kmUniqueKeysWithValues: backup.artifacts.map { ($0.metadata.id, $0.data) },
+            onDuplicate: KMPortableBackup.invalid()
+        )
         // Extracted files are only inputs. Native state and lossless ZIP/JSON provenance live in household.sqlite.
         try FileManager.default.removeItem(at: dbURL); try FileManager.default.removeItem(at: metaURL); try FileManager.default.removeItem(at: zipURL)
         return store
@@ -172,7 +175,10 @@ struct KMReconciledSourceIds: Equatable, Sendable {
             """)
         let store = KMInMemoryStore(accounts: accounts, categories: categories, groups: groups, budgetId: budgetId)
         store.payeeValues = payees
-        let byId = try Dictionary(uniqueKeysWithValues: rows.map { (try $0.required("id"), $0) })
+        let byId = try Dictionary(
+            kmUniqueKeysWithValues: try rows.map { (try $0.required("id"), $0) },
+            onDuplicate: KMPortableBackup.invalid()
+        )
         for row in rows where row.int("isChild") != 1 {
             let id = try row.required("id"), accountId = try row.required("acct"), amount = try row.yen("amount")
             guard store.accountValues.contains(where: { $0.id == accountId }) else { throw KMPortableBackup.invalid() }

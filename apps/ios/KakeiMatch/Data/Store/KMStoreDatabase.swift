@@ -114,7 +114,10 @@ import Foundation
             categories: try values("categories", KMCategory.self), groups: try values("groups", KMCategoryGroup.self),
             receipts: try values("receipts", KMReceipt.self), budgetId: settings.budgetId)
         store.payeeValues = try values("payees", KMPayee.self)
-        store.receiptDraftValues = Dictionary(uniqueKeysWithValues: try values("receipt-drafts", KMLocalRecord<KMReceiptDraft>.self).map { ($0.id, $0) })
+        store.receiptDraftValues = try Dictionary(
+            kmUniqueKeysWithValues: try values("receipt-drafts", KMLocalRecord<KMReceiptDraft>.self).map { ($0.id, $0) },
+            onDuplicate: KMDataError.invalidData("端末DBの下書き記録が重複しています。")
+        )
         store.importValues = try values("imports", KMLocalRecord<KMStatementImport>.self)
         store.statementValues = try values("statements", KMStatementTransaction.self)
         store.runValues = try values("runs", KMReconciliationRun.self)
@@ -257,5 +260,17 @@ import Foundation
     func snapshot(to url: URL) throws {
         guard !FileManager.default.fileExists(atPath: url.path) else { throw KMPortableBackup.invalid() }
         try sql.execute("VACUUM INTO ?", [.text(url.path)])
+    }
+}
+
+extension Dictionary {
+    /// Throws instead of trapping via `fatalError` when external or corrupted input contains duplicate keys.
+    init<S: Sequence>(kmUniqueKeysWithValues pairs: S, onDuplicate error: any Error) throws where S.Element == (Key, Value) {
+        self.init(minimumCapacity: pairs.underestimatedCount)
+        for (key, value) in pairs {
+            guard updateValue(value, forKey: key) == nil else {
+                throw error
+            }
+        }
     }
 }
