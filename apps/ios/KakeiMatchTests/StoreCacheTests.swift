@@ -159,4 +159,84 @@ import Testing
         #expect(refreshed.keys.sorted() == [second.id, first.id].sorted())
         #expect(refreshed[second.id] == second)
     }
+
+    /// Read-only blob/provenance lookups must reuse `cachedDatabase` for the active profile
+    /// instead of opening a fresh SQLite connection on every call, while reloading when the active
+    /// profile changes.
+    @Test func readOnlyLookupsReuseCachedDatabaseAndReloadOnProfileSwitch() async throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try KMSQLiteStore(directory: directory)
+        let first = try await store.saveReceiptImage(data: png, contentType: "image/png", at: timestamp)
+        let firstBlob = try #require(first.image?.blobId)
+
+        let opensAfterSeed = store.databaseOpenCountForTesting
+        #expect(opensAfterSeed == 1)
+        #expect(try await store.receiptImage(blobId: firstBlob) == png)
+        #expect(try await store.receiptImage(blobId: firstBlob) == png)
+        #expect(try store.originalArtifact(id: firstBlob) == png)
+        #expect(try store.importedRecords().isEmpty)
+        #expect(store.databaseOpenCountForTesting == opensAfterSeed)
+
+        // Switching profiles via backup import discards the cache; the first read opens once and subsequent reads reuse it.
+        let otherDir = try temporary(); defer { try? FileManager.default.removeItem(at: otherDir) }
+        let otherStore = try KMSQLiteStore(directory: otherDir)
+        let second = try await otherStore.saveReceiptImage(data: otherPNG, contentType: "image/png", at: timestamp)
+        let secondBlob = try #require(second.image?.blobId)
+        let backup = try await otherStore.exportNativeBackup(); defer { try? FileManager.default.removeItem(at: backup) }
+
+        try await store.importBackup(from: backup)
+        let opensAfterImport = store.databaseOpenCountForTesting
+        #expect(try await store.receiptImage(blobId: secondBlob) == otherPNG)
+        #expect(try store.originalArtifact(id: secondBlob) == otherPNG)
+        #expect(try store.importedRecords().isEmpty)
+        #expect(store.databaseOpenCountForTesting == opensAfterImport + 1)
+
+        // External active.json switch must invalidate the cached connection and read the new profile.
+        let pointer = try store.profile()
+        let previousProfile = try #require(pointer.previous)
+        let switched = KMSQLiteStore.ProfilePointer(current: previousProfile, previous: pointer.current)
+        try KMJSON.encoder().encode(switched).write(to: directory.appendingPathComponent("active.json"), options: .atomic)
+
+        let opensBeforeExternalSwitch = store.databaseOpenCountForTesting
+        #expect(try store.originalArtifact(id: firstBlob) == png)
+        #expect(try await store.receiptImage(blobId: firstBlob) == png)
+        #expect(store.databaseOpenCountForTesting == opensBeforeExternalSwitch + 1)
+    }
+
+    /// Reopening an already-migrated database must not start a `BEGIN IMMEDIATE` migration transaction,
+    /// while an unmigrated database still migrates once and missing settings remain deferred to `load()`.
+    @Test func statementProviderMigrationSkipsWriteTransactionWhenAlreadyMigrated() throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("household.sqlite")
+
+        let fresh = try KMStoreDatabase(url: path)
+        #expect(fresh.statementProviderMigrationTransactionCountForTesting == 0)
+
+        let store = try fresh.load()
+        store.accountValues = [.init(id: "rakuten", name: "楽天カード", accountType: .creditCard)]
+        try fresh.save(store)
+        let revisionAfterSave = try fresh.revision()
+
+        let reopened = try KMStoreDatabase(url: path)
+        #expect(reopened.statementProviderMigrationTransactionCountForTesting == 0)
+        #expect(try reopened.revision() == revisionAfterSave)
+
+        // Legacy settings row without migration flag triggers exactly one migration transaction.
+        let sql = try KMSQLite(url: path)
+        try sql.execute("UPDATE objects SET json=? WHERE collection='settings'", [.blob(Data(#"{"theme":"dark","lastExportAt":null}"#.utf8))])
+        let migrated = try KMStoreDatabase(url: path)
+        #expect(migrated.statementProviderMigrationTransactionCountForTesting == 1)
+        #expect(try migrated.revision() == revisionAfterSave + 1)
+        #expect(try migrated.load().accountValues.first?.statementProvider == .rakutenCard)
+
+        let afterMigration = try KMStoreDatabase(url: path)
+        #expect(afterMigration.statementProviderMigrationTransactionCountForTesting == 0)
+        #expect(try afterMigration.revision() == revisionAfterSave + 1)
+
+        // Missing settings row skips migration write transaction and still fails on `load()`.
+        try sql.execute("DELETE FROM objects WHERE collection='settings'")
+        let broken = try KMStoreDatabase(url: path)
+        #expect(broken.statementProviderMigrationTransactionCountForTesting == 0)
+        #expect(throws: (any Error).self) { _ = try broken.load() }
+    }
 }
