@@ -116,7 +116,7 @@ enum KMRedactionRules {
     ]
 
     private static let brandPattern = #"(?i)^(?:visa|mastercard|master|jcb|amex|diners|discover|unionpay|銀聯|カード)$"#
-    private static let brandInlinePattern = #"(?i)(?:(?<![A-Z])(?:visa|mastercard|master|jcb|amex|diners|discover|unionpay)|銀聯|カード)[:：#*＊Xx・/-]+(\d{4})(?!\d)"#
+    private static let brandInlinePattern = #"(?i)(?:(?:(?<![A-Z])(?:visa|mastercard|master|jcb|amex|diners|discover|unionpay|card)|銀聯|カード)[:：#*＊Xx・/-]+|(?<![A-Z])(?:visa|mastercard|jcb|amex|diners|discover|unionpay))(\d{4})(?![0-9,%¥￥円\\])"#
 
     private static let urlPattern = #"(?i)(?:https?://[^\s]+|(?:www\.)?[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.(?:jp|com|net|org|co|io)(?:/[^\s]*|\?[^\s]*))"#
     private static let emailPattern = #"(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}"#
@@ -124,7 +124,7 @@ enum KMRedactionRules {
     private static let postalPattern = #"(?<!\d)\d{3}[-－]\d{4}(?!\d)"#
     private static let postalSymbolPattern = #"〒\s*(\d{7})(?!\d)"#
     private static let namePattern = #"((?:[^\s:：]+[ 　])?[^\s:：]+)[ 　]*([様殿])(?=\s|$)"#
-    private static let maskedPanSinglePattern = #"(?:[*＊Xx●•・·○◎■□◦°※+=~_.]{4,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_.]+)*|[*＊Xx●•・·○◎■□◦°※+=~_.]{2,}(?:[ -]+[*＊Xx●•・·○◎■□◦°※+=~_.]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
+    private static let maskedPanSinglePattern = #"(?:(?<!\d)\d{4,6}[ -]*)?(?:[*＊Xx×#∗●•・·○◎◯〇■□◦°※★☆+=~_.]{4,}(?:[ -]+[*＊Xx×#∗●•・·○◎◯〇■□◦°※★☆+=~_.]+)*|[*＊Xx×#∗●•・·○◎◯〇■□◦°※★☆+=~_.]{2,}(?:[ -]+[*＊Xx×#∗●•・·○◎◯〇■□◦°※★☆+=~_.]{2,})+)[ -]*\d{4,6}(?![0-9,%¥￥円\\])"#
 
     /// A registration number: `T` followed by exactly 13 digits, with optional spaces or hyphens between the digits.
     private static let registrationPattern = #"(?<![A-Z0-9])T[ -]?\d(?:[ -]?\d){12}(?![ -]?\d)"#
@@ -464,6 +464,14 @@ enum KMRedactionRules {
                     (allObsRegRanges[tokens[tIdx].obsIndex] ?? []).contains(where: { overlaps($0, tokens[tIdx].rawRange) })
                 }
                 if isRegistration { continue }
+                // Merged 2-token spans (e.g. OCR-merged 8+8 or 12+4) must not absorb protected ranges such as dates or prices.
+                let nonHyphenCount = span.filter { !isHyphenToken(tokens[$0].normalizedText) }.count
+                if nonHyphenCount < 3,
+                   span.contains(where: { tIdx in
+                       (allObsProtectedRanges[tokens[tIdx].obsIndex] ?? []).contains(where: { overlaps($0, tokens[tIdx].rawRange) })
+                   }) {
+                    continue
+                }
                 let unionRect = span.reduce(CGRect.null) { $0.union(tokens[$1].rect) }
                 if !unionRect.isNull {
                     maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span), rule: .cardFormat)
@@ -499,6 +507,31 @@ enum KMRedactionRules {
                     maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span), rule: .maskedPanTokens)
                 }
                 for tIdx in span { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
+            }
+            if lineIdx + 1 < visualLines.count {
+                let nextLine = visualLines[lineIdx + 1]
+                let verticalGap = line.minY - nextLine.maxY
+                if verticalGap <= 2.2 * max(line.height, nextLine.height),
+                   let splitMask = twoLineSplitMaskedPanSpan(
+                       top: line.tokens,
+                       bottom: nextLine.tokens,
+                       isBottomEligible: { idx in
+                           let tok = nextLine.tokens[idx]
+                           return !(allObsRegRanges[tok.obsIndex] ?? []).contains(where: { overlaps($0, tok.rawRange) })
+                               && !(allObsProtectedRanges[tok.obsIndex] ?? []).contains(where: { overlaps($0, tok.rawRange) })
+                       }
+                   ) {
+                    let topRect = splitMask.top.reduce(CGRect.null) { $0.union(line.tokens[$1].rect) }
+                    if !topRect.isNull {
+                        maskRect(lineIdx, topRect, observationLine: obsUnion(for: lineIdx, tokenIndices: splitMask.top), rule: .maskedPanTokens)
+                    }
+                    for tIdx in splitMask.top { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
+                    let botRect = splitMask.bottom.reduce(CGRect.null) { $0.union(nextLine.tokens[$1].rect) }
+                    if !botRect.isNull {
+                        maskRect(lineIdx + 1, botRect, observationLine: obsUnion(for: lineIdx + 1, tokenIndices: splitMask.bottom), rule: .maskedPanTokens)
+                    }
+                    for tIdx in splitMask.bottom { maskedTokenIndices.insert(TokenID(line: lineIdx + 1, token: tIdx)) }
+                }
             }
             for tIdx in brandLast4TokenIndices(in: line.tokens) {
                 maskToken(lineIdx, tIdx, rule: .brandLast4)
@@ -713,6 +746,8 @@ enum KMRedactionRules {
             var tokens: [Token] = []
             for (obsIdx, obs) in sorted {
                 let obsBox = obs.boundingBox
+                let obsNorm = normalized(obs.text)
+                let canSliceNorm = obsNorm.utf16.count == obs.text.utf16.count
                 let totalLen = max(1, obs.text.count)
                 var cursor = obs.text.startIndex
                 while cursor < obs.text.endIndex {
@@ -736,10 +771,21 @@ enum KMRedactionRules {
                             height: obsBox.height
                         )
                     }()
+                    // Slice from the whole-observation normalized string so spaced Unicode hyphens (e.g. "4111 − 1111") see their flanking digits.
+                    let tokenNorm: String
+                    if canSliceNorm {
+                        let startOff = range.lowerBound.utf16Offset(in: obs.text)
+                        let endOff = range.upperBound.utf16Offset(in: obs.text)
+                        let ns = String.Index(utf16Offset: startOff, in: obsNorm)
+                        let ne = String.Index(utf16Offset: endOff, in: obsNorm)
+                        tokenNorm = String(obsNorm[ns..<ne])
+                    } else {
+                        tokenNorm = normalized(raw)
+                    }
                     tokens.append(Token(
                         obsIndex: obsIdx,
                         rawText: raw,
-                        normalizedText: normalized(raw),
+                        normalizedText: tokenNorm,
                         rawRange: range,
                         rect: rect,
                         isColumnBreakBefore: false
@@ -777,7 +823,14 @@ enum KMRedactionRules {
             }
             let range = cursor..<end
             let slice = String(raw[range])
-            let normSlice = normalized(slice)
+            let normSlice: String
+            if normalizedText.utf16.count == raw.utf16.count {
+                let startOff = range.lowerBound.utf16Offset(in: raw)
+                let endOff = range.upperBound.utf16Offset(in: raw)
+                normSlice = String(normalizedText[String.Index(utf16Offset: startOff, in: normalizedText)..<String.Index(utf16Offset: endOff, in: normalizedText)])
+            } else {
+                normSlice = normalized(slice)
+            }
             let startFrac = CGFloat(raw.distance(from: raw.startIndex, to: cursor)) / CGFloat(total)
             let endFrac = CGFloat(raw.distance(from: raw.startIndex, to: end)) / CGFloat(total)
             let rect = CGRect(x: startFrac, y: 0, width: max(0.001, endFrac - startFrac), height: 1)
@@ -848,10 +901,20 @@ enum KMRedactionRules {
     /// Index of the last digit-only word that continues a value without a column break ("会員番号:1234 5678").
     private static func trailingDigitGroupEnd(in tokens: [Token], after valueIdx: Int) -> Int {
         var end = valueIdx
-        while end + 1 < tokens.count,
-              !tokens[end + 1].isColumnBreakBefore,
-              tokens[end + 1].normalizedText.range(of: digitGroupPattern, options: .regularExpression) != nil {
-            end += 1
+        while end + 1 < tokens.count, !tokens[end + 1].isColumnBreakBefore {
+            let nextText = tokens[end + 1].normalizedText
+            if isHyphenToken(nextText),
+               end + 2 < tokens.count,
+               !tokens[end + 2].isColumnBreakBefore,
+               applyLookalikesIfNumericHeavy(tokens[end + 2].normalizedText).range(of: digitGroupPattern, options: .regularExpression) != nil {
+                end += 2
+                continue
+            }
+            if applyLookalikesIfNumericHeavy(nextText).range(of: digitGroupPattern, options: .regularExpression) != nil {
+                end += 1
+                continue
+            }
+            break
         }
         return end
     }
@@ -1114,10 +1177,17 @@ enum KMRedactionRules {
                     groupCount += 1
                 }
                 if j + 1 < tokens.count && !tokens[j + 1].isColumnBreakBefore {
-                    let next = tokens[j + 1].normalizedText
+                    let next = applyLookalikesIfNumericHeavy(tokens[j + 1].normalizedText)
                     if (maskChars >= 4 || groupCount >= 2),
                        next.range(of: #"^\d{4,6}$"#, options: .regularExpression) != nil {
-                        spans.append(Array(i...(j + 1)))
+                        var startIdx = i
+                        // Include a leading BIN prefix (e.g. "4111" in "4111 **** **** 1234") when directly adjacent.
+                        if startIdx > 0,
+                           !tokens[startIdx].isColumnBreakBefore,
+                           tokens[startIdx - 1].normalizedText.range(of: #"^\d{4,6}-?$"#, options: .regularExpression) != nil {
+                            startIdx -= 1
+                        }
+                        spans.append(Array(startIdx...(j + 1)))
                         i = j + 2
                         continue
                     }
@@ -1128,12 +1198,60 @@ enum KMRedactionRules {
         return spans
     }
 
+    private static func twoLineSplitMaskedPanSpan(
+        top: [Token],
+        bottom: [Token],
+        isBottomEligible: (Int) -> Bool
+    ) -> (top: [Int], bottom: [Int])? {
+        var topStart: Int?
+        var topEnd = -1
+        var maskChars = 0
+        var groupCount = 0
+        for idx in top.indices where isMaskGroupToken(top[idx].normalizedText) {
+            if topStart == nil {
+                topStart = idx
+                topEnd = idx
+                maskChars = countMaskChars(top[idx].normalizedText)
+                groupCount = 1
+            } else if idx == topEnd + 1 && !top[idx].isColumnBreakBefore {
+                topEnd = idx
+                maskChars += countMaskChars(top[idx].normalizedText)
+                groupCount += 1
+            }
+        }
+        guard var start = topStart, (maskChars >= 4 || groupCount >= 2) else { return nil }
+        if start > 0,
+           !top[start].isColumnBreakBefore,
+           top[start - 1].normalizedText.range(of: #"^\d{4,6}-?$"#, options: .regularExpression) != nil {
+            start -= 1
+        }
+        let topIndices = Array(start...topEnd)
+        let topRect = topIndices.reduce(CGRect.null) { $0.union(top[$1].rect) }
+
+        for idx in bottom.indices where isBottomEligible(idx) {
+            let sub = applyLookalikesIfNumericHeavy(bottom[idx].normalizedText)
+            guard sub.range(of: #"^\d{4,6}$"#, options: .regularExpression) != nil else { continue }
+            var botIndices = [idx]
+            var k = idx - 1
+            while k >= 0 && !bottom[k + 1].isColumnBreakBefore && isMaskGroupToken(bottom[k].normalizedText) {
+                botIndices.insert(k, at: 0)
+                k -= 1
+            }
+            let botRect = botIndices.reduce(CGRect.null) { $0.union(bottom[$1].rect) }
+            let overlap = min(topRect.maxX, botRect.maxX) - max(topRect.minX, botRect.minX)
+            if overlap > 0 {
+                return (topIndices, botIndices)
+            }
+        }
+        return nil
+    }
+
     private static func isMaskGroupToken(_ text: String) -> Bool {
-        text.range(of: #"^[*＊Xx●•・·○◎■□◦°※+=~_.]{2,}(?:-[*＊Xx●•・·○◎■□◦°※+=~_.]{2,})*-?$"#, options: .regularExpression) != nil
+        text.range(of: #"^[*＊Xx×#∗●•・·○◎◯〇■□◦°※★☆+=~_.]{2,}(?:-[*＊Xx×#∗●•・·○◎◯〇■□◦°※★☆+=~_.]{2,})*-?$"#, options: .regularExpression) != nil
     }
 
     private static func countMaskChars(_ text: String) -> Int {
-        text.filter { "*＊Xx●•・·○◎■□◦°※+=~_.".contains($0) }.count
+        text.filter { "*＊Xx×#∗●•・·○◎◯〇■□◦°※★☆+=~_.".contains($0) }.count
     }
 
     private static func brandLast4TokenIndices(in tokens: [Token]) -> [Int] {
@@ -1163,6 +1281,16 @@ enum KMRedactionRules {
         return indices
     }
 
+    private static func isHyphenToken(_ text: String) -> Bool {
+        if text == "-" { return true }
+        return text.unicodeScalars.count == 1 && hyphenLookalikes.contains(text.unicodeScalars.first!.value)
+    }
+
+    private static func isMergedCardBlockCandidate(_ text: String) -> Bool {
+        let core = text.filter { $0 != "-" }
+        return (2...12).contains(core.count) && core.allSatisfy { $0.isASCII && ($0.isNumber || lookalikeMap[$0] != nil) }
+    }
+
     private static func cardFormatSpans(in tokens: [Token], imageWidth: CGFloat, imageHeight: CGFloat) -> [[Int]] {
         var spans: [[Int]] = []
         var i = 0
@@ -1171,7 +1299,7 @@ enum KMRedactionRules {
             var j = i
             while j < tokens.count {
                 let t = tokens[j].normalizedText
-                if t == "-" {
+                if isHyphenToken(t) {
                     j += 1
                     continue
                 }
@@ -1202,7 +1330,43 @@ enum KMRedactionRules {
                     let substituted = applyLookalikesIfNumericHeavy(combined)
                     let digits = substituted.compactMap(\.wholeNumberValue)
                     if (12...19).contains(digits.count) && digits.count == combined.count {
-                        spans.append(sub)
+                        // Include intervening standalone hyphen tokens so they do not enter protectedRegions and clamp padding.
+                        let fullSpan = Array(sub.first!...sub.last!)
+                        spans.append(fullSpan)
+                        i = (sub.last ?? i) + 1
+                        matched = true
+                        break
+                    }
+                }
+                if matched { continue }
+            }
+            // Fallback for OCR-merged card groups on the same column (e.g. "41111111 1111 1111" or "4111-1111 1111-1111").
+            var mergedIndices: [Int] = []
+            var k = i
+            while k < tokens.count {
+                if !mergedIndices.isEmpty && tokens[k].isColumnBreakBefore { break }
+                let t = tokens[k].normalizedText
+                if isHyphenToken(t) {
+                    k += 1
+                    continue
+                }
+                if isMergedCardBlockCandidate(t) {
+                    mergedIndices.append(k)
+                    k += 1
+                    if mergedIndices.count == 5 { break }
+                } else {
+                    break
+                }
+            }
+            if mergedIndices.count >= 2 {
+                var matched = false
+                for len in stride(from: min(5, mergedIndices.count), through: 2, by: -1) {
+                    let sub = Array(mergedIndices.prefix(len))
+                    let combined = sub.map { tokens[$0].normalizedText.filter { $0 != "-" } }.joined()
+                    let substituted = applyLookalikesIfNumericHeavy(combined)
+                    let digits = substituted.compactMap(\.wholeNumberValue)
+                    if (13...19).contains(digits.count) && digits.count == combined.count {
+                        spans.append(Array(sub.first!...sub.last!))
                         i = (sub.last ?? i) + 1
                         matched = true
                         break
@@ -1215,28 +1379,69 @@ enum KMRedactionRules {
         return spans
     }
 
+    private static func splitCardRun(
+        in tokens: [Token],
+        isEligible: (Int) -> Bool
+    ) -> (indices: [Int], digits: String)? {
+        var best: (indices: [Int], digits: String)?
+        var i = 0
+        while i < tokens.count {
+            guard isEligible(i), isMergedCardBlockCandidate(tokens[i].normalizedText) else {
+                i += 1
+                continue
+            }
+            var run = [i]
+            var j = i + 1
+            while j < tokens.count {
+                if tokens[j].isColumnBreakBefore { break }
+                if isHyphenToken(tokens[j].normalizedText) {
+                    if j + 1 < tokens.count && !tokens[j + 1].isColumnBreakBefore && isEligible(j + 1) && isMergedCardBlockCandidate(tokens[j + 1].normalizedText) {
+                        run.append(j)
+                        run.append(j + 1)
+                        j += 2
+                        continue
+                    }
+                    break
+                }
+                if isEligible(j) && isMergedCardBlockCandidate(tokens[j].normalizedText) {
+                    run.append(j)
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            let nonHyphen = run.filter { !isHyphenToken(tokens[$0].normalizedText) }
+            let coreDigits = nonHyphen.map { tokens[$0].normalizedText.filter { $0 != "-" } }.joined()
+            if (4...12).contains(coreDigits.count) {
+                if best == nil || coreDigits.count > best!.digits.count {
+                    best = (run, coreDigits)
+                }
+            }
+            i = j
+        }
+        return best
+    }
+
     private static func twoLineSplitCardSpan(
         top: [Token],
         bottom: [Token],
         isTopEligible: (Int) -> Bool = { _ in true },
         isBottomEligible: (Int) -> Bool = { _ in true }
     ) -> (top: [Int], bottom: [Int])? {
-        let topBlocks = top.enumerated()
-            .filter { isTopEligible($0.offset) && is4DigitBlock($0.element.normalizedText) }
-            .map(\.offset)
-        let botBlocks = bottom.enumerated()
-            .filter { isBottomEligible($0.offset) && is4DigitBlock($0.element.normalizedText) }
-            .map(\.offset)
-        guard topBlocks.count == 2, botBlocks.count == 2,
-              topBlocks[1] == topBlocks[0] + 1, botBlocks[1] == botBlocks[0] + 1,
-              !top[topBlocks[1]].isColumnBreakBefore, !bottom[botBlocks[1]].isColumnBreakBefore else {
+        guard let topRun = splitCardRun(in: top, isEligible: isTopEligible),
+              let botRun = splitCardRun(in: bottom, isEligible: isBottomEligible) else {
             return nil
         }
-        let topRect = top[topBlocks[0]].rect.union(top[topBlocks[1]].rect)
-        let botRect = bottom[botBlocks[0]].rect.union(bottom[botBlocks[1]].rect)
+        let combined = topRun.digits + botRun.digits
+        guard (14...19).contains(combined.count) else { return nil }
+        // Apply lookalike substitution across the combined 14-19 digits so concentrated OCR errors in one 4-digit block still resolve.
+        let substituted = applyLookalikesIfNumericHeavy(combined)
+        guard substituted.count == combined.count, substituted.allSatisfy(\.isNumber) else { return nil }
+        let topRect = topRun.indices.reduce(CGRect.null) { $0.union(top[$1].rect) }
+        let botRect = botRun.indices.reduce(CGRect.null) { $0.union(bottom[$1].rect) }
         let overlap = min(topRect.maxX, botRect.maxX) - max(topRect.minX, botRect.minX)
         guard overlap > 0 else { return nil }
-        return (topBlocks, botBlocks)
+        return (topRun.indices, botRun.indices)
     }
 
     private static func isCardBlockCandidate(_ text: String) -> Bool {
@@ -1285,7 +1490,7 @@ enum KMRedactionRules {
 
     private static let lookalikeMap: [Character: Character] = [
         "O": "0", "o": "0", "Q": "0", "D": "0",
-        "I": "1", "l": "1", "|": "1", "!": "1",
+        "I": "1", "i": "1", "l": "1", "L": "1", "|": "1", "!": "1",
         "Z": "2", "z": "2",
         "S": "5", "s": "5",
         "G": "6", "b": "6",
