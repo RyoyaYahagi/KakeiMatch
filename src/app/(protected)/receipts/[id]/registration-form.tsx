@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { canSubmitRegistration, isRegistrationSubmitDisabled } from "./registration-form-state";
 
 type Extraction = {
   merchant: string | null;
@@ -67,11 +68,16 @@ export default function RegistrationForm({ receiptId, extraction, categoryConfir
 
   async function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || registered || !categoryConfirmed || !accountId) return;
-    const yen = Number(amount);
-    if (!Number.isSafeInteger(yen) || yen <= 0) {
-      setError("金額は1円以上の整数で入力してください。");
-      return;
+    const editable = data?.draft?.editable !== false;
+    if (!canSubmitRegistration({ editable, busy, registered, categoryConfirmed, accountId })) return;
+    let requestBody: Record<string, unknown> = {};
+    if (editable) {
+      const yen = Number(amount);
+      if (!Number.isSafeInteger(yen) || yen <= 0) {
+        setError("金額は1円以上の整数で入力してください。");
+        return;
+      }
+      requestBody = { merchant: merchant.trim(), purchasedDate, totalAmountYen: yen, actualAccountId: accountId };
     }
     setBusy(true);
     setError(null);
@@ -79,7 +85,7 @@ export default function RegistrationForm({ receiptId, extraction, categoryConfir
       const response = await fetch(`/api/receipts/${encodedId}/register`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ merchant: merchant.trim(), purchasedDate, totalAmountYen: yen, actualAccountId: accountId }),
+        body: JSON.stringify(requestBody),
       });
       const body: unknown = await response.json();
       if (!response.ok) {
@@ -88,6 +94,10 @@ export default function RegistrationForm({ receiptId, extraction, categoryConfir
           return;
         }
         if (hasErrorCode(body, "account_unavailable")) {
+          if (!editable) {
+            // The server unlocks the immutable snapshot when recovery confirms the closed account was never written.
+            setData((current) => current?.draft ? { ...current, draft: { ...current.draft, editable: true } } : current);
+          }
           setError("選択した支払元を利用できません。もう一度選択してください。");
           return;
         }
@@ -123,10 +133,10 @@ export default function RegistrationForm({ receiptId, extraction, categoryConfir
         {data.accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
       </select>
       {!editable ? <p className="receipt-registration-hint">前回の登録結果を確認します。保存済みの内容で再試行してください。</p> : null}
-      {!categoryConfirmed ? <p className="receipt-registration-hint" role="status">先にカテゴリを確認して保存してください。</p> : null}
-      {data.accounts.length === 0 ? <p className="receipt-registration-hint" role="status">選択できる支払元がありません。</p> : null}
+      {editable && !categoryConfirmed ? <p className="receipt-registration-hint" role="status">先にカテゴリを確認して保存してください。</p> : null}
+      {editable && data.accounts.length === 0 ? <p className="receipt-registration-hint" role="status">選択できる支払元がありません。</p> : null}
       {error ? <p className="receipt-registration-error" role="alert">{error}</p> : null}
-      <button className="button button-primary receipt-registration-submit" type="submit" disabled={busy || !categoryConfirmed || data.accounts.length === 0}>
+      <button className="button button-primary receipt-registration-submit" type="submit" disabled={isRegistrationSubmitDisabled({ editable, busy, categoryConfirmed, hasAccounts: data.accounts.length > 0 })}>
         {busy ? "登録中…" : "家計簿に登録"}
       </button>
     </form>
@@ -153,3 +163,4 @@ function isSuccess(value: unknown): value is { status: "registered" } {
 function hasErrorCode(value: unknown, code: string): boolean {
   return !!value && typeof value === "object" && (value as { code?: unknown }).code === code;
 }
+

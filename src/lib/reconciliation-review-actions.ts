@@ -190,31 +190,61 @@ async function applyResolution(userId: string, resolution: ReconciliationResolut
   }
 }
 
+type AutomaticMatchClaim = { resolution: ReconciliationResolutionRecord; token: string; actualTransactionId: string };
+
+async function releaseAutomaticMatchClaims(userId: string, claims: AutomaticMatchClaim[]) {
+  for (const claim of claims) {
+    try {
+      await markResolutionFailed({ userId, resolutionId: claim.resolution.id, token: claim.token, errorCode: "actual_apply_failed" });
+    } catch {
+      // Best-effort release so one DB failure does not strand subsequent claims in processing.
+    }
+  }
+}
+
 export async function applyAutomaticMatches(userId: string, runId: string) {
   const latest = await requireLatest(userId, runId);
-  const claims: { resolution: ReconciliationResolutionRecord; token: string; actualTransactionId: string }[] = [];
+  const claims: AutomaticMatchClaim[] = [];
   for (const result of latest.statementResults) {
     if (result.status !== "matched" || !result.matchedReceiptId) continue;
-    const statement = await ownedStatement(userId, result.statementTransactionId);
-    const registration = await ownedReceipt(userId, result.matchedReceiptId);
-    const resolution = await createResolution({
-      userId, runId, statementTransactionId: statement.id, resolution: "same_expense",
-      source: "automatic", receiptId: result.matchedReceiptId, statementAmountYen: statement.amountYen,
-    });
-    const claim = await claimResolution(userId, resolution.id);
-    if (claim.status === "claimed") claims.push({ resolution, token: claim.token, actualTransactionId: registration.actualTransactionId });
+    try {
+      const statement = await ownedStatement(userId, result.statementTransactionId);
+      const registration = await ownedReceipt(userId, result.matchedReceiptId);
+      const resolution = await createResolution({
+        userId, runId, statementTransactionId: statement.id, resolution: "same_expense",
+        source: "automatic", receiptId: result.matchedReceiptId, statementAmountYen: statement.amountYen,
+      });
+      const claim = await claimResolution(userId, resolution.id);
+      if (claim.status === "claimed") claims.push({ resolution, token: claim.token, actualTransactionId: registration.actualTransactionId });
+    } catch (error) {
+      const isStale = (error instanceof ReconciliationActionError && error.code === "stale_run")
+        || (error instanceof Error && error.message.includes("stale"));
+      if (isStale) {
+        // A superseded run must not apply partial matches or leave earlier claims locked.
+        await releaseAutomaticMatchClaims(userId, claims);
+        return;
+      }
+      // Skip a single broken or conflicting match so valid matches in the same run still apply.
+    }
   }
   if (claims.length === 0) return;
   try {
     await createActualReconciliationWriter({ userId }).applyTransactionUpdates(
       claims.map((claim) => ({ transactionId: claim.actualTransactionId, cleared: true })),
     );
-    for (const claim of claims) {
-      await markResolutionApplied({ userId, resolutionId: claim.resolution.id, token: claim.token, actualTransactionId: claim.actualTransactionId });
-    }
   } catch {
-    for (const claim of claims) {
-      await markResolutionFailed({ userId, resolutionId: claim.resolution.id, token: claim.token, errorCode: "actual_apply_failed" });
+    await releaseAutomaticMatchClaims(userId, claims);
+    return;
+  }
+  for (const claim of claims) {
+    try {
+      const applied = await markResolutionApplied({
+        userId, resolutionId: claim.resolution.id, token: claim.token, actualTransactionId: claim.actualTransactionId,
+      });
+      if (!applied) await releaseAutomaticMatchClaims(userId, [claim]);
+    } catch {
+      // Keep finalizing remaining claims even if one local DB write fails after Actual succeeded.
+      await releaseAutomaticMatchClaims(userId, [claim]);
     }
   }
 }

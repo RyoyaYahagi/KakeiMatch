@@ -34,7 +34,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
 
   let finalAccountId: string;
   let finalCategoryId;
-  if (existing?.status === "registering" || (existing?.status === "failed" && existing.lastErrorCode === "actual_write_uncertain")) {
+  const recovering = existing?.status === "registering"
+    || (existing?.status === "failed" && existing.lastErrorCode === "actual_write_uncertain");
+  if (recovering) {
     // A crashed process may have written Actual already. Recover its immutable snapshot.
     finalAccountId = existing.actualAccountId;
     finalCategoryId = existing.categoryId;
@@ -59,9 +61,11 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
 
   try {
     const writer = createActualReceiptWriterForUser(owner.id);
-    const accounts = await writer.listOpenAccounts();
-    if (!accounts.some((account) => account.id === finalAccountId)) {
-      return privateJson({ code: "account_unavailable", error: "選択した支払元を利用できません。もう一度選択してください。" }, 409);
+    if (!recovering) {
+      const accounts = await writer.listOpenAccounts();
+      if (!accounts.some((account) => account.id === finalAccountId)) {
+        return privateJson({ code: "account_unavailable", error: "選択した支払元を利用できません。もう一度選択してください。" }, 409);
+      }
     }
     const actualCategoryId = await resolveActualCategory({
       userId: owner.id, categoryId: finalCategoryId, categories: await writer.listExpenseCategories(),
@@ -78,6 +82,15 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       let transaction = await writer.findByImportedId(claim.importedId);
       actualTransactionMayExist = transaction !== null;
       if (!transaction) {
+        if (recovering) {
+          // Verify the saved account is still open only after confirming Actual has no written transaction;
+          // otherwise unlock the draft so the user can pick another account instead of deadlocking.
+          const accounts = await writer.listOpenAccounts();
+          if (!accounts.some((account) => account.id === claim.actualAccountId)) {
+            await markReceiptRegistrationFailed({ receiptId: id, token: claim.token }, "registration_failed");
+            return privateJson({ code: "account_unavailable", error: "選択した支払元を利用できません。もう一度選択してください。" }, 409);
+          }
+        }
         actualTransactionMayExist = true;
         await writer.importReceipt({
           accountId: claim.actualAccountId, date: claim.purchasedDate,
