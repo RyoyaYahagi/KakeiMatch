@@ -18,6 +18,7 @@ export const durations = {
   'BackupFlowTests/testBackupPageShowsPWACopyDisclosureAndActionStatus': 19,
   'BudgetFlowTests/testBudgetInitialDarkScreenshot': 9,
   'BudgetFlowTests/testBudgetInitialLightScreenshot': 9,
+  'BudgetFlowTests/testBudgetValidationErrorKeepsFormAndAllowsRetry': 30, // no measurement yet: default
   'BudgetFlowTests/testHomeOpensBudgetSavesAndReflectsUpdatedTotal': 19,
   'DynamicTypeLayoutTests/testAccessibilityXLHomeRecordsEntryAndSettingsStayInsideScreen': 53,
   'DynamicTypeLayoutTests/testAccessibilityXLReceiptAndReconciliationStayInsideScreen': 39,
@@ -38,7 +39,7 @@ export const durations = {
   'HomeFlowTests/testMonthSwitchClosesTheOpenCategory': 22,
   'MasterManagementFlowTests/testCreateCategoryFromSettings': 19,
   'MasterManagementFlowTests/testMasterCategoriesInitialScreenshots': 21,
-  'MoneyForwardFlowTests/testGuestStartDialogScreenshotsLightAndDark': 30,
+  'MoneyForwardFlowTests/testGuestStartDialogScreenshotsLightAndDark': 30, // no measurement yet: default
   'MoneyForwardFlowTests/testMoneyForwardImportScreenshotsLightAndDark': 35,
   'MuseExportFlowTests/testMuseExportInitialScreenshotsInLightAndDark': 23,
   'MuseExportFlowTests/testSettingsOpensScreenWithDefaultRangeAndSharesGeneratedFile': 20,
@@ -52,7 +53,7 @@ export const durations = {
   'PayrollFlowTests/testPayrollIncomeFlowAndConfirmedBreakdown': 14,
   'PayrollFlowTests/testPayrollInitialDarkScreenshot': 14,
   'PayrollFlowTests/testPayrollInitialLightScreenshot': 17,
-  'PayrollFlowTests/testPayrollPhotoOpeningScreenshotsLightAndDark': 30,
+  'PayrollFlowTests/testPayrollPhotoOpeningScreenshotsLightAndDark': 30, // no measurement yet: default
   'ReceiptFlowTests/testAppliedReceiptDetailZoomsImageAndEditsItemCategory': 27,
   'ReceiptFlowTests/testDecliningAIConsentKeepsManualReceiptEntryAvailable': 16,
   'ReceiptFlowTests/testPendingReceiptCanCorrectItemCategoryRegisterAndReturnToRecords': 32,
