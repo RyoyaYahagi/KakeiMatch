@@ -699,6 +699,7 @@ public enum KMVisionRedactor {
         let maxColumnVerticalTransitions: Double
         let minProjectionContrast: Double
         let minProjectionTransitions: Int
+        let maxMedianRunWidthPx: Double
         let minQRModulePx: Double
         let maxQRModulePx: Double
         let qrFinderRatioTolerance: Double
@@ -721,17 +722,18 @@ public enum KMVisionRedactor {
             minStripeHeightPx: Int = 18,
             maxStripeHeightImageFraction: CGFloat = 0.25,
             minStripeAspectRatio: CGFloat = 1.2,
-            minRowTransitions: Int = 24,
-            minTransitionDensity: Double = 0.08,
+            minRowTransitions: Int = 36,
+            minTransitionDensity: Double = 0.11,
             maxTransitionDensity: Double = 0.90,
             minDarkFraction: Double = 0.15,
             maxDarkFraction: Double = 0.85,
-            maxBarWidthPx: Int = 24,
+            maxBarWidthPx: Int = 18,
             maxVerticalGapPx: Int = 4,
             minColumnConsistency: Double = 0.70,
             maxColumnVerticalTransitions: Double = 2.5,
             minProjectionContrast: Double = 14.0,
-            minProjectionTransitions: Int = 24,
+            minProjectionTransitions: Int = 36,
+            maxMedianRunWidthPx: Double = 9.0,
             minQRModulePx: Double = 1.5,
             maxQRModulePx: Double = 40.0,
             qrFinderRatioTolerance: Double = 0.55,
@@ -762,6 +764,7 @@ public enum KMVisionRedactor {
             self.maxColumnVerticalTransitions = maxColumnVerticalTransitions
             self.minProjectionContrast = minProjectionContrast
             self.minProjectionTransitions = minProjectionTransitions
+            self.maxMedianRunWidthPx = maxMedianRunWidthPx
             self.minQRModulePx = minQRModulePx
             self.maxQRModulePx = maxQRModulePx
             self.qrFinderRatioTolerance = qrFinderRatioTolerance
@@ -1575,12 +1578,28 @@ public enum KMVisionRedactor {
             let trimmedW = trimmedEnd - trimmedStart
 
             var projTransitions = 0
+            var runWidths: [Int] = []
+            var currentRun = 1
             for i in (trimmedStart + 1)..<trimmedEnd {
                 if projDark[i] != projDark[i - 1] {
                     projTransitions += 1
+                    runWidths.append(currentRun)
+                    currentRun = 1
+                } else {
+                    currentRun += 1
                 }
             }
-            guard projTransitions >= config.minProjectionTransitions else { continue }
+            runWidths.append(currentRun)
+            let projDensity = Double(projTransitions) / Double(trimmedW)
+            guard projTransitions >= config.minProjectionTransitions,
+                  projDensity >= config.minTransitionDensity,
+                  projDensity <= config.maxTransitionDensity,
+                  !runWidths.isEmpty else {
+                continue
+            }
+            let sortedRuns = runWidths.sorted()
+            let medianRun = Double(sortedRuns[sortedRuns.count / 2])
+            guard medianRun <= config.maxMedianRunWidthPx else { continue }
 
             // Verify vertical column consistency across the trimmed width (rejects text lines).
             var consistentColumns = 0
