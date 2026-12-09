@@ -1182,6 +1182,120 @@ struct KMReceiptRedactionTests {
         #expect(vDetection.regions.contains { $0.contains(vHRI) })
     }
 
+    @Test
+    func splitPanCoversAsymmetricAmexDinersHyphenatedAndConcentratedLookalikes() {
+        let imageSize = CGSize(width: 1000, height: 1000)
+
+        // 12+4 split (bottom 4 digits previously leaked).
+        let split12and4 = [
+            KMOCRLineObservation(text: "4111 1111 1111", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.56, width: 0.28, height: 0.04)),
+            KMOCRLineObservation(text: "1111", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.50, width: 0.08, height: 0.04)),
+        ]
+        let d1 = KMRedactionRules.detectRegions(in: split12and4, imageSize: imageSize)
+        #expect(d1.regions.contains { $0.minY <= 0.501 && $0.maxY >= 0.539 })
+
+        // 4+12 split (top 4 digits previously leaked).
+        let split4and12 = [
+            KMOCRLineObservation(text: "4111", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.56, width: 0.08, height: 0.04)),
+            KMOCRLineObservation(text: "1111 1111 1111", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.50, width: 0.28, height: 0.04)),
+        ]
+        let d2 = KMRedactionRules.detectRegions(in: split4and12, imageSize: imageSize)
+        #expect(d2.regions.contains { $0.minY <= 0.561 && $0.maxY >= 0.599 })
+
+        // Amex 15-digit 4+6 / 5 split.
+        let amex = [
+            KMOCRLineObservation(text: "3782 822463", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.56, width: 0.22, height: 0.04)),
+            KMOCRLineObservation(text: "10005", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.50, width: 0.10, height: 0.04)),
+        ]
+        let d3 = KMRedactionRules.detectRegions(in: amex, imageSize: imageSize)
+        #expect(d3.regions.contains { $0.minY <= 0.561 && $0.maxY >= 0.599 })
+        #expect(d3.regions.contains { $0.minY <= 0.501 && $0.maxY >= 0.539 })
+
+        // Diners 14-digit 4+6 / 4 split.
+        let diners = [
+            KMOCRLineObservation(text: "3600 123456", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.56, width: 0.22, height: 0.04)),
+            KMOCRLineObservation(text: "7890", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.50, width: 0.08, height: 0.04)),
+        ]
+        let d4 = KMRedactionRules.detectRegions(in: diners, imageSize: imageSize)
+        #expect(d4.regions.contains { $0.minY <= 0.561 && $0.maxY >= 0.599 })
+        #expect(d4.regions.contains { $0.minY <= 0.501 && $0.maxY >= 0.539 })
+
+        // Hyphenated 2-line split and concentrated lookalike block ("I1l1").
+        let hyphenated = [
+            KMOCRLineObservation(text: "4111 - 1111", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.56, width: 0.22, height: 0.04)),
+            KMOCRLineObservation(text: "1111 - 1111", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.50, width: 0.22, height: 0.04)),
+        ]
+        let d5 = KMRedactionRules.detectRegions(in: hyphenated, imageSize: imageSize)
+        #expect(d5.regions.contains { $0.minY <= 0.561 && $0.maxY >= 0.599 })
+        #expect(d5.regions.contains { $0.minY <= 0.501 && $0.maxY >= 0.539 })
+
+        let lookalike = [
+            KMOCRLineObservation(text: "4111 I1l1", confidence: 0.45, boundingBox: CGRect(x: 0.10, y: 0.56, width: 0.18, height: 0.04)),
+            KMOCRLineObservation(text: "1111 1111", confidence: 0.45, boundingBox: CGRect(x: 0.10, y: 0.50, width: 0.18, height: 0.04)),
+        ]
+        let d6 = KMRedactionRules.detectRegions(in: lookalike, imageSize: imageSize)
+        #expect(d6.regions.contains { $0.minY <= 0.561 && $0.maxY >= 0.599 })
+    }
+
+    @Test
+    func unicodeWideHyphenAndMergedCardGroupsAreMasked() {
+        let imageSize = CGSize(width: 1000, height: 1000)
+
+        // Spaced Unicode minus U+2212 between card groups must normalize across the observation and not leave hyphens in protectedRegions.
+        let unicodeHyphen = KMOCRLineObservation(
+            text: "4111 − 1111 − 1111 − 1111",
+            confidence: 0.98,
+            boundingBox: CGRect(x: 0.10, y: 0.50, width: 0.60, height: 0.04)
+        )
+        let d1 = KMRedactionRules.detectRegions(in: [unicodeHyphen], imageSize: imageSize)
+        #expect(d1.regionRules == [.cardFormat])
+        #expect(d1.protectedRegions.isEmpty)
+
+        // OCR-merged card groups (8+4+4) stay masked even when sharing an item-like line.
+        let mergedOnItemLine = KMOCRLineObservation(
+            text: "りんご 41111111 1111 1111 ¥198",
+            confidence: 0.98,
+            boundingBox: CGRect(x: 0.05, y: 0.60, width: 0.85, height: 0.04)
+        )
+        let footer = KMOCRLineObservation(
+            text: "合計 ¥198",
+            confidence: 0.98,
+            boundingBox: CGRect(x: 0.05, y: 0.30, width: 0.30, height: 0.04)
+        )
+        let d2 = KMRedactionRules.detectRegions(in: [mergedOnItemLine, footer], imageSize: imageSize)
+        #expect(d2.regionRules.contains(.cardFormat))
+    }
+
+    @Test
+    func maskedPanBinPrefixTwoLineSplitAndGluedBrandLast4AreMasked() {
+        let imageSize = CGSize(width: 1000, height: 1000)
+
+        // Leading BIN prefix with masked middle groups.
+        for sample in ["4111 **** **** 1234", "411111******1234", "#### #### #### 1234"] {
+            let masked = Self.detectedOffsets(in: sample)
+            #expect(Self.offsets(of: "1234", in: sample).allSatisfy(masked.contains))
+            if sample.hasPrefix("4111") {
+                #expect(Self.offsets(of: "4111", in: sample).allSatisfy(masked.contains))
+            }
+        }
+
+        // 2-line split masked PAN: mask symbols on top, trailing 4 digits on bottom.
+        let twoLineMasked = [
+            KMOCRLineObservation(text: "**** **** ****", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.56, width: 0.28, height: 0.04)),
+            KMOCRLineObservation(text: "1234", confidence: 0.98, boundingBox: CGRect(x: 0.10, y: 0.50, width: 0.08, height: 0.04)),
+        ]
+        let d1 = KMRedactionRules.detectRegions(in: twoLineMasked, imageSize: imageSize)
+        #expect(d1.regionRules.contains(.maskedPanTokens))
+        #expect(d1.regions.contains { $0.minY <= 0.501 && $0.maxY >= 0.539 })
+
+        // Glued brand/card prefixes without breaking brand retention or non-PAN prices.
+        for (sample, digits) in [("CARD:4111", "4111"), ("VISA1234", "1234"), ("JCB1980", "1980")] {
+            let masked = Self.detectedOffsets(in: sample)
+            #expect(Self.offsets(of: digits, in: sample).allSatisfy(masked.contains))
+        }
+        #expect(KMRedactionRules.ranges(in: "VISA ¥1,234", confidence: 0.98, afterLabel: false).isEmpty)
+    }
+
     private static func makeSyntheticJPEG(width: Int, height: Int, draw: (CGContext) -> Void) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try #require(CGContext(
