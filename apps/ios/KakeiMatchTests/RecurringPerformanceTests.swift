@@ -16,8 +16,9 @@ final class RecurringPerformanceTests: XCTestCase {
 
         private static func make() -> Fixture {
             let timestamp = Date(timeIntervalSince1970: 1_790_000_000)
-            let through = KMDate(rawValue: "2026-10-15")
-            let futureNextDate = KMDate(rawValue: "2026-11-01")
+            // runRecurringApplyingChanges は today = min(through, KMDate(instant: timestamp)) を使うため、
+            // 全タイムゾーンで today == through に確定するよう timestamp より前の基準日を置く。
+            let through = KMDate(rawValue: "2026-09-15")
 
             let accounts = [
                 KMAccount(id: "acc-bank", name: "メイン銀行", accountType: .bank),
@@ -31,6 +32,8 @@ final class RecurringPerformanceTests: XCTestCase {
 
             var schedules: [KMRecurringTransaction] = []
             schedules.reserveCapacity(100)
+            var occurrences: [KMRecurringProcessedOccurrence] = []
+            occurrences.reserveCapacity(2_100)
             let frequencies: [KMRecurringTransaction.Frequency] = [.monthly, .weekly, .yearly]
             for index in 0..<100 {
                 let frequency = frequencies[index % frequencies.count]
@@ -39,19 +42,49 @@ final class RecurringPerformanceTests: XCTestCase {
                 let startMonth = 1 + (index % 12)
                 // KMDate(rawValue:) は暦日検証で precondition するため全月で安全な 1...28 日に収める。
                 let startDay = 1 + (index % 28)
+                let scheduleId = String(format: "rec-%03d", index)
+                let name = "定期取引\(index)"
+                let kind: KMRecurringTransaction.Kind = isIncome ? .income : .expense
+                let amountYen = 1_000 + (index * 250)
+                let categoryId = isIncome ? "cat-income" : (index % 2 == 0 ? "cat-fixed" : "cat-sub")
+                let accountId = accounts[index % accounts.count].id
+                let startDate = KMDate(rawValue: String(format: "%04d-%02d-%02d", startYear, startMonth, startDay))
+                let input = KMRecurringScheduleInput(
+                    name: name,
+                    kind: kind,
+                    amountYen: amountYen,
+                    categoryId: categoryId,
+                    accountId: accountId,
+                    frequency: frequency,
+                    startDate: startDate,
+                    postsTransaction: true
+                )
+                // runRecurringApplyingChanges は nextDate を nextOccurrence(onOrAfter: today) と突き合わせて
+                // 差分があれば更新するため、当日処理済み状態と一致する nextDate を設定して no-op 条件を保つ。
+                let nextDate = KMRecurringScheduleService.nextOccurrence(input: input, onOrAfter: through)
+                if nextDate == through {
+                    // 当日到来分があるスケジュールは処理済み履歴を先頭へ入れ、prefix(1_500) でも no-op を維持する。
+                    occurrences.append(
+                        KMRecurringProcessedOccurrence(
+                            scheduleId: scheduleId,
+                            date: through,
+                            importedId: KMRecurringScheduleService.importedId(scheduleId: scheduleId, date: through),
+                            processedAt: timestamp
+                        )
+                    )
+                }
                 schedules.append(
                     KMRecurringTransaction(
-                        id: String(format: "rec-%03d", index),
-                        name: "定期取引\(index)",
-                        kind: isIncome ? .income : .expense,
-                        amountYen: 1_000 + (index * 250),
-                        categoryId: isIncome ? "cat-income" : (index % 2 == 0 ? "cat-fixed" : "cat-sub"),
-                        accountId: accounts[index % accounts.count].id,
+                        id: scheduleId,
+                        name: name,
+                        kind: kind,
+                        amountYen: amountYen,
+                        categoryId: categoryId,
+                        accountId: accountId,
                         frequency: frequency,
-                        startDate: KMDate(rawValue: String(format: "%04d-%02d-%02d", startYear, startMonth, startDay)),
+                        startDate: startDate,
                         postsTransaction: true,
-                        // 全スケジュールを未到来に揃え、スキャンと no-op 書込スキップを反復間で同一条件のまま測る。
-                        nextDate: futureNextDate,
+                        nextDate: nextDate,
                         completed: false,
                         editable: true
                     )
@@ -60,8 +93,6 @@ final class RecurringPerformanceTests: XCTestCase {
 
             var transactions: [KMTransaction] = []
             transactions.reserveCapacity(4_000)
-            var occurrences: [KMRecurringProcessedOccurrence] = []
-            occurrences.reserveCapacity(2_000)
 
             for index in 0..<4_000 {
                 let year = 2022 + (index % 5)
