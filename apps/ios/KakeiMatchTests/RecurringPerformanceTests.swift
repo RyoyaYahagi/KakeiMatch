@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import XCTest
 @testable import KakeiMatch
 
@@ -127,24 +126,24 @@ final class RecurringPerformanceTests: XCTestCase {
 
         let clock = ContinuousClock()
         var samples: [Double] = []
-        let changedAny = Mutex(false)
+        var changedAny = false
 
         measure(metrics: [XCTClockMetric()], options: KMPerformanceMeasure.options()) {
             let elapsed = clock.measure {
-                self.runOnMainActor {
-                    let changed = try await store.runRecurringApplyingChanges(
+                let changed: Bool? = self.runOnMainActor {
+                    try await store.runRecurringApplyingChanges(
                         through: fixture.through,
                         at: fixture.timestamp
                     )
-                    if changed {
-                        changedAny.withLock { $0 = true }
-                    }
+                }
+                if changed == true {
+                    changedAny = true
                 }
             }
             samples.append(KMPerformanceMeasure.seconds(from: elapsed))
         }
 
-        XCTAssertFalse(changedAny.withLock { $0 })
+        XCTAssertFalse(changedAny)
         // 閾値 1.5s の根拠:
         // importedIds と auditedBySchedule の事前構築により 100 定期×4,000 取引×2,000 履歴の
         // 到来 0 件スキャンは O(T + O + S) で通常数 ms で完了する。

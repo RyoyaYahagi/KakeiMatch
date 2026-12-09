@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import XCTest
 @testable import KakeiMatch
 
@@ -275,19 +274,22 @@ final class RecordsSearchPerformanceTests: XCTestCase {
 
         let clock = ContinuousClock()
         var samples: [Double] = []
-        let lastCount = Mutex(0)
+        var lastCount = 0
 
         measure(metrics: [XCTClockMetric()], options: KMPerformanceMeasure.options()) {
             let elapsed = clock.measure {
-                self.runOnMainActor {
+                let count: Int? = self.runOnMainActor {
                     let rows = try await store.transactions(matching: query)
-                    lastCount.withLock { $0 = rows.count }
+                    return rows.count
+                }
+                if let count {
+                    lastCount = count
                 }
             }
             samples.append(KMPerformanceMeasure.seconds(from: elapsed))
         }
 
-        XCTAssertGreaterThan(lastCount.withLock { $0 }, 0)
+        XCTAssertGreaterThan(lastCount, 0)
         // 閾値 1.5s の根拠:
         // 4,000 件の複合絞り込みはフィルタ先行化と述語評価順により通常数 ms〜数十 ms で完了する。
         // CI（Debug ビルド・共有ランナー）の揺らぎで誤検知せず、全件ソートや全件 NFKC への退行など
@@ -313,19 +315,22 @@ final class RecordsSearchPerformanceTests: XCTestCase {
 
         let clock = ContinuousClock()
         var samples: [Double] = []
-        let lastCount = Mutex(0)
+        var lastCount = 0
 
         measure(metrics: [XCTClockMetric()], options: KMPerformanceMeasure.options()) {
             let elapsed = clock.measure {
-                self.runOnMainActor {
+                let count: Int? = self.runOnMainActor {
                     let rows = try await store.transactions(matching: query)
-                    lastCount.withLock { $0 = rows.count }
+                    return rows.count
+                }
+                if let count {
+                    lastCount = count
                 }
             }
             samples.append(KMPerformanceMeasure.seconds(from: elapsed))
         }
 
-        XCTAssertGreaterThan(lastCount.withLock { $0 }, 0)
+        XCTAssertGreaterThan(lastCount, 0)
         // 閾値 2.5s の根拠:
         // 他条件なしの全履歴検索は 4,000 件すべてで NFKC 正規化が走る最重経路だが、レシート辞書化により O(N + R) で終わる。
         // 行ごとのレシート線形探索 O(N * R) への退行のみを確実に検知できる水準に設定する。
@@ -360,19 +365,22 @@ final class RecordsSearchPerformanceTests: XCTestCase {
 
         let clock = ContinuousClock()
         var samples: [Double] = []
-        let rowCount = Mutex(0)
+        var rowCount = 0
 
         measure(metrics: [XCTClockMetric()], options: KMPerformanceMeasure.options()) {
             let elapsed = clock.measure {
-                self.runOnMainActor {
+                let count: Int? = self.runOnMainActor {
                     await model.performSearch(clear: true)
-                    rowCount.withLock { $0 = model.searchRows.count }
+                    return model.searchRows.count
+                }
+                if let count {
+                    rowCount = count
                 }
             }
             samples.append(KMPerformanceMeasure.seconds(from: elapsed))
         }
 
-        XCTAssertGreaterThan(rowCount.withLock { $0 }, 3_500)
+        XCTAssertGreaterThan(rowCount, 3_500)
         // 閾値 2.0s の根拠:
         // 振替の片側を除く約 3,800 件のソートと合計算出を通常数十 ms で完了するため、
         // 不要な再読込や O(N^2) 処理の混入など桁違いの悪化のみを検知する。

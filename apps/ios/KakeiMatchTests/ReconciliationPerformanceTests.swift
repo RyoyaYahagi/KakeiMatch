@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import XCTest
 @testable import KakeiMatch
 
@@ -357,22 +356,25 @@ final class ReconciliationPerformanceTests: XCTestCase {
 
         let clock = ContinuousClock()
         var samples: [Double] = []
-        let pendingCount = Mutex(0)
-        let transactionCount = Mutex(0)
+        var pendingCount = 0
+        var transactionCount = 0
 
         measure(metrics: [XCTClockMetric()], options: KMPerformanceMeasure.options()) {
             let elapsed = clock.measure {
-                self.runOnMainActor {
+                let counts: (Int, Int)? = self.runOnMainActor {
                     await model.load(repositories)
-                    pendingCount.withLock { $0 = model.presentation.pending.count }
-                    transactionCount.withLock { $0 = model.transactions.count }
+                    return (model.presentation.pending.count, model.transactions.count)
+                }
+                if let counts {
+                    pendingCount = counts.0
+                    transactionCount = counts.1
                 }
             }
             samples.append(KMPerformanceMeasure.seconds(from: elapsed))
         }
 
-        XCTAssertGreaterThan(pendingCount.withLock { $0 }, 1_000)
-        XCTAssertGreaterThan(transactionCount.withLock { $0 }, 700)
+        XCTAssertGreaterThan(pendingCount, 1_000)
+        XCTAssertGreaterThan(transactionCount, 700)
         // 閾値 5.0s の根拠:
         // バッチ取得・辞書化により 3,000 取引・1,500 明細・1,600 候補の再読込は通常数十〜数百 ms で完了する。
         // N+1 の KMSQLiteStore.access 再混入（1,600 回のスナップショット複製）のような桁違いの退行だけを
@@ -399,19 +401,22 @@ final class ReconciliationPerformanceTests: XCTestCase {
 
         let clock = ContinuousClock()
         var samples: [Double] = []
-        let fetchedCount = Mutex(0)
+        var fetchedCount = 0
 
         measure(metrics: [XCTClockMetric()], options: KMPerformanceMeasure.options()) {
             let elapsed = clock.measure {
-                self.runOnMainActor {
+                let count: Int? = self.runOnMainActor {
                     let result = try await store.transactions(ids: lookupIds)
-                    fetchedCount.withLock { $0 = result.count }
+                    return result.count
+                }
+                if let count {
+                    fetchedCount = count
                 }
             }
             samples.append(KMPerformanceMeasure.seconds(from: elapsed))
         }
 
-        XCTAssertEqual(fetchedCount.withLock { $0 }, lookupIds.count)
+        XCTAssertEqual(fetchedCount, lookupIds.count)
         // 閾値 2.0s の根拠:
         // 500 ID のバッチ取得は単一 access と 1 パス走査（3,000 取引）で通常数 ms〜数十 ms で完了する。
         // 単件取得ループ（500 回 access）へ退行した桁違いの悪化のみを検知する。

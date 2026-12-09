@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import XCTest
 
 struct KMPerformanceSplitMix64: Sendable {
@@ -51,22 +52,42 @@ private final class SendableExpectation: @unchecked Sendable {
     }
 }
 
+private final class MainActorResultBox<Value: Sendable>: Sendable {
+    // Mutex は ~Copyable なためローカル変数のまま @MainActor クロージャへ捕捉すると
+    // Swift 6 の領域ベース分離でデータ競合エラーになる。Sendable な参照型に包んで受け渡す。
+    private let storage = Mutex<Value?>(nil)
+
+    func store(_ value: Value) {
+        storage.withLock { $0 = value }
+    }
+
+    func load() -> Value? {
+        storage.withLock { $0 }
+    }
+}
+
 extension XCTestCase {
     // XCTestCase.measure のクロージャは同期実行のため、DispatchSemaphore でメインスレッドを止めると
     // @MainActor 処理がデッドロックする。wait(for:timeout:) はメイン RunLoop を回すため安全に待機できる。
-    func runOnMainActor(
+    @discardableResult
+    func runOnMainActor<T: Sendable>(
         timeout: TimeInterval = 30.0,
-        _ operation: @escaping @MainActor () async throws -> Void
-    ) {
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ operation: @escaping @MainActor () async throws -> T
+    ) -> T? {
         let done = SendableExpectation(expectation(description: "main-actor-performance-step"))
-        Task { @MainActor in
+        let resultBox = MainActorResultBox<T>()
+        let task = Task { @MainActor in
             defer { done.raw.fulfill() }
             do {
-                try await operation()
+                resultBox.store(try await operation())
             } catch {
-                XCTFail("Unexpected error during performance test: \(error)")
+                XCTFail("Unexpected error during performance test: \(error)", file: file, line: line)
             }
         }
+        defer { task.cancel() }
         wait(for: [done.raw], timeout: timeout)
+        return resultBox.load()
     }
 }
