@@ -174,8 +174,38 @@ enum KMRedactionRules {
 
     private static let footerKeywordPattern = #"(?i)(?:合計|小計|お買上計|お買上合計|買上計|お買上点数|合計点数|お預り|お預かり|お釣|おつり|クレジット|外税|内税|消費税|対象計|対象額|(?<![A-Z])(?:SUB\s*TOTAL|TOTAL|CREDIT|CHANGE)(?![A-Z]))"#
 
+    private static let phoneAnchorLabelPattern = #"(?i)(?:(?<![A-Z])(?:TEL|FAX)(?![A-Z])|電話番号|電話(?=$|[:：#\-\s(（])|[℡☎☏]|フリーダイヤル|ナビダイヤル)"#
+    private static let phoneAnchorPrefixPattern = #"(?<!\d)(?:\+81[\s\-－(（]|\(\s*0[1-9]\d{0,3}\s*\)|0[1-9]\d{0,3}[\-－(（])"#
+    private static let phonePrefixTokenPattern = #"^(?:\+81[-._~〜・･·]?)?\(?0[1-9]\d{0,3}\)?[-._~〜・･·]\d{1,4}$"#
+
     static func expectsValue(_ text: String) -> Bool {
         normalized(text).range(of: labelOnlyPattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Returns true when an OCR line contains a phone label (TEL/FAX/電話/etc.) or a Japanese area-code / +81 prefix
+    /// that warrants a focused second-pass OCR strip to recover truncated or misread phone digits.
+    static func isPhoneAnchorText(_ text: String) -> Bool {
+        let norm = normalized(text)
+        if norm.range(of: phoneAnchorLabelPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+            return true
+        }
+        let noDates = replacingDateTimes(in: norm)
+        if noDates.range(of: phoneAnchorPrefixPattern, options: .regularExpression) != nil {
+            return true
+        }
+        let words = noDates.split(whereSeparator: \.isWhitespace)
+        for word in words {
+            let token = String(word)
+            let substituted = applyLookalikesIfNumericHeavy(token)
+            if substituted.range(of: phonePrefixTokenPattern, options: .regularExpression) != nil {
+                return true
+            }
+            if (token.hasPrefix("(") || token.hasSuffix(")") || token.hasSuffix("-")),
+               isAreaCodePrefixToken(token) {
+                return true
+            }
+        }
+        return false
     }
 
     /// Single-line API used by unit tests and `rule-cases.json`.
@@ -1111,8 +1141,9 @@ enum KMRedactionRules {
         ]
         // A phone number is looked for where dates and times are blanked out, so a date cannot start or extend a match.
         let numberSource = replacingDateTimes(in: norm)
+        let phoneSource = substitutingNumericLookalikes(in: numberSource)
         for (rule, pattern) in textPatterns {
-            let source = rule == .phone ? numberSource : norm
+            let source = rule == .phone ? phoneSource : norm
             for r in matches(pattern, in: source) {
                 if rule == .phone, let matchedRange = Range(r, in: source), !isValidPhoneMatch(String(source[matchedRange])) {
                     continue
@@ -1202,7 +1233,9 @@ enum KMRedactionRules {
                 let gapPx = (obs.boundingBox.minX - previousBox.maxX) * imageWidth
                 let charHeightPx = max(previousBox.height, obs.boundingBox.height) * imageHeight
                 let prevTail = previousText.flatMap { normalized($0).split(whereSeparator: \.isWhitespace).last.map(String.init) }
-                let maxJoinRatio: CGFloat = (prevTail.map(isAreaCodePrefixToken) == true && obs.text.trimmingCharacters(in: .whitespaces).first?.isNumber == true) ? 2.5 : 1.35
+                let prevIsPhonePrefix: Bool = prevTail.map(isPhonePrefixToken) ?? false
+                let nextStartsPhone: Bool = startsWithPhoneContinuation(obs.text)
+                let maxJoinRatio: CGFloat = (prevIsPhonePrefix && nextStartsPhone) ? 2.5 : 1.35
                 let alreadySpaced = (previousText?.last?.isWhitespace == true) || (obs.text.first?.isWhitespace == true)
                 if gapPx <= 0.5 * charHeightPx || alreadySpaced {
                     joined += gapPx <= maxJoinRatio * charHeightPx ? "" : "\n"
@@ -1542,6 +1575,52 @@ enum KMRedactionRules {
             }
             return true
         }
+    }
+
+    private static func isPhonePrefixToken(_ text: String) -> Bool {
+        if isAreaCodePrefixToken(text) {
+            return true
+        }
+        let substituted = applyLookalikesIfNumericHeavy(text)
+        return substituted.range(of: phonePrefixTokenPattern, options: .regularExpression) != nil
+    }
+
+    private static func startsWithPhoneContinuation(_ text: String) -> Bool {
+        let trimmed = normalized(text).trimmingCharacters(in: .whitespaces)
+        guard let firstSlice = trimmed.split(whereSeparator: \.isWhitespace).first else { return false }
+        var token = String(firstSlice)
+        if token.hasPrefix("-") {
+            token.removeFirst()
+        }
+        guard !token.isEmpty else { return false }
+        let substituted = applyLookalikesIfNumericHeavy(token)
+        guard substituted.first?.isNumber == true else { return false }
+        let leadingDigits: Substring = substituted.prefix(while: { $0.isNumber || $0 == "-" })
+        let digitCount = leadingDigits.filter(\.isNumber).count
+        return digitCount >= 3
+    }
+
+    /// Length-preserving token-wise lookalike substitution for numeric-heavy tokens (e.g. `O3-1234` -> `03-1234`).
+    private static func substitutingNumericLookalikes(in text: String) -> String {
+        var output = ""
+        output.reserveCapacity(text.utf8.count)
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            if text[cursor].isWhitespace {
+                output.append(text[cursor])
+                cursor = text.index(after: cursor)
+            } else {
+                var end = cursor
+                while end < text.endIndex && !text[end].isWhitespace {
+                    end = text.index(after: end)
+                }
+                let token = String(text[cursor..<end])
+                let replaced = applyLookalikesIfNumericHeavy(token)
+                output += (replaced.utf16.count == token.utf16.count) ? replaced : token
+                cursor = end
+            }
+        }
+        return output.utf16.count == text.utf16.count ? output : text
     }
 
     private static func isAreaCodePrefixToken(_ text: String) -> Bool {
