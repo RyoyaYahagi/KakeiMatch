@@ -346,8 +346,8 @@ function reconcile(input: ReconciliationEngineInput): { result: ReconciliationEn
     return count;
   };
 
-  const statements = input.statements.filter((item) => !input.excludedStatementIds?.has(item.statementTransactionId)).sort((a, b) => a.statementTransactionId.localeCompare(b.statementTransactionId));
-  const receipts = input.receipts.filter((item) => !input.excludedReceiptIds?.has(item.receiptId)).sort((a, b) => a.receiptId.localeCompare(b.receiptId));
+  const statements = input.statements.filter((item) => !input.excludedStatementIds?.has(item.statementTransactionId)).sort((a, b) => compareUtf8(a.statementTransactionId, b.statementTransactionId));
+  const receipts = input.receipts.filter((item) => !input.excludedReceiptIds?.has(item.receiptId)).sort((a, b) => compareUtf8(a.receiptId, b.receiptId));
 
   // Index receipts by UTC calendar day to avoid a statement × receipt Cartesian scan.
   const receiptBuckets = new Map<number, ReconciliationReceipt[]>();
@@ -418,7 +418,7 @@ function reconcile(input: ReconciliationEngineInput): { result: ReconciliationEn
     }
   }
 
-  const compareCandidates = (a: InternalCandidate, b: InternalCandidate) => b.autoScore - a.autoScore || a.statementTransactionId.localeCompare(b.statementTransactionId) || a.receiptId.localeCompare(b.receiptId);
+  const compareCandidates = (a: InternalCandidate, b: InternalCandidate) => b.autoScore - a.autoScore || compareUtf8(a.statementTransactionId, b.statementTransactionId) || compareUtf8(a.receiptId, b.receiptId);
   for (const list of allByStatement.values()) list.sort(compareCandidates);
   for (const list of allByReceipt.values()) list.sort(compareCandidates);
 

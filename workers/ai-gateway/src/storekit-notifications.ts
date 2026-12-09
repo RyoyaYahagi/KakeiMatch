@@ -157,6 +157,21 @@ interface TransitionResult {
   autoRenewStatus: number | null;
 }
 
+function resolveGracePeriodExpiresAt(
+  txExpiresAt: number | null,
+  gracePeriodExpiresAt: number | null,
+  existing: ExistingSubscriptionRow | null,
+): number | null {
+  // While in_grace_period, tx.expiresAt still holds the past billing period end;
+  // prefer gracePeriodExpiresAt or the existing grace expiry and never shrink it.
+  const existingGraceExpiresAt = existing?.status === 'in_grace_period' ? existing.expires_at : null;
+  const candidate = gracePeriodExpiresAt ?? existingGraceExpiresAt ?? txExpiresAt;
+  if (existingGraceExpiresAt !== null && candidate !== null) {
+    return Math.max(existingGraceExpiresAt, candidate);
+  }
+  return candidate;
+}
+
 function resolveNotificationTransition(
   notificationType: string,
   subtype: string | null,
@@ -209,7 +224,7 @@ function resolveNotificationTransition(
         return {
           handled: true,
           status: 'in_grace_period',
-          expiresAt: renewal?.gracePeriodExpiresAt ?? tx.expiresAt,
+          expiresAt: resolveGracePeriodExpiresAt(tx.expiresAt, renewal?.gracePeriodExpiresAt ?? null, existing),
           revokedAt: null,
           revocationReason: null,
           autoRenewStatus: nextAutoRenewStatus,
@@ -249,10 +264,15 @@ function resolveNotificationTransition(
     case 'DID_CHANGE_RENEWAL_PREF':
     case 'PRICE_INCREASE': {
       const fallbackStatus: SubscriptionStatus = tx.expiresAt !== null && tx.expiresAt <= now ? 'expired' : 'active';
+      const nextStatus = existing?.status ?? fallbackStatus;
+      const nextExpiresAt =
+        nextStatus === 'in_grace_period'
+          ? resolveGracePeriodExpiresAt(tx.expiresAt, renewal?.gracePeriodExpiresAt ?? null, existing)
+          : tx.expiresAt ?? existing?.expires_at ?? null;
       return {
         handled: true,
-        status: existing?.status ?? fallbackStatus,
-        expiresAt: tx.expiresAt ?? existing?.expires_at ?? null,
+        status: nextStatus,
+        expiresAt: nextExpiresAt,
         revokedAt: null,
         revocationReason: null,
         autoRenewStatus: nextAutoRenewStatus,

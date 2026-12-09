@@ -341,4 +341,70 @@ describe('POST /api/native/storekit/transactions', () => {
       revocation_reason: 1,
     });
   });
+
+  it('does not promote in_grace_period to active when client resends an unrenewed past-expiry tx (#24)', async () => {
+    const token = seedNativeSession('user-a', 'tok-a');
+    const pastTxExpires = NOW - 600;
+    const graceExpires = NOW + 5 * 86400;
+
+    // Seed row already in_grace_period with future grace period expiry
+    sqlite
+      .prepare(
+        `INSERT INTO store_subscriptions (
+           original_transaction_id, user_id, environment, product_id, status, expires_at,
+           in_app_ownership_type, revoked_at, revocation_reason, latest_transaction_id,
+           latest_signed_date_ms, auto_renew_status, owner_change_count, last_owner_changed_at,
+           last_reconciled_at, created_at, updated_at
+         ) VALUES (?, ?, 'Sandbox', ?, 'in_grace_period', ?, 'PURCHASED', NULL, NULL, '2000000000000001', ?, 1, 0, NULL, NULL, ?, ?)`,
+      )
+      .run('1000000000000001', 'user-a', 'jp.kakeimatch.pro.monthly', graceExpires, (NOW - 100) * 1000, NOW - 1000, NOW - 100);
+
+    // Client resends unrenewed transaction whose own expiresAt is in the past
+    const unrenewed = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: {
+        signedDate: (NOW - 10) * 1000,
+        expiresDate: pastTxExpires * 1000,
+      },
+    });
+    const res1 = await handleNativeRequest(
+      postTransaction(token, { signedTransactionInfo: unrenewed.jws }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(res1.status).toBe(200);
+
+    const afterResend = sqlite
+      .prepare('SELECT status, expires_at FROM store_subscriptions WHERE original_transaction_id = ?')
+      .get('1000000000000001') as Record<string, unknown>;
+    expect(afterResend).toEqual({
+      status: 'in_grace_period',
+      expires_at: graceExpires,
+    });
+
+    // When a truly renewed transaction with future tx.expiresAt arrives, it DOES promote to active
+    const renewedExpires = NOW + 30 * 86400;
+    const renewed = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: {
+        transactionId: '2000000000000002',
+        signedDate: NOW * 1000,
+        expiresDate: renewedExpires * 1000,
+      },
+    });
+    const res2 = await handleNativeRequest(
+      postTransaction(token, { signedTransactionInfo: renewed.jws }),
+      env,
+      { nowSeconds: () => NOW, storeKitTestTrustAnchor: chain.rootDER },
+    );
+    expect(res2.status).toBe(200);
+
+    const afterRenew = sqlite
+      .prepare('SELECT status, expires_at FROM store_subscriptions WHERE original_transaction_id = ?')
+      .get('1000000000000001') as Record<string, unknown>;
+    expect(afterRenew).toEqual({
+      status: 'active',
+      expires_at: renewedExpires,
+    });
+  });
 });

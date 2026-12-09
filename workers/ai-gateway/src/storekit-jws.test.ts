@@ -537,5 +537,139 @@ describe('StoreKit JWS verification', () => {
       ).rejects.toThrow('invalid_signature');
       expect(mockFetch).not.toHaveBeenCalled();
     });
+
+    it('falls back to SHA-1 CertID and secondary AIA URLs on OCSP responder incompatibility or failure (#3)', async () => {
+      const primaryUrl = 'http://ocsp1.synthetic.invalid/leaf';
+      const secondaryUrl = 'http://ocsp2.synthetic.invalid/leaf';
+      const chain = await buildStoreKitChainFixture({
+        leafOcspUrls: [primaryUrl, secondaryUrl],
+        intermediateOcspUrl: interOcspUrl,
+      });
+      const fixture = await buildStoreKitJwsFixture({ chain });
+
+      const sha1LeafResp = await buildSyntheticOcspResponse({
+        certDER: chain.leafDER,
+        issuerDER: chain.intermediateDER,
+        issuerPrivateKey: chain.intermediatePrivateKey,
+        status: 'good',
+        now: fixture.now,
+        certIdHashAlg: 'SHA-1',
+      });
+      const goodInterResp = await buildSyntheticOcspResponse({
+        certDER: chain.intermediateDER,
+        issuerDER: chain.rootDER,
+        issuerPrivateKey: chain.rootPrivateKey,
+        status: 'good',
+        now: fixture.now,
+      });
+
+      const calls: Array<{ url: string; bodyLen: number }> = [];
+      const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body instanceof ArrayBuffer ? new Uint8Array(init.body) : new Uint8Array();
+        calls.push({ url, bodyLen: body.byteLength });
+
+        if (url === interOcspUrl) {
+          return new Response(goodInterResp.slice().buffer, { status: 200 });
+        }
+        if (url === primaryUrl) {
+          throw new Error('primary responder unreachable');
+        }
+        if (url === secondaryUrl) {
+          // Reject SHA-256 request (RFC 5019 responder supporting only SHA-1), accept SHA-1
+          const sha256Oid = Uint8Array.of(0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01);
+          const containsSha256 = body.some((_, i) =>
+            i + sha256Oid.length <= body.length && sha256Oid.every((b, j) => body[i + j] === b),
+          );
+          if (containsSha256) {
+            // OCSPResponseStatus = malformedRequest (1)
+            return new Response(Uint8Array.of(0x30, 0x03, 0x0a, 0x01, 0x01).buffer, { status: 200 });
+          }
+          return new Response(sha1LeafResp.slice().buffer, { status: 200 });
+        }
+        return new Response(null, { status: 404 });
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyStoreKitTransactionJws(fixture.jws, {
+          now: fixture.now,
+          testTrustAnchor: fixture.trustAnchorDER,
+          revocation: { enabled: true, onFetchError: 'fail-closed', fetch: mockFetch },
+        }),
+      ).resolves.toMatchObject({ originalTransactionId: '1000000000000001' });
+
+      expect(calls.some(c => c.url === primaryUrl)).toBe(true);
+      expect(calls.filter(c => c.url === secondaryUrl).length).toBe(2);
+    });
+
+    it('enforces timeout during stalled body reads and aborts oversized OCSP streams early (#23)', async () => {
+      const chain = await buildStoreKitChainFixture({
+        leafOcspUrl,
+        intermediateOcspUrl: interOcspUrl,
+      });
+      const fixture = await buildStoreKitJwsFixture({ chain });
+      const goodInterResp = await buildSyntheticOcspResponse({
+        certDER: chain.intermediateDER,
+        issuerDER: chain.rootDER,
+        issuerPrivateKey: chain.rootPrivateKey,
+        status: 'good',
+        now: fixture.now,
+      });
+
+      // 1. Stalled body stream after 200 headers must hit ocsp_timeout
+      const stalledFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === interOcspUrl) return new Response(goodInterResp.slice().buffer, { status: 200 });
+        const stalledStream = new ReadableStream({
+          start() {
+            // Never enqueues or closes
+          },
+        });
+        return new Response(stalledStream, { status: 200 });
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyStoreKitTransactionJws(fixture.jws, {
+          now: fixture.now,
+          testTrustAnchor: fixture.trustAnchorDER,
+          revocation: { enabled: true, onFetchError: 'fail-closed', timeoutMs: 50, fetch: stalledFetch },
+        }),
+      ).rejects.toThrow('ocsp_timeout');
+
+      // 2. Oversized streaming body must cancel stream immediately once > 64 KiB
+      clearStoreKitOcspCache();
+      let chunksProduced = 0;
+      let streamCancelled = false;
+      const oversizedFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === interOcspUrl) return new Response(goodInterResp.slice().buffer, { status: 200 });
+        const hugeStream = new ReadableStream({
+          pull(controller) {
+            chunksProduced += 1;
+            if (chunksProduced > 100) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(new Uint8Array(16 * 1024));
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(hugeStream, { status: 200 });
+      }) as unknown as typeof fetch;
+
+      await expect(
+        verifyStoreKitTransactionJws(fixture.jws, {
+          now: fixture.now,
+          testTrustAnchor: fixture.trustAnchorDER,
+          revocation: { enabled: true, onFetchError: 'fail-closed', fetch: oversizedFetch },
+        }),
+      ).rejects.toThrow('ocsp_invalid_response');
+
+      expect(streamCancelled).toBe(true);
+      // 64 KiB = 4 chunks of 16 KiB; 5th chunk triggers abort (and SHA-1 retry also aborts early)
+      expect(chunksProduced).toBeLessThan(20);
+    });
   });
 });

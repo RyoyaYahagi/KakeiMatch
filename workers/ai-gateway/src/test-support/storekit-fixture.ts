@@ -22,6 +22,7 @@ const OID_AIA = '1.3.6.1.5.5.7.1.1';
 const OID_OCSP_SIGNING = '1.3.6.1.5.5.7.3.9';
 const OID_BYTES_AD_OCSP = Uint8Array.of(0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01);
 const OID_BYTES_OCSP_BASIC = Uint8Array.of(0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x01);
+const OID_BYTES_SHA1 = Uint8Array.of(0x2b, 0x0e, 0x03, 0x02, 0x1a);
 const OID_BYTES_SHA256 = Uint8Array.of(0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01);
 const OID_BYTES_ECDSA_SHA256 = Uint8Array.of(0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02);
 const OID_BYTES_ECDSA_SHA384 = Uint8Array.of(0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03);
@@ -53,12 +54,15 @@ function concatBytes(...parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function buildAiaOcspExtension(ocspUrl: string): Extension {
-  const accessDescription = encodeDerSequence([
-    encodeDerTlv(0x06, OID_BYTES_AD_OCSP),
-    encodeDerTlv(0x86, encoder.encode(ocspUrl)),
-  ]);
-  const aia = encodeDerSequence([accessDescription]);
+function buildAiaOcspExtension(ocspUrls: string | string[]): Extension {
+  const list = Array.isArray(ocspUrls) ? ocspUrls : [ocspUrls];
+  const descriptions = list.map(url =>
+    encodeDerSequence([
+      encodeDerTlv(0x06, OID_BYTES_AD_OCSP),
+      encodeDerTlv(0x86, encoder.encode(url)),
+    ]),
+  );
+  const aia = encodeDerSequence(descriptions);
   return new Extension(OID_AIA, false, arrayBuffer(aia));
 }
 
@@ -86,6 +90,7 @@ export interface StoreKitChainOptions {
   includeLeafOid?: boolean;
   expiredLeaf?: boolean;
   leafOcspUrl?: string;
+  leafOcspUrls?: string[];
   intermediateOcspUrl?: string;
 }
 
@@ -141,7 +146,9 @@ export async function buildStoreKitChainFixture(
   if (options.includeLeafOid ?? true) {
     leafExtensions.push(new Extension(STOREKIT_LEAF_OID, false, arrayBuffer(Uint8Array.of(0x05, 0x00))));
   }
-  if (options.leafOcspUrl) {
+  if (options.leafOcspUrls && options.leafOcspUrls.length > 0) {
+    leafExtensions.push(buildAiaOcspExtension(options.leafOcspUrls));
+  } else if (options.leafOcspUrl) {
     leafExtensions.push(buildAiaOcspExtension(options.leafOcspUrl));
   }
 
@@ -296,6 +303,7 @@ export interface SyntheticOcspResponseOptions {
   useDelegatedResponder?: boolean;
   includeOcspSigningEku?: boolean;
   tamperSignature?: boolean;
+  certIdHashAlg?: 'SHA-256' | 'SHA-1';
 }
 
 /** Builds a signed RFC 6960 DER OCSPResponse for unit tests. */
@@ -342,10 +350,12 @@ export async function buildSyntheticOcspResponse(options: SyntheticOcspResponseO
   const responderKeyHash = new Uint8Array(await crypto.subtle.digest('SHA-1', arrayBuffer(signerParts.spkiBits)));
   const responderId = encodeDerTlv(0xa2, encodeDerTlv(0x04, responderKeyHash));
 
-  const issuerNameHash = new Uint8Array(await crypto.subtle.digest('SHA-256', arrayBuffer(issuerParts.subjectRaw)));
-  const issuerKeyHash = new Uint8Array(await crypto.subtle.digest('SHA-256', arrayBuffer(issuerParts.spkiBits)));
+  const certIdHashAlg = options.certIdHashAlg ?? 'SHA-256';
+  const certIdHashOid = certIdHashAlg === 'SHA-1' ? OID_BYTES_SHA1 : OID_BYTES_SHA256;
+  const issuerNameHash = new Uint8Array(await crypto.subtle.digest(certIdHashAlg, arrayBuffer(issuerParts.subjectRaw)));
+  const issuerKeyHash = new Uint8Array(await crypto.subtle.digest(certIdHashAlg, arrayBuffer(issuerParts.spkiBits)));
   const certId = encodeDerSequence([
-    encodeDerSequence([encodeDerTlv(0x06, OID_BYTES_SHA256), Uint8Array.of(0x05, 0x00)]),
+    encodeDerSequence([encodeDerTlv(0x06, certIdHashOid), Uint8Array.of(0x05, 0x00)]),
     encodeDerTlv(0x04, issuerNameHash),
     encodeDerTlv(0x04, issuerKeyHash),
     certParts.serialRaw,

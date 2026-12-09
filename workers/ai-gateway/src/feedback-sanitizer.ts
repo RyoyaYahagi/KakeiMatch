@@ -15,7 +15,8 @@ const SECRET_PATTERNS: RegExp[] = [
 ];
 
 const EMAIL = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-const PHONE = /(?<!\w)(?:\+?\d[\d ()\-‐‑‒–—―−ー]{7,}\d)(?!\w)/g;
+// Exclude leading YYYY-MM-DD dates and hyphen-prefixed suffixes so dates and timestamps are not misclassified as phone numbers.
+const PHONE = /(?<![\w\-‐‑‒–—―−ー])(?!\d{4}[-‐‑‒–—―−ー](?:0[1-9]|1[0-2])[-‐‑‒–—―−ー](?:0[1-9]|[12]\d|3[01])(?!\d))(?:\+?\d[\d ()\-‐‑‒–—―−ー]{7,}\d)(?!\w)/g;
 const POSTAL_CODE = /(?<!\w)(?:〒\s*)?\d{3}[-‐‑‒–—―−ー]\d{4}(?!\w)/g;
 
 function replaceAll(patterns: RegExp[], value: string): string {
@@ -31,7 +32,8 @@ export function removeFeedbackSecrets(value: string): string {
 export function sanitizeFeedbackMessage(value: string): string {
   return removeFeedbackSecrets(value)
     .replace(EMAIL, '[メールアドレス]')
-    .replace(PHONE, '[電話番号]')
+    // Require at least 10 digits so short hyphenated numbers and dates are not redacted as phone numbers.
+    .replace(PHONE, match => (match.replace(/\D/g, '').length >= 10 ? '[電話番号]' : match))
     .replace(POSTAL_CODE, '[郵便番号]')
     .slice(0, 12_000);
 }

@@ -169,12 +169,12 @@ describe("account metadata backup", () => {
 
   it("round-trips the basic-category completion marker and rejects a mismatched scope", async () => {
     const data = fixture();
-    data.records.push({ id: "settings:basic-categories:synthetic-budget", kind: "app-settings", updatedAt: time, value: { budgetId: "synthetic-budget", version: 1 } });
+    data.records.push({ id: "settings:basic-categories:synthetic-budget-id", kind: "app-settings", updatedAt: time, value: { budgetId: "synthetic-budget-id", version: 1 } });
     const restored = await readPortableBackup(await create(data));
-    expect(restored.localData.records.find(({ id }) => id === "settings:basic-categories:synthetic-budget")?.value).toEqual({ budgetId: "synthetic-budget", version: 1 });
-    data.records[data.records.length - 1] = { id: "settings:basic-categories:other-budget", kind: "app-settings", updatedAt: time, value: { budgetId: "synthetic-budget", version: 1 } };
+    expect(restored.localData.records.find(({ id }) => id === "settings:basic-categories:synthetic-budget-id")?.value).toEqual({ budgetId: "synthetic-budget-id", version: 1 });
+    data.records[data.records.length - 1] = { id: "settings:basic-categories:other-budget", kind: "app-settings", updatedAt: time, value: { budgetId: "synthetic-budget-id", version: 1 } };
     await expect(create(data)).rejects.toThrow(/基本カテゴリ/);
-    data.records[data.records.length - 1] = { id: "settings:basic-categories:synthetic-budget", kind: "app-settings", updatedAt: time, value: { budgetId: "synthetic-budget", version: 1, extra: true } };
+    data.records[data.records.length - 1] = { id: "settings:basic-categories:synthetic-budget-id", kind: "app-settings", updatedAt: time, value: { budgetId: "synthetic-budget-id", version: 1, extra: true } };
     await expect(create(data)).rejects.toThrow(/記録内容が不正/);
   });
 
@@ -488,4 +488,39 @@ it('preserves the destination account and attempt ID of a pending transfer', asy
   const data = fixture();
   data.records.push({ id: 'manual-draft:transfer:new', kind: 'category-state', updatedAt: time, value: { merchant: '', purchasedDate: '2026-10-01', purchasedTime: null, totalAmountYen: 10000, categoryId: '', accountId: 'synthetic-source', destinationAccountId: 'synthetic-destination', manualKind: 'transfer', manualMemo: 'Synthetic transfer', manualImportedId: 'kakeimatch:transfer:00000000-0000-4000-8000-000000000002', manualTransactionId: null, manualStatus: 'processing' } });
   expect((await readPortableBackup(await create(data))).localData.records).toEqual(data.records);
+});
+
+it("rejects settings:budget when its budgetId conflicts with another budget-scoped record", async () => {
+  const data = fixture();
+  data.records.push({
+    id: accountMetadataRecordId("other-budget-id", "synthetic-account"),
+    kind: "account-metadata",
+    updatedAt: time,
+    value: { budgetId: "other-budget-id", accountId: "synthetic-account", accountType: "cash" },
+  });
+  await expect(create(data)).rejects.toThrow(/複数の家計簿/);
+});
+
+it("enforces the combined records + blobs entry cap symmetrically on restore", async () => {
+  const base = await create();
+  const oversized = fixture();
+  const extraCount = MAX_ENTRIES - oversized.records.length;
+  for (let index = 0; index < extraCount; index += 1) {
+    oversized.records.push({
+      id: `merchant:synthetic-${index}`,
+      kind: "merchant-mapping",
+      updatedAt: time,
+      value: { normalizedMerchant: `synthetic-${index}`, categoryId: "food" },
+    });
+  }
+  expect(oversized.records.length).toBe(MAX_ENTRIES);
+  expect(oversized.records.length + oversized.blobs.length).toBe(MAX_ENTRIES + 2);
+  await expect(create(oversized)).rejects.toThrow(/上限/);
+
+  const crafted = await rewriteEntry(
+    base,
+    "local-data.json",
+    new TextEncoder().encode(JSON.stringify({ ...oversized, blobs: [] })),
+  );
+  await expect(readPortableBackup(crafted)).rejects.toThrow(/上限/);
 });

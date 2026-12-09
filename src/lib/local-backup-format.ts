@@ -190,6 +190,7 @@ function validateLocalData(value: unknown): LocalDataBackupV2 {
     if (recordIds.has(id)) fail("同じ記録IDが複数あります。");
     recordIds.add(id);
     if (!recordValueSchema(kind, id).safeParse(recordValue).success) fail(`「${kind}」の記録内容が不正です。`);
+    if (id === "settings:budget") scopedBudgetIds.add((recordValue as { budgetId: string }).budgetId);
     if (id.startsWith("settings:spending-exclusion:")) {
       const value = recordValue as { budgetId: string; transactionId: string };
       if (id !== `settings:spending-exclusion:${encodeURIComponent(value.budgetId)}:${encodeURIComponent(value.transactionId)}`) fail("支出集計の設定IDが一致しません。");
@@ -371,6 +372,8 @@ export async function readPortableBackup(file: Blob): Promise<PortableBackupCont
   catch { return fail("端末データを読み取れません。"); }
   const localData = validateLocalData(localJson);
   if (localData.blobs.length !== 0) fail("端末データに未対応の添付形式があります。");
+  // validateLocalData runs before blobs are hydrated from rawArtifacts, so re-check the combined entry cap here.
+  if (localData.records.length + manifest.rawArtifacts.length > MAX_ENTRIES) fail("添付ファイルまたは記録の件数が上限を超えています。");
   const rawIds = new Set<string>();
   const hydratedBlobs: LocalBlob[] = [];
   for (const raw of manifest.rawArtifacts) {

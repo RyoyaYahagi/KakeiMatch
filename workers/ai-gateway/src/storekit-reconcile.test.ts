@@ -520,4 +520,137 @@ describe('reconcileStoreSubscriptions', () => {
       last_reconciled_at: day2,
     });
   });
+
+  it('applies revocation even when effectiveSignedDateMs is older than latest_signed_date_ms (#2)', async () => {
+    const newerSignedMs = (NOW - 10) * 1000;
+    const olderSignedMs = (NOW - 500) * 1000;
+    const revokedSec = NOW - 400;
+
+    seedSubscription({
+      originalTransactionId: 'tx-older-revoke',
+      status: 'active',
+      expiresAt: NOW + 10 * 86400,
+      latestSignedDateMs: newerSignedMs,
+    });
+
+    const jwsRevoked = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: {
+        originalTransactionId: 'tx-older-revoke',
+        transactionId: '2000000000000001',
+        signedDate: olderSignedMs,
+        expiresDate: (NOW + 10 * 86400) * 1000,
+        revocationDate: revokedSec * 1000,
+        revocationReason: 1,
+      },
+    });
+
+    const mockFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        environment: 'Sandbox',
+        bundleId: 'jp.kakeimatch.ios',
+        data: [
+          {
+            subscriptionGroupIdentifier: 'group-1',
+            lastTransactions: [
+              {
+                originalTransactionId: 'tx-older-revoke',
+                status: 5,
+                signedTransactionInfo: jwsRevoked.jws,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const summary = await reconcileStoreSubscriptions(env, NOW, {
+      fetch: mockFetch,
+      storeKitTestTrustAnchor: chain.rootDER,
+    });
+    expect(summary).toEqual({ skipped: false, checked: 1, updated: 1, unchanged: 0, errors: 0 });
+
+    const row = sqlite
+      .prepare('SELECT status, revoked_at, revocation_reason, latest_signed_date_ms FROM store_subscriptions WHERE original_transaction_id = ?')
+      .get('tx-older-revoke') as Record<string, unknown>;
+    expect(row).toEqual({
+      status: 'revoked',
+      revoked_at: revokedSec,
+      revocation_reason: 1,
+      latest_signed_date_ms: newerSignedMs,
+    });
+  });
+
+  it('aborts hung App Store Server API calls, cancels 404 body, and reuses JWT within a batch (#26)', async () => {
+    seedSubscription({ originalTransactionId: 'tx-hang', status: 'active', expiresAt: NOW - 300 });
+    seedSubscription({ originalTransactionId: 'tx-404', status: 'active', expiresAt: NOW - 200 });
+    seedSubscription({ originalTransactionId: 'tx-ok', status: 'expired', expiresAt: NOW - 100 });
+
+    const healedExpiresSec = NOW + 30 * 86400;
+    const jwsOk = await buildStoreKitJwsFixture({
+      chain,
+      payloadOverrides: {
+        originalTransactionId: 'tx-ok',
+        transactionId: '2000000000000888',
+        signedDate: (NOW - 30) * 1000,
+        expiresDate: healedExpiresSec * 1000,
+      },
+    });
+
+    let body404Cancelled = false;
+    const authHeaders: string[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const id = decodeURIComponent(url.split('/').pop() ?? '');
+      authHeaders.push(new Headers(init?.headers).get('authorization') ?? '');
+
+      if (id === 'tx-hang') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          });
+        });
+      }
+      if (id === 'tx-404') {
+        const stream = new ReadableStream({
+          cancel() {
+            body404Cancelled = true;
+          },
+        });
+        return new Response(stream, { status: 404 });
+      }
+      return Response.json({
+        environment: 'Sandbox',
+        bundleId: 'jp.kakeimatch.ios',
+        data: [
+          {
+            subscriptionGroupIdentifier: 'group-1',
+            lastTransactions: [
+              {
+                originalTransactionId: 'tx-ok',
+                status: 1,
+                signedTransactionInfo: jwsOk.jws,
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    const summary = await reconcileStoreSubscriptions(env, NOW, {
+      fetch: mockFetch,
+      apiTimeoutMs: 50,
+      storeKitTestTrustAnchor: chain.rootDER,
+    });
+    warnSpy.mockRestore();
+
+    expect(summary).toEqual({ skipped: false, checked: 3, updated: 1, unchanged: 1, errors: 1 });
+    expect(body404Cancelled).toBe(true);
+    expect(authHeaders).toHaveLength(3);
+    // Same JWT reused across the entire batch (ECDSA signatures are randomized so distinct sign() calls differ)
+    expect(authHeaders[0]).toBe(authHeaders[1]);
+    expect(authHeaders[1]).toBe(authHeaders[2]);
+  });
 });
