@@ -188,11 +188,19 @@ public enum KMVisionRedactor {
                 diagnostics: Diagnostics(acceptedPass: nil, ocrPasses: 0, stopReason: .inputRejected)
             )
         }
-        return try await redactWithDiagnostics(prepared, detect: detect)
+        return try await redactWithDiagnostics(prepared) { image, allowRedetection in
+            try await detect(image, allowRedetection: allowRedetection)
+        }
     }
 
     static func redactPreparedJPEG(_ data: Data) async throws -> Result {
-        try await redact(data, detect: detect)
+        let outcome = try await redactWithDiagnostics(data) { image, allowRedetection in
+            try await detect(image, allowRedetection: allowRedetection)
+        }
+        if let result = outcome.result {
+            return result
+        }
+        throw Failure(preview: outcome.preview)
     }
 
     static func redact(
@@ -209,6 +217,15 @@ public enum KMVisionRedactor {
     static func redactWithDiagnostics(
         _ data: Data,
         detect: (CGImage) async throws -> Detection
+    ) async throws -> DiagnosticOutcome {
+        try await redactWithDiagnostics(data) { image, _ in
+            try await detect(image)
+        }
+    }
+
+    static func redactWithDiagnostics(
+        _ data: Data,
+        detect: (_ image: CGImage, _ allowRedetection: Bool) async throws -> Detection
     ) async throws -> DiagnosticOutcome {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
@@ -238,7 +255,7 @@ public enum KMVisionRedactor {
             // Pass 0: initial OCR on original in-memory CGImage
             try Task.checkCancellation()
             ocrPasses = 1
-            let initial = try await detect(original)
+            let initial = try await detect(original, true)
             initialOCRConfidences = initial.ocrConfidences
             guard initial.readable else {
                 let preview = previewJPEG(for: original, preparedData: data)
@@ -290,7 +307,7 @@ public enum KMVisionRedactor {
             attemptRules = maskRules
             attemptMasks = masks
             ocrPasses = 2
-            let pass1 = droppingCompleteDateTimes(try await detect(rendered1))
+            let pass1 = droppingCompleteDateTimes(try await detect(rendered1, false))
             if !pass1.readable {
                 let preview = try? encodeCleanJPEG(rendered1, width: rendered1.width, height: rendered1.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
@@ -320,7 +337,7 @@ public enum KMVisionRedactor {
             attemptRules = maskRules
             attemptMasks = masks
             ocrPasses = 3
-            let pass2 = droppingCompleteDateTimes(try await detect(rendered2))
+            let pass2 = droppingCompleteDateTimes(try await detect(rendered2, false))
             if !pass2.readable {
                 let preview = try? encodeCleanJPEG(rendered2, width: rendered2.width, height: rendered2.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
@@ -362,7 +379,7 @@ public enum KMVisionRedactor {
             attemptRules = maskRules
             attemptMasks = masks
             ocrPasses = 4
-            let pass3 = droppingCompleteDateTimes(try await detect(rendered3))
+            let pass3 = droppingCompleteDateTimes(try await detect(rendered3, false))
             if !pass3.readable {
                 let preview = try? encodeCleanJPEG(rendered3, width: rendered3.width, height: rendered3.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
@@ -572,14 +589,155 @@ public enum KMVisionRedactor {
         return merged
     }
 
-    private static func detectBarcodes(on image: CGImage) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)] {
-        var found = try await DetectBarcodesRequest().perform(on: image).map { (rect: $0.boundingBox.cgRect, tag: $0.symbology) }
+    private static func detectBarcodes(
+        on image: CGImage,
+        allowTiledFallback: Bool = false
+    ) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)] {
+        try await detectBarcodes(on: image, allowTiledFallback: allowTiledFallback) { target in
+            try await DetectBarcodesRequest().perform(on: target).map {
+                (rect: $0.boundingBox.cgRect, symbology: $0.symbology)
+            }
+        }
+    }
+
+    static let barcodeTileMaxCount = 4
+    static let barcodeTileOverlapRatio: CGFloat = 0.20
+    static let barcodeTileMinSidePx = 320
+
+    struct GrayscaleRaster: Equatable, Sendable {
+        let width: Int
+        let height: Int
+        let pixels: [UInt8]
+    }
+
+    struct BarcodeTile: Equatable, Sendable {
+        let x: Int
+        let y: Int
+        let width: Int
+        let height: Int
+
+        var cropRect: CGRect {
+            CGRect(x: x, y: y, width: width, height: height)
+        }
+    }
+
+    static let inkBandMaxCount = 3
+    static let inkBandMaxTotalHeightFraction: CGFloat = 0.30
+
+    struct InkBandConfig: Sendable, Equatable {
+        let maxBands: Int
+        let maxTotalHeightFraction: CGFloat
+        let maxRowDarkFraction: Double
+        let minRowDarkFraction: Double
+        let minRowDarkPixels: Int
+        let minBandHeightRatio: CGFloat
+        let minBandHeightPx: Int
+        let maxBandHeightRatio: CGFloat
+        let maxBandHeightImageFraction: CGFloat
+        let minMaxBandHeightPx: Int
+        let mergeGapRatio: CGFloat
+        let padYRatio: CGFloat
+        let minPadYPx: Int
+
+        static let `default` = InkBandConfig()
+
+        init(
+            maxBands: Int = KMVisionRedactor.inkBandMaxCount,
+            maxTotalHeightFraction: CGFloat = KMVisionRedactor.inkBandMaxTotalHeightFraction,
+            maxRowDarkFraction: Double = 0.55,
+            minRowDarkFraction: Double = 0.005,
+            minRowDarkPixels: Int = 4,
+            minBandHeightRatio: CGFloat = 0.35,
+            minBandHeightPx: Int = 8,
+            maxBandHeightRatio: CGFloat = 4.5,
+            maxBandHeightImageFraction: CGFloat = 0.15,
+            minMaxBandHeightPx: Int = 160,
+            mergeGapRatio: CGFloat = 0.5,
+            padYRatio: CGFloat = 0.75,
+            minPadYPx: Int = 8
+        ) {
+            self.maxBands = maxBands
+            self.maxTotalHeightFraction = maxTotalHeightFraction
+            self.maxRowDarkFraction = maxRowDarkFraction
+            self.minRowDarkFraction = minRowDarkFraction
+            self.minRowDarkPixels = minRowDarkPixels
+            self.minBandHeightRatio = minBandHeightRatio
+            self.minBandHeightPx = minBandHeightPx
+            self.maxBandHeightRatio = maxBandHeightRatio
+            self.maxBandHeightImageFraction = maxBandHeightImageFraction
+            self.minMaxBandHeightPx = minMaxBandHeightPx
+            self.mergeGapRatio = mergeGapRatio
+            self.padYRatio = padYRatio
+            self.minPadYPx = minPadYPx
+        }
+    }
+
+    struct InkBandCandidate: Equatable, Sendable {
+        let cropRect: CGRect
+        let normalizedRect: CGRect
+        let score: Double
+    }
+
+    static func makeGrayscaleRaster(from image: CGImage) -> GrayscaleRaster? {
+        nil
+    }
+
+    static func mapNormalizedRectFromCrop(
+        _ rect: CGRect,
+        cropRect: CGRect,
+        imageWidth: Int,
+        imageHeight: Int
+    ) -> CGRect? {
+        nil
+    }
+
+    static func barcodeTiles(
+        imageWidth: Int,
+        imageHeight: Int,
+        overlapRatio: CGFloat = barcodeTileOverlapRatio,
+        maxTiles: Int = barcodeTileMaxCount,
+        minTileSidePx: Int = barcodeTileMinSidePx
+    ) -> [BarcodeTile] {
+        []
+    }
+
+    static func detectBarcodes(
+        on image: CGImage,
+        allowTiledFallback: Bool = true,
+        runDetector: (CGImage) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)]
+    ) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)] {
+        var found = try await runDetector(image).map { (rect: $0.rect, tag: $0.symbology) }
         for scale in [0.5, 0.25] as [CGFloat] {
             guard let reduced = reducedCopy(of: image, scale: scale),
-                  let extra = try? await DetectBarcodesRequest().perform(on: reduced) else { continue }
-            found = mergeBarcodeBoxes(found, with: extra.map { (rect: $0.boundingBox.cgRect, tag: $0.symbology) })
+                  let extra = try? await runDetector(reduced) else { continue }
+            found = mergeBarcodeBoxes(found, with: extra.map { (rect: $0.rect, tag: $0.symbology) })
         }
         return found.map { (rect: $0.rect, symbology: $0.tag) }
+    }
+
+    static func detectUncoveredInkBands(
+        in raster: GrayscaleRaster,
+        coveredBoxes: [CGRect],
+        scanXRangeNormalized: ClosedRange<CGFloat>? = nil,
+        medianCharHeight: CGFloat? = nil,
+        config: InkBandConfig = .default
+    ) -> [InkBandCandidate] {
+        []
+    }
+
+    static func filterNovelReOCRObservations(
+        _ extra: [KMOCRLineObservation],
+        existing: [KMOCRLineObservation],
+        iouThreshold: CGFloat = 0.5
+    ) -> [KMOCRLineObservation] {
+        []
+    }
+
+    static func mergeAdditiveTextRegions(
+        primary: KMRedactionDetection,
+        combined: KMRedactionDetection
+    ) -> KMRedactionDetection {
+        primary
     }
 
     static func reducedCopy(of image: CGImage, scale: CGFloat) -> CGImage? {
@@ -599,13 +757,42 @@ public enum KMVisionRedactor {
         return area / (a.width * a.height + b.width * b.height - area)
     }
 
-    private static func detect(_ image: CGImage) async throws -> Detection {
+    private static func recognizeTextObservations(on image: CGImage) async throws -> [KMOCRLineObservation] {
         var textRequest = RecognizeTextRequest()
         textRequest.recognitionLevel = .accurate
         textRequest.recognitionLanguages = [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "en-US")]
         textRequest.usesLanguageCorrection = false
         let observations = try await textRequest.perform(on: image)
-        let barcodes = try await detectBarcodes(on: image)
+        return observations.compactMap { observation -> KMOCRLineObservation? in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+            return KMOCRLineObservation(
+                text: candidate.string,
+                confidence: candidate.confidence,
+                boundingBox: observation.boundingBox.cgRect,
+                boxForRange: { range in candidate.boundingBox(for: range)?.boundingBox.cgRect }
+            )
+        }
+    }
+
+    private static func detect(_ image: CGImage, allowRedetection: Bool = false) async throws -> Detection {
+        try await detect(
+            image,
+            allowRedetection: allowRedetection,
+            recognizeText: { try await recognizeTextObservations(on: $0) },
+            detectBarcodes: { target, allowTiled in
+                try await detectBarcodes(on: target, allowTiledFallback: allowTiled)
+            }
+        )
+    }
+
+    static func detect(
+        _ image: CGImage,
+        allowRedetection: Bool,
+        recognizeText: (CGImage) async throws -> [KMOCRLineObservation],
+        detectBarcodes: (CGImage, Bool) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)]
+    ) async throws -> Detection {
+        let ocrLines = try await recognizeText(image)
+        let barcodes = try await detectBarcodes(image, allowRedetection)
         var regions = barcodes.map(\.rect)
         var regionObservationLines = regions
         var lines = regions
@@ -614,15 +801,6 @@ public enum KMVisionRedactor {
         var regionKinds = barcodes.map { maskKind(for: $0.symbology) }
         let linearBarcodes = zip(regions, regionKinds).compactMap { rect, kind in
             kind == .barcode1D ? rect : nil
-        }
-        let ocrLines = observations.compactMap { observation -> KMOCRLineObservation? in
-            guard let candidate = observation.topCandidates(1).first else { return nil }
-            return KMOCRLineObservation(
-                text: candidate.string,
-                confidence: candidate.confidence,
-                boundingBox: observation.boundingBox.cgRect,
-                boxForRange: { range in candidate.boundingBox(for: range)?.boundingBox.cgRect }
-            )
         }
         let detected = KMRedactionRules.detectRegions(
             in: ocrLines,
