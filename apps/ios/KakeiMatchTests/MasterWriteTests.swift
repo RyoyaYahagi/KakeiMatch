@@ -82,6 +82,53 @@ import Testing
         #expect(throws: (any Error).self) { try memory.importParsedStatement(changed, data: Data("changed".utf8), provider: .paypayCard, at: now) }
         #expect(memory.statementValues.count == 1 && memory.importValues.count == 1 && memory.imageValues.count == 1)
     }
+    @Test func statementImportDeduplicatesInBatchAndIsolatesProvidersAndNamespaces() throws {
+        let memory = seed()
+        let externalRow = KMParsedStatementTransaction(provider: .paypayCard, externalId: "shared-id", usedDate: day,
+            merchant: "合成ストア", amountYen: 1000, sourceFingerprint: "fp-ext", duplicateOrdinal: 1)
+        let fingerprintCollisionRow = KMParsedStatementTransaction(provider: .paypayCard, externalId: nil, usedDate: day,
+            merchant: "合成ストア", amountYen: 1000, sourceFingerprint: "shared-id", duplicateOrdinal: 1)
+        let parsed = KMStatementParseResult(
+            transactions: [externalRow, externalRow, fingerprintCollisionRow, fingerprintCollisionRow],
+            totalRows: 4, headerSignature: "synthetic"
+        )
+        let first = try memory.importParsedStatement(parsed, data: Data("batch-1".utf8), provider: .paypayCard, at: now)
+        #expect(first.added == 2 && first.duplicates == 2)
+        #expect(memory.statementValues.count == 2)
+
+        // Same externalId under a different provider must not collide with paypayCard.
+        let otherProviderRow = KMParsedStatementTransaction(provider: .rakutenCard, externalId: "shared-id", usedDate: day,
+            merchant: "別会社ストア", amountYen: 2500, sourceFingerprint: "fp-rakuten", duplicateOrdinal: 1)
+        let otherResult = try memory.importParsedStatement(
+            KMStatementParseResult(transactions: [otherProviderRow], totalRows: 1, headerSignature: "synthetic"),
+            data: Data("batch-2".utf8), provider: .rakutenCard, at: now
+        )
+        #expect(otherResult.added == 1 && otherResult.duplicates == 0)
+        #expect(memory.statementValues.count == 3)
+
+        // Conflicting externalId inside the same incoming batch must reject without publishing earlier rows.
+        var conflicting = KMParsedStatementTransaction(provider: .paypayCard, externalId: "batch-conflict", usedDate: day,
+            merchant: "合成A", amountYen: 500, sourceFingerprint: "fp-a", duplicateOrdinal: 1)
+        let firstConflict = conflicting
+        conflicting.amountYen = 600
+        let conflictBatch = KMStatementParseResult(transactions: [firstConflict, conflicting], totalRows: 2, headerSignature: "synthetic")
+        #expect(throws: (any Error).self) {
+            try memory.importParsedStatement(conflictBatch, data: Data("batch-conflict".utf8), provider: .paypayCard, at: now)
+        }
+        #expect(memory.statementValues.count == 3)
+
+        // Re-importing a larger batch preserves deterministic IDs and counts all existing rows as duplicates.
+        let bulkRows = (1...200).map { index in
+            KMParsedStatementTransaction(provider: .paypayCard, externalId: nil, usedDate: day,
+                merchant: "合成店\(index)", amountYen: index * 100, sourceFingerprint: "fp-bulk-\(index)", duplicateOrdinal: 1)
+        }
+        let bulkParsed = KMStatementParseResult(transactions: bulkRows, totalRows: bulkRows.count, headerSignature: "synthetic")
+        let bulkFirst = try memory.importParsedStatement(bulkParsed, data: Data("bulk".utf8), provider: .paypayCard, at: now)
+        #expect(bulkFirst.added == 200 && bulkFirst.duplicates == 0)
+        let bulkRepeat = try memory.importParsedStatement(bulkParsed, data: Data("bulk".utf8), provider: .paypayCard, at: now)
+        #expect(bulkRepeat.added == 0 && bulkRepeat.duplicates == 200)
+        #expect(memory.statementValues.count == 203)
+    }
     @Test(arguments: [false, true]) func externalIdsSkipGloballyAndCreatePayees(durable: Bool) async throws {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         var repo = try repository(seed(), durable: durable, directory: directory)

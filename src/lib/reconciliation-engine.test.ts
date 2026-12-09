@@ -563,4 +563,15 @@ describe("runReconciliationEngine", () => {
       assignments: [{ statementTransactionId: "s2", receiptId: "r1" }],
     });
   });
+
+  it("orders statements, receipts, and tied candidates in UTF-8 byte order instead of locale order", () => {
+    const result = runReconciliationEngine({
+      statements: [statement("a"), statement("B")],
+      receipts: [receipt("a"), receipt("b"), receipt("c"), receipt("B")],
+    });
+    expect(result.statementResults.map((row) => row.statementTransactionId)).toEqual(["B", "a"]);
+    expect(result.receiptResults.map((row) => row.receiptId)).toEqual(["B", "a", "b", "c"]);
+    expect(result.candidates.filter((candidate) => candidate.statementTransactionId === "B").map((candidate) => candidate.receiptId))
+      .toEqual(["B", "a", "b"]);
+  });
 });

@@ -22,6 +22,8 @@ export interface FetchSubscriptionStatusesOptions {
   fetch?: typeof fetch;
   nowSeconds?: () => number;
   bundleId?: string;
+  jwt?: string;
+  timeoutMs?: number;
 }
 
 export interface SubscriptionStatusItem {
@@ -51,6 +53,7 @@ export class StoreKitApiError extends Error {
 }
 
 const DEFAULT_BUNDLE_ID = 'jp.kakeimatch.ios';
+export const DEFAULT_STOREKIT_API_TIMEOUT_MS = 10_000;
 const DEFAULT_JWT_TTL_SECONDS = 300;
 const MAX_JWT_TTL_SECONDS = 3600;
 const APP_STORE_API_AUDIENCE = 'appstoreconnect-v1';
@@ -177,45 +180,69 @@ export async function fetchAllSubscriptionStatuses(
   options: FetchSubscriptionStatusesOptions = {},
 ): Promise<SubscriptionStatusesResult> {
   const expectedBundleId = options.bundleId ?? DEFAULT_BUNDLE_ID;
-  const jwt = await createAppStoreServerApiJwt(config, {
-    nowSeconds: options.nowSeconds,
-    bundleId: expectedBundleId,
-  });
+  const jwt =
+    options.jwt ??
+    (await createAppStoreServerApiJwt(config, {
+      nowSeconds: options.nowSeconds,
+      bundleId: expectedBundleId,
+    }));
 
   const baseUrl = API_BASE_URLS[environment];
   const url = `${baseUrl}/inApps/v1/subscriptions/${encodeURIComponent(originalTransactionId)}`;
   const fetchImpl = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_STOREKIT_API_TIMEOUT_MS;
 
-  const response = await fetchImpl(url, {
-    method: 'GET',
-    headers: {
-      authorization: `Bearer ${jwt}`,
-      accept: 'application/json',
-    },
-  });
-
-  if (response.status === 404) {
-    return { found: false, environment, items: [] };
-  }
-
-  if (!response.ok) {
-    let errorCode: number | null = null;
-    try {
-      const errorBody = await response.json();
-      if (isPlainObject(errorBody) && typeof errorBody.errorCode === 'number' && Number.isSafeInteger(errorBody.errorCode)) {
-        errorCode = errorBody.errorCode;
-      }
-    } catch {
-      // Ignore non-JSON error bodies from upstream.
-    }
-    throw new StoreKitApiError(response.status, errorCode);
-  }
+  // Bound both headers and body consumption so a hung upstream call cannot stall the cron batch.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   let body: unknown;
   try {
-    body = await response.json();
-  } catch {
-    throw new Error('invalid_api_response');
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${jwt}`,
+          accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        throw new Error('storekit_api_timeout');
+      }
+      throw error;
+    }
+
+    if (response.status === 404) {
+      await response.body?.cancel().catch(() => undefined);
+      return { found: false, environment, items: [] };
+    }
+
+    if (!response.ok) {
+      let errorCode: number | null = null;
+      try {
+        const errorBody = await response.json();
+        if (isPlainObject(errorBody) && typeof errorBody.errorCode === 'number' && Number.isSafeInteger(errorBody.errorCode)) {
+          errorCode = errorBody.errorCode;
+        }
+      } catch {
+        // Ignore non-JSON error bodies from upstream.
+      }
+      throw new StoreKitApiError(response.status, errorCode);
+    }
+
+    try {
+      body = await response.json();
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        throw new Error('storekit_api_timeout');
+      }
+      throw new Error('invalid_api_response');
+    }
+  } finally {
+    clearTimeout(timer);
   }
   if (!isPlainObject(body)) {
     throw new Error('invalid_api_response');
