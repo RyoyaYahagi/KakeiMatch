@@ -123,8 +123,6 @@ public enum KMVisionRedactor {
         let regionTexts: [String]
         /// The mask kind of each entry of `regions`; defaults to `.text` when omitted.
         let regionKinds: [MaskKind]
-        /// Optional 4-corner quadrilateral for barcode regions, in the same order as `regions`.
-        let regionQuads: [KMBarcodeQuad?]
         let ocrConfidences: [Float]
 
         init(
@@ -138,7 +136,6 @@ public enum KMVisionRedactor {
             regionRules: [KMRedactionRule] = [],
             regionTexts: [String] = [],
             regionKinds: [MaskKind] = [],
-            regionQuads: [KMBarcodeQuad?] = [],
             ocrConfidences: [Float] = []
         ) {
             self.regionTexts = regionTexts
@@ -151,7 +148,6 @@ public enum KMVisionRedactor {
             self.medianCharHeight = medianCharHeight
             self.regionRules = regionRules
             self.regionKinds = regionKinds
-            self.regionQuads = regionQuads
             self.ocrConfidences = ocrConfidences
         }
 
@@ -163,11 +159,6 @@ public enum KMVisionRedactor {
         /// The mask kind for region `index`; defaults to `.text` when the detector did not supply one.
         func kind(at index: Int) -> MaskKind {
             regionKinds.indices.contains(index) ? regionKinds[index] : .text
-        }
-
-        /// The 4-corner quad for region `index`, when available.
-        func quad(at index: Int) -> KMBarcodeQuad? {
-            regionQuads.indices.contains(index) ? regionQuads[index] : nil
         }
     }
 
@@ -300,8 +291,7 @@ public enum KMVisionRedactor {
                     for: original,
                     protected: protected,
                     defaultCharHeightPx: defaultCharHeightPx,
-                    kind: initial.kind(at: index),
-                    quad: initial.quad(at: index)
+                    kind: initial.kind(at: index)
                 )
                 let rules = initial.attribution(at: index)
                 for rect in shaped {
@@ -337,7 +327,6 @@ public enum KMVisionRedactor {
                 residualRegions: pass1.regions,
                 residualRules: pass1.regions.indices.map { pass1.attribution(at: $0) },
                 residualKinds: pass1.regions.indices.map { pass1.kind(at: $0) },
-                residualQuads: pass1.regions.indices.map { pass1.quad(at: $0) },
                 for: original,
                 protected: protected,
                 defaultCharHeightPx: defaultCharHeightPx
@@ -376,8 +365,7 @@ public enum KMVisionRedactor {
                     for: original,
                     protected: protected,
                     defaultCharHeightPx: defaultCharHeightPx,
-                    kind: pass2.kind(at: index),
-                    quad: pass2.quad(at: index)
+                    kind: pass2.kind(at: index)
                 )
                 let rules = pass2.attribution(at: index)
                 for rect in shaped {
@@ -546,8 +534,7 @@ public enum KMVisionRedactor {
             medianCharHeight: detection.medianCharHeight,
             regionRules: keep.map { detection.regionRules[$0] },
             regionTexts: keep.map { detection.regionTexts[$0] },
-            regionKinds: detection.regionKinds.count == count ? keep.map { detection.regionKinds[$0] } : detection.regionKinds,
-            regionQuads: detection.regionQuads.count == count ? keep.map { detection.regionQuads[$0] } : detection.regionQuads
+            regionKinds: detection.regionKinds.count == count ? keep.map { detection.regionKinds[$0] } : detection.regionKinds
         )
     }
 
@@ -559,21 +546,18 @@ public enum KMVisionRedactor {
         residualRegions: [CGRect],
         residualRules: [Set<KMRedactionRule>],
         residualKinds: [MaskKind],
-        residualQuads: [KMBarcodeQuad?] = [],
         for image: CGImage,
         protected: [CGRect],
         defaultCharHeightPx: CGFloat?
     ) throws {
         for (index, region) in residualRegions.enumerated() {
             let kind = residualKinds.indices.contains(index) ? residualKinds[index] : .text
-            let quad = residualQuads.indices.contains(index) ? residualQuads[index] : nil
             let shaped = try shapeMasks(
                 region,
                 for: image,
                 protected: protected,
                 defaultCharHeightPx: defaultCharHeightPx,
-                kind: kind,
-                quad: quad
+                kind: kind
             )
             for paddedRegion in shaped {
                 if let idx = masks.firstIndex(where: { $0.contains(paddedRegion) }) {
@@ -605,12 +589,6 @@ public enum KMVisionRedactor {
         return merged
     }
 
-    private struct BarcodeDetection: Sendable {
-        var rect: CGRect
-        let symbology: BarcodeSymbology
-        var quad: KMBarcodeQuad?
-    }
-
     private static func detectBarcodes(
         on image: CGImage,
         allowTiledFallback: Bool = false
@@ -620,171 +598,6 @@ public enum KMVisionRedactor {
                 (rect: $0.boundingBox.cgRect, symbology: $0.symbology)
             }
         }
-    }
-
-    private static func mergeBarcodeDetections(
-        _ primary: [BarcodeDetection],
-        with extra: [BarcodeDetection]
-    ) -> [BarcodeDetection] {
-        var merged = primary
-        for candidate in extra {
-            if let idx = merged.firstIndex(where: { intersectionOverUnion($0.rect, candidate.rect) > 0.2 }) {
-                merged[idx].rect = merged[idx].rect.union(candidate.rect)
-                if let existingQuad = merged[idx].quad, let candidateQuad = candidate.quad {
-                    merged[idx].quad = mergeQuads(existingQuad, candidateQuad)
-                } else if merged[idx].quad == nil {
-                    merged[idx].quad = candidate.quad
-                }
-            } else {
-                merged.append(candidate)
-            }
-        }
-        return merged
-    }
-
-    private static func mergeQuads(_ a: KMBarcodeQuad, _ b: KMBarcodeQuad) -> KMBarcodeQuad {
-        let pTL = a.topLeft
-        let pTR = a.topRight
-        let pBR = a.bottomRight
-        let pBL = a.bottomLeft
-        let avgHX = 0.5 * ((pTR.x - pTL.x) + (pBR.x - pBL.x))
-        let avgHY = 0.5 * ((pTR.y - pTL.y) + (pBR.y - pBL.y))
-        let avgVX = 0.5 * ((pTL.x - pBL.x) + (pTR.x - pBR.x))
-        let avgVY = 0.5 * ((pTL.y - pBL.y) + (pTR.y - pBR.y))
-        let lenH = hypot(avgHX, avgHY)
-        let lenV = hypot(avgVX, avgVY)
-        let axisX = lenH >= lenV ? avgHX : avgVX
-        let axisY = lenH >= lenV ? avgHY : avgVY
-        let axisLen = hypot(axisX, axisY)
-        guard axisLen > 1e-6 else { return a }
-        let ux = axisX / axisLen
-        let uy = axisY / axisLen
-        let vx = -uy
-        let vy = ux
-        let allPoints = a.points + b.points
-        var uMin = CGFloat.greatestFiniteMagnitude
-        var uMax = -CGFloat.greatestFiniteMagnitude
-        var vMin = CGFloat.greatestFiniteMagnitude
-        var vMax = -CGFloat.greatestFiniteMagnitude
-        for pt in allPoints {
-            let u = pt.x * ux + pt.y * uy
-            let v = pt.x * vx + pt.y * vy
-            if u < uMin { uMin = u }
-            if u > uMax { uMax = u }
-            if v < vMin { vMin = v }
-            if v > vMax { vMax = v }
-        }
-        func toPoint(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
-            CGPoint(
-                x: min(1.0, max(0.0, u * ux + v * vx)),
-                y: min(1.0, max(0.0, u * uy + v * vy))
-            )
-        }
-        return KMBarcodeQuad(
-            topLeft: toPoint(uMin, vMax),
-            topRight: toPoint(uMax, vMax),
-            bottomRight: toPoint(uMax, vMin),
-            bottomLeft: toPoint(uMin, vMin)
-        )
-    }
-
-    private static func mapNormalizedPointFromCrop(
-        _ point: CGPoint,
-        cropRect: CGRect,
-        imageWidth: Int,
-        imageHeight: Int
-    ) -> CGPoint {
-        let fullW = CGFloat(imageWidth)
-        let fullH = CGFloat(imageHeight)
-        let cropMinYVision = fullH - cropRect.maxY
-        let px = cropRect.minX + point.x * cropRect.width
-        let py = cropMinYVision + point.y * cropRect.height
-        return CGPoint(
-            x: min(1.0, max(0.0, px / fullW)),
-            y: min(1.0, max(0.0, py / fullH))
-        )
-    }
-
-    private static func detectBarcodesWithQuads(
-        on image: CGImage,
-        allowTiledFallback: Bool = true
-    ) async throws -> [BarcodeDetection] {
-        func runVision(on target: CGImage) async throws -> [BarcodeDetection] {
-            let observations = try await DetectBarcodesRequest().perform(on: target)
-            return observations.map { obs in
-                let quad = KMBarcodeQuad(
-                    topLeft: obs.topLeft.cgPoint,
-                    topRight: obs.topRight.cgPoint,
-                    bottomRight: obs.bottomRight.cgPoint,
-                    bottomLeft: obs.bottomLeft.cgPoint
-                )
-                return BarcodeDetection(
-                    rect: obs.boundingBox.cgRect,
-                    symbology: obs.symbology,
-                    quad: quad
-                )
-            }
-        }
-
-        try Task.checkCancellation()
-        var found = try await runVision(on: image)
-
-        for scale in [0.5, 0.25] as [CGFloat] {
-            try Task.checkCancellation()
-            guard let reduced = reducedCopy(of: image, scale: scale) else { continue }
-            let extra: [BarcodeDetection]
-            do {
-                extra = try await runVision(on: reduced)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                continue
-            }
-            found = mergeBarcodeDetections(found, with: extra)
-        }
-
-        if allowTiledFallback && found.isEmpty {
-            let tiles = barcodeTiles(imageWidth: image.width, imageHeight: image.height)
-            for tile in tiles {
-                try Task.checkCancellation()
-                guard let cropped = image.cropping(to: tile.cropRect),
-                      cropped.width > 0, cropped.height > 0 else {
-                    continue
-                }
-                let tileDetections: [BarcodeDetection]
-                do {
-                    tileDetections = try await runVision(on: cropped)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    continue
-                }
-                let mapped: [BarcodeDetection] = tileDetections.compactMap { item in
-                    guard let mappedRect = mapNormalizedRectFromCrop(
-                        item.rect,
-                        cropRect: tile.cropRect,
-                        imageWidth: image.width,
-                        imageHeight: image.height
-                    ) else {
-                        return nil
-                    }
-                    let mappedQuad: KMBarcodeQuad? = item.quad.map { q in
-                        KMBarcodeQuad(
-                            topLeft: mapNormalizedPointFromCrop(q.topLeft, cropRect: tile.cropRect, imageWidth: image.width, imageHeight: image.height),
-                            topRight: mapNormalizedPointFromCrop(q.topRight, cropRect: tile.cropRect, imageWidth: image.width, imageHeight: image.height),
-                            bottomRight: mapNormalizedPointFromCrop(q.bottomRight, cropRect: tile.cropRect, imageWidth: image.width, imageHeight: image.height),
-                            bottomLeft: mapNormalizedPointFromCrop(q.bottomLeft, cropRect: tile.cropRect, imageWidth: image.width, imageHeight: image.height)
-                        )
-                    }
-                    return BarcodeDetection(rect: mappedRect, symbology: item.symbology, quad: mappedQuad)
-                }
-                if !mapped.isEmpty {
-                    found = mergeBarcodeDetections(found, with: mapped)
-                }
-            }
-        }
-
-        return found
     }
 
     static let barcodeTileMaxCount = 4
@@ -2339,12 +2152,12 @@ public enum KMVisionRedactor {
     }
 
     private static func detect(_ image: CGImage, allowRedetection: Bool = false) async throws -> Detection {
-        try await detectInternal(
+        try await detect(
             image,
             allowRedetection: allowRedetection,
             recognizeText: { try await recognizeTextObservations(on: $0) },
             detectBarcodes: { target, allowTiled in
-                try await detectBarcodesWithQuads(on: target, allowTiledFallback: allowTiled)
+                try await detectBarcodes(on: target, allowTiledFallback: allowTiled)
             }
         )
     }
@@ -2355,191 +2168,6 @@ public enum KMVisionRedactor {
         recognizeText: (CGImage) async throws -> [KMOCRLineObservation],
         detectBarcodes: (CGImage, Bool) async throws -> [(rect: CGRect, symbology: BarcodeSymbology)]
     ) async throws -> Detection {
-        try await detectInternal(
-            image,
-            allowRedetection: allowRedetection,
-            recognizeText: recognizeText,
-            detectBarcodes: { target, allowTiled in
-                let raw = try await detectBarcodes(target, allowTiled)
-                return raw.map { BarcodeDetection(rect: $0.rect, symbology: $0.symbology, quad: nil) }
-            }
-        )
-    }
-
-    private static func phoneAnchorStripCropRects(
-        from observations: [KMOCRLineObservation],
-        imageWidth: Int,
-        imageHeight: Int,
-        maxStrips: Int = 3
-    ) -> [CGRect] {
-        guard imageWidth > 0, imageHeight > 0, maxStrips > 0 else { return [] }
-        let fullW = CGFloat(imageWidth)
-        let fullH = CGFloat(imageHeight)
-
-        let anchorBoxes: [CGRect] = observations.compactMap { obs in
-            guard KMRedactionRules.isPhoneAnchorText(obs.text),
-                  !obs.boundingBox.isNull,
-                  !obs.boundingBox.isEmpty,
-                  !obs.boundingBox.isInfinite else {
-                return nil
-            }
-            return obs.boundingBox
-        }
-        guard !anchorBoxes.isEmpty else { return [] }
-
-        let sorted = anchorBoxes.sorted { $0.midY > $1.midY }
-        var lineBands: [(minY: CGFloat, maxY: CGFloat)] = []
-        for box in sorted {
-            let boxMinY = box.minY * fullH
-            let boxMaxY = box.maxY * fullH
-            let boxH = max(8.0, boxMaxY - boxMinY)
-            if var last = lineBands.last {
-                let lastH = max(8.0, last.maxY - last.minY)
-                let lastMid = 0.5 * (last.minY + last.maxY)
-                let boxMid = 0.5 * (boxMinY + boxMaxY)
-                let overlap = min(last.maxY, boxMaxY) - max(last.minY, boxMinY)
-                if overlap >= 0.25 * min(lastH, boxH) || abs(boxMid - lastMid) <= 0.6 * max(lastH, boxH) {
-                    last.minY = min(last.minY, boxMinY)
-                    last.maxY = max(last.maxY, boxMaxY)
-                    lineBands[lineBands.count - 1] = last
-                    continue
-                }
-            }
-            lineBands.append((minY: boxMinY, maxY: boxMaxY))
-        }
-
-        // Convert bottom-origin line bands to padded top-origin CGImage crop rects (full image width).
-        var strips: [CGRect] = []
-        for band in lineBands.prefix(maxStrips) {
-            let lineH = max(8.0, band.maxY - band.minY)
-            let padY = max(12.0, 1.15 * lineH)
-            let stripMinY = max(0, Int(floor(band.minY - padY)))
-            let stripMaxY = min(imageHeight, Int(ceil(band.maxY + padY)))
-            let stripH = stripMaxY - stripMinY
-            guard stripH >= 4 else { continue }
-            let cropRect = CGRect(
-                x: 0,
-                y: CGFloat(imageHeight - stripMaxY),
-                width: fullW,
-                height: CGFloat(stripH)
-            )
-            if let last = strips.last, last.intersects(cropRect) {
-                strips[strips.count - 1] = last.union(cropRect)
-            } else {
-                strips.append(cropRect)
-            }
-        }
-        return strips
-    }
-
-    private static func mapReOCRObservations(
-        _ observations: [KMOCRLineObservation],
-        cropRect: CGRect,
-        imageWidth: Int,
-        imageHeight: Int
-    ) -> [KMOCRLineObservation] {
-        var mapped: [KMOCRLineObservation] = []
-        for obs in observations {
-            guard let mappedBox = mapNormalizedRectFromCrop(
-                obs.boundingBox,
-                cropRect: cropRect,
-                imageWidth: imageWidth,
-                imageHeight: imageHeight
-            ) else {
-                continue
-            }
-            let originalBoxForRange = obs.boxForRange
-            mapped.append(KMOCRLineObservation(
-                text: obs.text,
-                confidence: obs.confidence,
-                boundingBox: mappedBox,
-                boxForRange: { range in
-                    guard let subRect = originalBoxForRange(range) else { return nil }
-                    return mapNormalizedRectFromCrop(
-                        subRect,
-                        cropRect: cropRect,
-                        imageWidth: imageWidth,
-                        imageHeight: imageHeight
-                    )
-                }
-            ))
-        }
-        return mapped
-    }
-
-    /// Merges newly recovered sensitive regions from phone-anchor second-pass OCR into `base`.
-    /// Unlike symmetric IoU filtering, a region is only skipped if an existing region already covers >= 95% of its area,
-    /// so recovering truncated trailing digits on an existing TEL line is never discarded.
-    private static func mergePhoneAnchorRegions(
-        base: KMRedactionDetection,
-        extra: KMRedactionDetection
-    ) -> KMRedactionDetection {
-        var regions = base.regions
-        var regionObservationLines = base.regionObservationLines
-        var lines = base.lines
-        var regionRules = base.regionRules
-        var regionTexts = base.regionTexts
-        var addedRegions: [CGRect] = []
-
-        let syncObservationLines = base.regionObservationLines.count == base.regions.count
-            && extra.regionObservationLines.count == extra.regions.count
-        let syncRules = base.regionRules.count == base.regions.count
-            && extra.regionRules.count == extra.regions.count
-        let syncTexts = base.regionTexts.count == base.regions.count
-            && extra.regionTexts.count == extra.regions.count
-
-        for index in extra.regions.indices {
-            let candidate = extra.regions[index]
-            let candArea = candidate.width * candidate.height
-            guard candArea > 0 else { continue }
-            let alreadyCovered = regions.contains { existing in
-                if existing.contains(candidate) { return true }
-                let inter = existing.intersection(candidate)
-                guard !inter.isNull, !inter.isEmpty else { return false }
-                return (inter.width * inter.height) / candArea >= 0.95
-            }
-            if alreadyCovered { continue }
-
-            regions.append(candidate)
-            addedRegions.append(candidate)
-            let observationLine = extra.regionObservationLines.indices.contains(index)
-                ? extra.regionObservationLines[index]
-                : candidate
-            if syncObservationLines {
-                regionObservationLines.append(observationLine)
-            }
-            lines.append(observationLine)
-            if syncRules {
-                regionRules.append(extra.regionRules[index])
-            }
-            if syncTexts {
-                regionTexts.append(extra.regionTexts[index])
-            }
-        }
-
-        guard !addedRegions.isEmpty else { return base }
-        let protectedRegions = base.protectedRegions.filter { rect in
-            !addedRegions.contains { $0.intersects(rect) }
-        }
-        return KMRedactionDetection(
-            regions: regions,
-            regionObservationLines: regionObservationLines,
-            lines: lines,
-            protectedRegions: protectedRegions,
-            unmaskedDigitCandidates: base.unmaskedDigitCandidates,
-            medianCharHeight: base.medianCharHeight,
-            lineTexts: base.lineTexts,
-            regionRules: regionRules,
-            regionTexts: regionTexts
-        )
-    }
-
-    private static func detectInternal(
-        _ image: CGImage,
-        allowRedetection: Bool,
-        recognizeText: (CGImage) async throws -> [KMOCRLineObservation],
-        detectBarcodes: (CGImage, Bool) async throws -> [BarcodeDetection]
-    ) async throws -> Detection {
         let ocrLines = try await recognizeText(image)
         let barcodes = try await detectBarcodes(image, allowRedetection)
         var regions = barcodes.map(\.rect)
@@ -2548,7 +2176,6 @@ public enum KMVisionRedactor {
         var regionRules = barcodes.map { _ in KMRedactionRule.barcode }
         var regionTexts = barcodes.map { _ in "" }
         var regionKinds = barcodes.map { maskKind(for: $0.symbology) }
-        var regionQuads: [KMBarcodeQuad?] = barcodes.map(\.quad)
 
         let redetectionRaster = allowRedetection ? makeGrayscaleRaster(from: image) : nil
         if let raster = redetectionRaster {
@@ -2564,68 +2191,19 @@ public enum KMVisionRedactor {
                 regionRules.append(.barcode)
                 regionTexts.append("")
                 regionKinds.append(candidate.kind)
-                regionQuads.append(nil)
             }
         }
 
-        var linearBarcodes: [CGRect] = []
-        var linearBarcodeQuads: [KMBarcodeQuad] = []
-        for idx in regions.indices where regionKinds[idx] == .barcode1D {
-            if let quad = regionQuads[idx],
-               isTiltedQuad(quad, imageWidth: image.width, imageHeight: image.height) {
-                linearBarcodeQuads.append(quad)
-            } else {
-                linearBarcodes.append(regions[idx])
-            }
+        let linearBarcodes = zip(regions, regionKinds).compactMap { rect, kind in
+            kind == .barcode1D ? rect : nil
         }
-
         let imageSize = CGSize(width: image.width, height: image.height)
         let primary = KMRedactionRules.detectRegions(
             in: ocrLines,
             imageSize: imageSize,
-            linearBarcodes: linearBarcodes,
-            linearBarcodeQuads: linearBarcodeQuads
+            linearBarcodes: linearBarcodes
         )
         var detected = primary
-
-        if allowRedetection {
-            // Second-pass OCR on phone-anchor strips (TEL/FAX/area-code lines) to recover truncated or misread digits.
-            let phoneStrips = phoneAnchorStripCropRects(
-                from: ocrLines,
-                imageWidth: image.width,
-                imageHeight: image.height
-            )
-            var phoneReOCRObservations: [KMOCRLineObservation] = []
-            for stripRect in phoneStrips {
-                try Task.checkCancellation()
-                guard let cropped = image.cropping(to: stripRect),
-                      cropped.width > 0, cropped.height > 0 else { continue }
-                let stripObservations: [KMOCRLineObservation]
-                do {
-                    stripObservations = try await recognizeText(cropped)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    continue
-                }
-                let mapped = mapReOCRObservations(
-                    stripObservations,
-                    cropRect: stripRect,
-                    imageWidth: image.width,
-                    imageHeight: image.height
-                )
-                phoneReOCRObservations.append(contentsOf: mapped)
-            }
-            if !phoneReOCRObservations.isEmpty {
-                let phoneDetected = KMRedactionRules.detectRegions(
-                    in: phoneReOCRObservations,
-                    imageSize: imageSize,
-                    linearBarcodes: linearBarcodes,
-                    linearBarcodeQuads: linearBarcodeQuads
-                )
-                detected = mergePhoneAnchorRegions(base: detected, extra: phoneDetected)
-            }
-        }
 
         if allowRedetection, let raster = redetectionRaster {
             let coveredBoxes = ocrLines.map(\.boundingBox) + zip(regions, regionRules).compactMap { rect, rule in
@@ -2650,13 +2228,34 @@ public enum KMVisionRedactor {
                     // Best-effort re-OCR must never turn a recoverable primary detection into `.detectionError`.
                     continue
                 }
-                let mapped = mapReOCRObservations(
-                    bandObservations,
-                    cropRect: band.cropRect,
-                    imageWidth: image.width,
-                    imageHeight: image.height
-                )
-                reOCRObservations.append(contentsOf: mapped)
+                let cropRect = band.cropRect
+                let fullWidth = image.width
+                let fullHeight = image.height
+                for obs in bandObservations {
+                    guard let mappedBox = mapNormalizedRectFromCrop(
+                        obs.boundingBox,
+                        cropRect: cropRect,
+                        imageWidth: fullWidth,
+                        imageHeight: fullHeight
+                    ) else {
+                        continue
+                    }
+                    let originalBoxForRange = obs.boxForRange
+                    reOCRObservations.append(KMOCRLineObservation(
+                        text: obs.text,
+                        confidence: obs.confidence,
+                        boundingBox: mappedBox,
+                        boxForRange: { range in
+                            guard let subRect = originalBoxForRange(range) else { return nil }
+                            return mapNormalizedRectFromCrop(
+                                subRect,
+                                cropRect: cropRect,
+                                imageWidth: fullWidth,
+                                imageHeight: fullHeight
+                            )
+                        }
+                    ))
+                }
             }
 
             let novel = filterNovelReOCRObservations(reOCRObservations, existing: ocrLines)
@@ -2664,10 +2263,9 @@ public enum KMVisionRedactor {
                 let combined = KMRedactionRules.detectRegions(
                     in: ocrLines + novel,
                     imageSize: imageSize,
-                    linearBarcodes: linearBarcodes,
-                    linearBarcodeQuads: linearBarcodeQuads
+                    linearBarcodes: linearBarcodes
                 )
-                detected = mergeAdditiveTextRegions(primary: detected, combined: combined)
+                detected = mergeAdditiveTextRegions(primary: primary, combined: combined)
             }
         }
         regions.append(contentsOf: detected.regions)
@@ -2676,7 +2274,6 @@ public enum KMVisionRedactor {
         regionRules.append(contentsOf: detected.regionRules)
         regionTexts.append(contentsOf: detected.regionTexts)
         regionKinds.append(contentsOf: Array(repeating: MaskKind.text, count: detected.regions.count))
-        regionQuads.append(contentsOf: Array(repeating: nil, count: detected.regions.count))
 
         // Fallback for masked PANs whose leading mask symbols (e.g. ●●●● or low-contrast ****)
         // were dropped by Vision OCR, leaving only the trailing 4-6 digits.
@@ -2688,7 +2285,6 @@ public enum KMVisionRedactor {
             regionRules.append(.maskedPanInkPrefix)
             regionTexts.append("")
             regionKinds.append(.text)
-            regionQuads.append(nil)
         }
 
         let protectedRegions = detected.protectedRegions.filter { rect in
@@ -2707,7 +2303,6 @@ public enum KMVisionRedactor {
             regionRules: regionRules,
             regionTexts: regionTexts,
             regionKinds: regionKinds,
-            regionQuads: regionQuads,
             ocrConfidences: ocrLines.map(\.confidence)
         )
     }
@@ -3061,460 +2656,13 @@ public enum KMVisionRedactor {
 
     /// Expands `mask` to surrounding ink and applies padding, never shrinking relative to `padded(mask)`.
     /// Keeps `paddedBase` and `paddedExpanded` separate if their bounding union would newly cover any protected region.
-    static func isTiltedQuad(_ quad: KMBarcodeQuad, imageWidth: Int, imageHeight: Int) -> Bool {
-        guard imageWidth > 0, imageHeight > 0 else { return false }
-        let w = CGFloat(imageWidth)
-        let h = CGFloat(imageHeight)
-        let p0 = CGPoint(x: quad.topLeft.x * w, y: quad.topLeft.y * h)
-        let p1 = CGPoint(x: quad.topRight.x * w, y: quad.topRight.y * h)
-        let p2 = CGPoint(x: quad.bottomRight.x * w, y: quad.bottomRight.y * h)
-        let p3 = CGPoint(x: quad.bottomLeft.x * w, y: quad.bottomLeft.y * h)
-        let cross01 = p0.x * p1.y - p1.x * p0.y
-        let cross12 = p1.x * p2.y - p2.x * p1.y
-        let cross23 = p2.x * p3.y - p3.x * p2.y
-        let cross30 = p3.x * p0.y - p0.x * p3.y
-        let quadArea = 0.5 * abs(cross01 + cross12 + cross23 + cross30)
-        let minX = min(min(p0.x, p1.x), min(p2.x, p3.x))
-        let maxX = max(max(p0.x, p1.x), max(p2.x, p3.x))
-        let minY = min(min(p0.y, p1.y), min(p2.y, p3.y))
-        let maxY = max(max(p0.y, p1.y), max(p2.y, p3.y))
-        let aabbArea = max(0, maxX - minX) * max(0, maxY - minY)
-        guard quadArea > 1.0, aabbArea > 1.0 else { return false }
-        return quadArea < 0.88 * aabbArea
-    }
-
-    private static func shapeTiltedBarcodeQuadMasks(
-        _ quad: KMBarcodeQuad,
-        for image: CGImage,
-        protected: [CGRect],
-        kind: MaskKind
-    ) -> [CGRect] {
-        let imgW = image.width
-        let imgH = image.height
-        guard imgW > 0, imgH > 0 else { return [] }
-        let width = CGFloat(imgW)
-        let height = CGFloat(imgH)
-        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-
-        let pTL = CGPoint(x: quad.topLeft.x * width, y: quad.topLeft.y * height)
-        let pTR = CGPoint(x: quad.topRight.x * width, y: quad.topRight.y * height)
-        let pBR = CGPoint(x: quad.bottomRight.x * width, y: quad.bottomRight.y * height)
-        let pBL = CGPoint(x: quad.bottomLeft.x * width, y: quad.bottomLeft.y * height)
-
-        let avgHX = 0.5 * ((pTR.x - pTL.x) + (pBR.x - pBL.x))
-        let avgHY = 0.5 * ((pTR.y - pTL.y) + (pBR.y - pBL.y))
-        let avgVX = 0.5 * ((pTL.x - pBL.x) + (pTR.x - pBR.x))
-        let avgVY = 0.5 * ((pTL.y - pBL.y) + (pTR.y - pBR.y))
-        let lenH = hypot(avgHX, avgHY)
-        let lenV = hypot(avgVX, avgVY)
-        let rawUX = lenH >= lenV ? avgHX : avgVX
-        let rawUY = lenH >= lenV ? avgHY : avgVY
-        let axisLen = hypot(rawUX, rawUY)
-        guard axisLen > 1.0 else { return [] }
-
-        var ux = rawUX / axisLen
-        var uy = rawUY / axisLen
-        if ux < 0 || (ux == 0 && uy < 0) {
-            ux = -ux
-            uy = -uy
-        }
-        let vx = -uy
-        let vy = ux
-
-        let cx = 0.25 * (pTL.x + pTR.x + pBR.x + pBL.x)
-        let cy = 0.25 * (pTL.y + pTR.y + pBR.y + pBL.y)
-        let rawCorners = [pTL, pTR, pBR, pBL]
-        var uMin = CGFloat.greatestFiniteMagnitude
-        var uMax = -CGFloat.greatestFiniteMagnitude
-        var vMin = CGFloat.greatestFiniteMagnitude
-        var vMax = -CGFloat.greatestFiniteMagnitude
-        for pt in rawCorners {
-            let dx = pt.x - cx
-            let dy = pt.y - cy
-            let u = dx * ux + dy * uy
-            let v = dx * vx + dy * vy
-            if u < uMin { uMin = u }
-            if u > uMax { uMax = u }
-            if v < vMin { vMin = v }
-            if v > vMax { vMax = v }
-        }
-        let baseLenU = max(1.0, uMax - uMin)
-        let baseLenV = max(1.0, vMax - vMin)
-
-        let protectedPx: [CGRect] = protected.compactMap { rect in
-            guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return nil }
-            let px = CGRect(
-                x: rect.minX * width,
-                y: rect.minY * height,
-                width: rect.width * width,
-                height: rect.height * height
-            ).intersection(bounds)
-            return px.isEmpty ? nil : px
-        }
-
-        // Project each protected box into (u, v) for oriented clamping.
-        let protectedUV: [(uMin: CGFloat, uMax: CGFloat, vMin: CGFloat, vMax: CGFloat)] = protectedPx.map { p in
-            let pts = [
-                CGPoint(x: p.minX, y: p.minY),
-                CGPoint(x: p.maxX, y: p.minY),
-                CGPoint(x: p.maxX, y: p.maxY),
-                CGPoint(x: p.minX, y: p.maxY),
-            ]
-            var puMin = CGFloat.greatestFiniteMagnitude
-            var puMax = -CGFloat.greatestFiniteMagnitude
-            var pvMin = CGFloat.greatestFiniteMagnitude
-            var pvMax = -CGFloat.greatestFiniteMagnitude
-            for pt in pts {
-                let dx = pt.x - cx
-                let dy = pt.y - cy
-                let u = dx * ux + dy * uy
-                let v = dx * vx + dy * vy
-                if u < puMin { puMin = u }
-                if u > puMax { puMax = u }
-                if v < pvMin { pvMin = v }
-                if v > pvMax { pvMax = v }
-            }
-            return (puMin, puMax, pvMin, pvMax)
-        }
-
-        // Asymmetric perpendicular ink-band expansion in (u, v) space for collapsed or tight tilted barcodes.
-        let maxExpandV: CGFloat = kind == .barcode1D
-            ? max(baseLenV, min(0.5 * baseLenU, 0.35 * max(width, height)))
-            : max(baseLenV, 0.25 * baseLenU)
-        let maxExpandU: CGFloat = max(baseLenV, 0.25 * baseLenU)
-
-        var limitUMin = uMin - maxExpandU
-        var limitUMax = uMax + maxExpandU
-        var limitVMin = vMin - maxExpandV
-        var limitVMax = vMax + maxExpandV
-
-        for puv in protectedUV where puv.uMax > uMin && puv.uMin < uMax {
-            if puv.vMax <= vMin {
-                limitVMin = max(limitVMin, puv.vMax)
-            } else if puv.vMin < vMin && puv.vMax > vMin {
-                limitVMin = vMin
-            }
-            if puv.vMin >= vMax {
-                limitVMax = min(limitVMax, puv.vMin)
-            } else if puv.vMin < vMax && puv.vMax > vMax {
-                limitVMax = vMax
-            }
-        }
-        limitVMin = min(limitVMin, vMin)
-        limitVMax = max(limitVMax, vMax)
-
-        var expUMin = uMin
-        var expUMax = uMax
-        var expVMin = vMin
-        var expVMax = vMax
-
-        if let raster = makeGrayscaleRaster(from: image) {
-            func uvToPixel(_ u: CGFloat, _ v: CGFloat) -> (x: Int, y: Int)? {
-                let px = Int((cx + u * ux + v * vx).rounded())
-                let py = Int((cy + u * uy + v * vy).rounded())
-                guard px >= 0, px < imgW, py >= 0, py < imgH else { return nil }
-                return (px, py)
-            }
-            func lumaAt(_ x: Int, _ y: Int) -> UInt8 {
-                let row = imgH - 1 - y
-                return raster.pixels[row * imgW + x]
-            }
-
-            // Build paper and base-ink histograms inside the oriented search window.
-            var allHist = [Int](repeating: 0, count: 256)
-            var baseHist = [Int](repeating: 0, count: 256)
-            let sampleStepU = max(2.0, baseLenU / 80.0)
-            let sampleStepV = max(2.0, baseLenV / 24.0)
-            var vCur = max(limitVMin, vMin - 8.0)
-            while vCur <= min(limitVMax, vMax + 8.0) {
-                let inBaseV = vCur >= vMin && vCur <= vMax
-                var uCur = max(limitUMin, uMin - 8.0)
-                while uCur <= min(limitUMax, uMax + 8.0) {
-                    if let pt = uvToPixel(uCur, vCur) {
-                        let lvl = Int(lumaAt(pt.x, pt.y))
-                        allHist[lvl] += 1
-                        if inBaseV && uCur >= uMin && uCur <= uMax {
-                            baseHist[lvl] += 1
-                        }
-                    }
-                    uCur += sampleStepU
-                }
-                vCur += sampleStepV
-            }
-
-            let paper = histogramLevel(allHist, fraction: inkPaperPercentile)
-            let inkFloor = histogramLevel(baseHist, fraction: inkFloorPercentile)
-            let contrast = max(0, paper - inkFloor)
-            let depth = min(inkDelta, Int(Double(contrast) * inkDepthShare))
-            if depth >= inkMinDepth {
-                let inkThreshold = UInt8(max(0, min(255, paper - depth)))
-                let scanStepU = max(1.0, min(2.0, baseLenU / 120.0))
-
-                func vLineHasInk(_ vVal: CGFloat, uStart: CGFloat, uEnd: CGFloat) -> Bool {
-                    var uVal = uStart
-                    while uVal <= uEnd {
-                        if let pt = uvToPixel(uVal, vVal), lumaAt(pt.x, pt.y) <= inkThreshold {
-                            return true
-                        }
-                        uVal += scanStepU
-                    }
-                    return false
-                }
-
-                // Expand along +vHat
-                var vPos = vMax + 1.0
-                while vPos <= limitVMax {
-                    if vLineHasInk(vPos, uStart: uMin, uEnd: uMax) {
-                        expVMax = vPos
-                        vPos += 1.0
-                    } else {
-                        break
-                    }
-                }
-                // Expand along -vHat
-                var vNeg = vMin - 1.0
-                while vNeg >= limitVMin {
-                    if vLineHasInk(vNeg, uStart: uMin, uEnd: uMax) {
-                        expVMin = vNeg
-                        vNeg -= 1.0
-                    } else {
-                        break
-                    }
-                }
-
-                // Clamp horizontal (u) limits against protected boxes overlapping [expVMin, expVMax].
-                for puv in protectedUV where puv.vMax > expVMin && puv.vMin < expVMax {
-                    if puv.uMax <= uMin {
-                        limitUMin = max(limitUMin, puv.uMax)
-                    } else if puv.uMin < uMin && puv.uMax > uMin {
-                        limitUMin = uMin
-                    }
-                    if puv.uMin >= uMax {
-                        limitUMax = min(limitUMax, puv.uMin)
-                    } else if puv.uMin < uMax && puv.uMax > uMax {
-                        limitUMax = uMax
-                    }
-                }
-                limitUMin = min(limitUMin, uMin)
-                limitUMax = max(limitUMax, uMax)
-
-                let barGapStop = kind == .barcode1D
-                    ? max(2, min(12, Int(ceil(0.12 * max(expVMax - expVMin, 0.2 * baseLenU)))))
-                    : 1
-                let scanStepV = max(1.0, min(2.0, (expVMax - expVMin) / 40.0))
-
-                func uLineHasInk(_ uVal: CGFloat, vStart: CGFloat, vEnd: CGFloat) -> Bool {
-                    var vVal = vStart
-                    while vVal <= vEnd {
-                        if let pt = uvToPixel(uVal, vVal), lumaAt(pt.x, pt.y) <= inkThreshold {
-                            return true
-                        }
-                        vVal += scanStepV
-                    }
-                    return false
-                }
-
-                var blankRun = 0
-                var uPos = uMax + 1.0
-                while uPos <= limitUMax {
-                    if uLineHasInk(uPos, vStart: expVMin, vEnd: expVMax) {
-                        expUMax = uPos
-                        blankRun = 0
-                    } else {
-                        blankRun += 1
-                        if blankRun >= barGapStop { break }
-                    }
-                    uPos += 1.0
-                }
-                blankRun = 0
-                var uNeg = uMin - 1.0
-                while uNeg >= limitUMin {
-                    if uLineHasInk(uNeg, vStart: expVMin, vEnd: expVMax) {
-                        expUMin = uNeg
-                        blankRun = 0
-                    } else {
-                        blankRun += 1
-                        if blankRun >= barGapStop { break }
-                    }
-                    uNeg -= 1.0
-                }
-            }
-        }
-
-        // Symbol-relative padding in (u, v), clamped against protected regions.
-        let expLenU = max(1.0, expUMax - expUMin)
-        let expLenV = max(1.0, expVMax - expVMin)
-        let rawPadU = max(4.0, 0.08 * expLenU)
-        let rawPadV = kind == .barcode1D ? max(4.0, 0.12 * expLenV) : max(4.0, 0.08 * expLenV)
-        var padUNeg = rawPadU
-        var padUPos = rawPadU
-        var padVNeg = rawPadV
-        var padVPos = rawPadV
-
-        for puv in protectedUV where puv.vMax > expVMin && puv.vMin < expVMax {
-            if puv.uMax <= expUMin {
-                padUNeg = min(padUNeg, max(0, expUMin - puv.uMax))
-            } else if puv.uMin < expUMin && puv.uMax > expUMin {
-                padUNeg = 0
-            }
-            if puv.uMin >= expUMax {
-                padUPos = min(padUPos, max(0, puv.uMin - expUMax))
-            } else if puv.uMin < expUMax && puv.uMax > expUMax {
-                padUPos = 0
-            }
-        }
-        let paddedUMin = expUMin - padUNeg
-        let paddedUMax = expUMax + padUPos
-        for puv in protectedUV where puv.uMax > paddedUMin && puv.uMin < paddedUMax {
-            if puv.vMax <= expVMin {
-                padVNeg = min(padVNeg, max(0, expVMin - puv.vMax))
-            } else if puv.vMin < expVMin && puv.vMax > expVMin {
-                padVNeg = 0
-            }
-            if puv.vMin >= expVMax {
-                padVPos = min(padVPos, max(0, puv.vMin - expVMax))
-            } else if puv.vMin < expVMax && puv.vMax > expVMax {
-                padVPos = 0
-            }
-        }
-        let paddedVMin = expVMin - padVNeg
-        let paddedVMax = expVMax + padVPos
-
-        func uvCorner(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
-            CGPoint(x: cx + u * ux + v * vx, y: cy + u * uy + v * vy)
-        }
-        let poly = [
-            uvCorner(paddedUMin, paddedVMax),
-            uvCorner(paddedUMax, paddedVMax),
-            uvCorner(paddedUMax, paddedVMin),
-            uvCorner(paddedUMin, paddedVMin),
-        ]
-
-        // Decompose the convex quadrilateral into tight axis-aligned strips along its longer screen axis.
-        let sliceAlongX = abs(ux) >= abs(uy)
-        var strips: [CGRect] = []
-
-        func makeNormalizedRect(minX: CGFloat, minY: CGFloat, maxX: CGFloat, maxY: CGFloat) -> CGRect? {
-            let clamped = CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY)).intersection(bounds)
-            guard !clamped.isEmpty, clamped.width >= 2.0, clamped.height >= 2.0 else { return nil }
-            let normMinX = clamped.minX / width
-            let normMaxX = clamped.maxX / width
-            var normW = normMaxX - normMinX
-            if normMinX + normW > normMaxX { normW = normW.nextDown }
-            let normMinY = clamped.minY / height
-            let normMaxY = clamped.maxY / height
-            var normH = normMaxY - normMinY
-            if normMinY + normH > normMaxY { normH = normH.nextDown }
-            guard normW > 0, normH > 0 else { return nil }
-            return CGRect(x: normMinX, y: normMinY, width: normW, height: normH)
-        }
-
-        if sliceAlongX {
-            let polyMinX = max(0, poly.map(\.x).min() ?? 0)
-            let polyMaxX = min(width, poly.map(\.x).max() ?? width)
-            let spanX = polyMaxX - polyMinX
-            guard spanX >= 2.0 else { return [] }
-            let stripCount = min(32, max(12, Int(ceil(spanX / 20.0))))
-            for i in 0..<stripCount {
-                let sx0 = max(0, floor(polyMinX + CGFloat(i) * spanX / CGFloat(stripCount)))
-                let sx1 = min(width, ceil(polyMinX + CGFloat(i + 1) * spanX / CGFloat(stripCount)))
-                guard sx1 > sx0 else { continue }
-                var minY = CGFloat.greatestFiniteMagnitude
-                var maxY = -CGFloat.greatestFiniteMagnitude
-                for pt in poly where pt.x >= sx0 && pt.x <= sx1 {
-                    if pt.y < minY { minY = pt.y }
-                    if pt.y > maxY { maxY = pt.y }
-                }
-                for edgeIdx in 0..<4 {
-                    let a = poly[edgeIdx]
-                    let b = poly[(edgeIdx + 1) % 4]
-                    let dx = b.x - a.x
-                    guard abs(dx) > 1e-6 else { continue }
-                    for xBound in [sx0, sx1] {
-                        let t = (xBound - a.x) / dx
-                        if t >= 0 && t <= 1 {
-                            let yVal = a.y + t * (b.y - a.y)
-                            if yVal < minY { minY = yVal }
-                            if yVal > maxY { maxY = yVal }
-                        }
-                    }
-                }
-                guard minY < maxY else { continue }
-                var sy0 = max(0, floor(minY))
-                var sy1 = min(height, ceil(maxY))
-                for p in protectedPx where p.maxX > sx0 && p.minX < sx1 {
-                    if p.minY >= sy0 && p.minY < sy1 {
-                        sy1 = min(sy1, floor(p.minY))
-                    } else if p.maxY <= sy1 && p.maxY > sy0 {
-                        sy0 = max(sy0, ceil(p.maxY))
-                    }
-                }
-                if let rect = makeNormalizedRect(minX: sx0, minY: sy0, maxX: sx1, maxY: sy1) {
-                    strips.append(rect)
-                }
-            }
-        } else {
-            let polyMinY = max(0, poly.map(\.y).min() ?? 0)
-            let polyMaxY = min(height, poly.map(\.y).max() ?? height)
-            let spanY = polyMaxY - polyMinY
-            guard spanY >= 2.0 else { return [] }
-            let stripCount = min(32, max(12, Int(ceil(spanY / 20.0))))
-            for i in 0..<stripCount {
-                let sy0 = max(0, floor(polyMinY + CGFloat(i) * spanY / CGFloat(stripCount)))
-                let sy1 = min(height, ceil(polyMinY + CGFloat(i + 1) * spanY / CGFloat(stripCount)))
-                guard sy1 > sy0 else { continue }
-                var minX = CGFloat.greatestFiniteMagnitude
-                var maxX = -CGFloat.greatestFiniteMagnitude
-                for pt in poly where pt.y >= sy0 && pt.y <= sy1 {
-                    if pt.x < minX { minX = pt.x }
-                    if pt.x > maxX { maxX = pt.x }
-                }
-                for edgeIdx in 0..<4 {
-                    let a = poly[edgeIdx]
-                    let b = poly[(edgeIdx + 1) % 4]
-                    let dy = b.y - a.y
-                    guard abs(dy) > 1e-6 else { continue }
-                    for yBound in [sy0, sy1] {
-                        let t = (yBound - a.y) / dy
-                        if t >= 0 && t <= 1 {
-                            let xVal = a.x + t * (b.x - a.x)
-                            if xVal < minX { minX = xVal }
-                            if xVal > maxX { maxX = xVal }
-                        }
-                    }
-                }
-                guard minX < maxX else { continue }
-                var sx0 = max(0, floor(minX))
-                var sx1 = min(width, ceil(maxX))
-                for p in protectedPx where p.maxY > sy0 && p.minY < sy1 {
-                    if p.minX >= sx0 && p.minX < sx1 {
-                        sx1 = min(sx1, floor(p.minX))
-                    } else if p.maxX <= sx1 && p.maxX > sx0 {
-                        sx0 = max(sx0, ceil(p.maxX))
-                    }
-                }
-                if let rect = makeNormalizedRect(minX: sx0, minY: sy0, maxX: sx1, maxY: sy1) {
-                    strips.append(rect)
-                }
-            }
-        }
-        return strips
-    }
-
     static func shapeMasks(
         _ mask: CGRect,
         for image: CGImage,
         protected: [CGRect] = [],
         defaultCharHeightPx: CGFloat? = nil,
-        kind: MaskKind = .text,
-        quad: KMBarcodeQuad? = nil
+        kind: MaskKind = .text
     ) throws -> [CGRect] {
-        if kind.isBarcode, let quad, isTiltedQuad(quad, imageWidth: image.width, imageHeight: image.height) {
-            let strips = shapeTiltedBarcodeQuadMasks(quad, for: image, protected: protected, kind: kind)
-            if !strips.isEmpty {
-                return strips
-            }
-        }
         let paddedBase = try padded(
             mask,
             for: image,
@@ -3610,14 +2758,11 @@ public enum KMVisionRedactor {
             vertGapStop = 1
         case .barcode1D:
             let barsVertical = basePx.width >= basePx.height
-            let barLength = barsVertical ? basePx.width : basePx.height
             let symbolHeight = barsVertical ? basePx.height : basePx.width
-            let perpImageDim = barsVertical ? height : width
-            // A collapsed Vision 1D barcode slit can be only a few pixels tall even though bars span ~15-45% of barLength.
-            let barMax = max(1, Int(ceil(max(symbolHeight, min(0.5 * barLength, 0.35 * perpImageDim)))))
-            let widthMax = max(1, Int(ceil(max(symbolHeight, 0.25 * barLength))))
+            let barMax = max(1, Int(ceil(symbolHeight)))
+            let widthMax = max(1, Int(ceil(symbolHeight)))
             // Bridge inter-bar white spaces along the bar-array axis while stopping at quiet zones.
-            let barGapStop = max(2, min(12, Int(ceil(0.12 * max(symbolHeight, 0.2 * barLength)))))
+            let barGapStop = max(2, min(12, Int(ceil(0.12 * symbolHeight))))
             if barsVertical {
                 maxUp = barMax
                 maxDown = barMax
