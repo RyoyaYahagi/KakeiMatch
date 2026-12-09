@@ -152,9 +152,9 @@ actor KMStoreKitService: KMStoreKitServicing {
 
     func currentEntitlements() async -> [KMStoreKitVerifiedTransaction] {
         var collected: [KMStoreKitVerifiedTransaction] = []
+        let allowedIDs = Set(productIDs)
         for await verification in Transaction.currentEntitlements {
-            guard let verified = try? verifiedSandboxTransaction(from: verification),
-                  productIDs.contains(verified.productID) else {
+            guard let verified = try? verifiedSandboxTransaction(from: verification, allowedProductIDs: allowedIDs) else {
                 continue
             }
             collected.append(verified)
@@ -178,8 +178,7 @@ actor KMStoreKitService: KMStoreKitServicing {
             for await verification in Transaction.updates {
                 if Task.isCancelled { break }
                 guard let self else { break }
-                guard let verified = try? await self.verifiedSandboxTransaction(from: verification),
-                      allowedIDs.contains(verified.productID) else {
+                guard let verified = try? await self.verifiedSandboxTransaction(from: verification, allowedProductIDs: allowedIDs) else {
                     continue
                 }
                 await onTransaction(verified)
@@ -192,14 +191,23 @@ actor KMStoreKitService: KMStoreKitServicing {
         updatesTask = nil
     }
 
+    var pendingTransactionCountForTesting: Int {
+        pendingTransactions.count
+    }
+
     private func verifiedSandboxTransaction(
-        from verification: VerificationResult<Transaction>
+        from verification: VerificationResult<Transaction>,
+        allowedProductIDs: Set<String>? = nil
     ) throws -> KMStoreKitVerifiedTransaction {
         guard case .verified(let transaction) = verification else {
             throw KMStoreKitError.unverifiedTransaction
         }
         guard KMStoreKitEnvironmentGuard.isAllowed(transaction.environment) else {
             throw KMStoreKitError.productionEnvironmentRejected
+        }
+        // Filter out-of-scope products before retaining transactions so they do not linger in pendingTransactions.
+        if let allowedProductIDs, !allowedProductIDs.contains(transaction.productID) {
+            throw KMStoreKitError.productNotFound
         }
         pendingTransactions[transaction.id] = transaction
         return KMStoreKitVerifiedTransaction(

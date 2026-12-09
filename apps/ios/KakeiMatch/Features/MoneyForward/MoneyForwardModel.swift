@@ -56,12 +56,14 @@ final class KMMoneyForwardModel {
     }
 
     func loadCSV(data: Data, name: String?, repositories: KMRepositories?) async {
+        guard !isBusy || isSuggesting else { return }
         guard let repositories else {
             error = "家計簿を読み込めません。アプリを開き直してください。"
             return
         }
         resetDraft()
         isBusy = true
+        defer { isBusy = false }
         statusMessage = "CSVを読み込んでいます…"
         error = nil
         let result = KMMoneyForwardParser.parse(data: data, now: repositories.referenceDate)
@@ -70,7 +72,6 @@ final class KMMoneyForwardModel {
         guard result.fatalErrors.isEmpty else {
             fatalResult = result
             statusMessage = nil
-            isBusy = false
             return
         }
         fatalResult = nil
@@ -108,7 +109,6 @@ final class KMMoneyForwardModel {
         accountSources = KMMoneyForwardPresentation.accountSources(result.transactions)
         phase = .mapping
         statusMessage = nil
-        isBusy = false
     }
 
     func setCategoryTag(_ tag: String, for key: String) {
@@ -162,9 +162,39 @@ final class KMMoneyForwardModel {
     /// A failure is never stored, so it can be retried.
     private enum Suggestion: Equatable { case category(name: String), none }
     private var suggestions: [String: Suggestion] = [:]
+    @ObservationIgnored private var draftRevision = 0
+    @ObservationIgnored private var isSuggesting = false
     @ObservationIgnored private var pendingSuggestionKey: String?
     @ObservationIgnored private var startingGuest = false
-    @ObservationIgnored private var suggestionTask: Task<Void, Never>?
+    // Only mutated on MainActor; nonisolated(unsafe) permits Swift 6 nonisolated deinit to cancel it.
+    @ObservationIgnored nonisolated(unsafe) private var suggestionTask: Task<Void, Never>?
+
+    deinit {
+        suggestionTask?.cancel()
+    }
+
+    func cancelPendingTasks() {
+        draftRevision += 1
+        suggestionTask?.cancel()
+        suggestionTask = nil
+        pendingSuggestionKey = nil
+        needsGuestStart = false
+        if isSuggesting {
+            isSuggesting = false
+            isBusy = false
+        }
+    }
+
+    @discardableResult
+    func startCategorySuggestion(for key: String) -> Task<Void, Never>? {
+        guard !isBusy else { return nil }
+        suggestionTask?.cancel()
+        let task: Task<Void, Never> = Task { [weak self] in
+            await self?.suggestCategory(for: key)
+        }
+        suggestionTask = task
+        return task
+    }
 
     /// The candidate shown under its group row, so it stays next to the row it belongs to.
     func suggestionText(for key: String) -> String? {
@@ -176,28 +206,41 @@ final class KMMoneyForwardModel {
     }
 
     func suggestCategory(for key: String) async {
+        guard !isBusy else { return }
         guard case .unresolved? = mappings.categories[key] else {
             statusMessage = "未対応のカテゴリだけ候補を確認できます。"
             return
         }
         guard let group = categoryGroups.first(where: { $0.key == key }) else { return }
         if suggestions[key] != nil { statusMessage = nil; return }
+        let revision = draftRevision
         let available = categories.filter { !$0.hidden && $0.isIncome == (group.row.kind == .income) }
         statusMessage = "カテゴリ名と選択肢だけを送って候補を確認します…"
         isBusy = true
-        defer { isBusy = false }
+        isSuggesting = true
+        defer {
+            // Only clear busy state if no newer draft or cancellation has taken over.
+            if draftRevision == revision {
+                isSuggesting = false
+                isBusy = false
+            }
+        }
         do {
             let client = try workerClient()
             let suggestion = try await client.suggestCategory(
                 sourceCategoryName: KMMoneyForwardPresentation.suggestionSourceName(major: group.row.majorCategory, minor: group.row.minorCategory),
                 categories: available.map { .init(id: $0.id, name: $0.name) })
+            guard draftRevision == revision, !Task.isCancelled else { return }
             if let proposed = available.first(where: { $0.id == suggestion.categoryId }) {
                 suggestions[key] = .category(name: proposed.name)
             } else {
                 suggestions[key] = Suggestion.none
             }
             statusMessage = nil
+        } catch is CancellationError {
+            return
         } catch let failure as KMAPIError {
+            guard draftRevision == revision, !Task.isCancelled else { return }
             if KMAIFailureMessage.needsGuestStart(failure) {
                 pendingSuggestionKey = key
                 needsGuestStart = true
@@ -205,8 +248,10 @@ final class KMMoneyForwardModel {
                 return
             }
             let guest = await api?.isGuest() ?? false
+            guard draftRevision == revision, !Task.isCancelled else { return }
             statusMessage = KMAIFailureMessage.message(failure, isGuest: guest)
         } catch {
+            guard draftRevision == revision, !Task.isCancelled else { return }
             statusMessage = "候補を確認できませんでした。手で選んでください。"
         }
     }
@@ -214,6 +259,7 @@ final class KMMoneyForwardModel {
     /// Creates the guest session behind the dialog, then repeats the suggestion the person asked for.
     func confirmGuestStart() async {
         guard !startingGuest, needsGuestStart else { return }
+        let revision = draftRevision
         startingGuest = true
         defer { startingGuest = false }
         #if DEBUG
@@ -222,22 +268,22 @@ final class KMMoneyForwardModel {
         #endif
         do {
             try await workerClient().createNativeGuest()
-            guard needsGuestStart else { return }
+            guard needsGuestStart, draftRevision == revision else { return }
             needsGuestStart = false
             if let key = pendingSuggestionKey {
                 pendingSuggestionKey = nil
                 // Closing KMGuestStartDialog cancels its `.task`, so run the category suggestion in a model-owned
                 // task (`suggestionTask`) that survives dialog dismissal.
-                let task = Task { await self.suggestCategory(for: key) }
+                let task: Task<Void, Never> = Task { [weak self] in await self?.suggestCategory(for: key) }
                 suggestionTask = task
                 await task.value
             }
         } catch let failure as KMAPIError {
-            guard needsGuestStart else { return }
+            guard needsGuestStart, draftRevision == revision else { return }
             needsGuestStart = false; pendingSuggestionKey = nil
             statusMessage = KMAIFailureMessage.message(failure)
         } catch {
-            guard needsGuestStart else { return }
+            guard needsGuestStart, draftRevision == revision else { return }
             needsGuestStart = false; pendingSuggestionKey = nil
             statusMessage = "AI機能を準備できませんでした。手で選んでください。"
         }
@@ -257,8 +303,9 @@ final class KMMoneyForwardModel {
     }
 
     func preview(_ repositories: KMRepositories?) async {
-        guard let repositories, let parsed, validateNewNames() else { return }
+        guard !isBusy, let repositories, let parsed, validateNewNames() else { return }
         isBusy = true
+        defer { isBusy = false }
         error = nil
         do {
             let values = try await repositories.statements.previewMoneyForward(
@@ -271,13 +318,13 @@ final class KMMoneyForwardModel {
         } catch let failure {
             self.error = failure.localizedDescription
         }
-        isBusy = false
     }
 
     func confirm(_ repositories: KMRepositories?) async {
-        guard let repositories, let parsed, let summary, summary.canImport else { return }
+        guard !isBusy, let repositories, let parsed, let summary, summary.canImport else { return }
         guard validateNewNames() else { return }
         isBusy = true
+        defer { isBusy = false }
         error = nil
         statusMessage = "取引をこの端末に登録しています…"
         do {
@@ -299,12 +346,12 @@ final class KMMoneyForwardModel {
             self.error = failure.localizedDescription
             statusMessage = nil
         }
-        isBusy = false
     }
 
     func undo(_ value: KMMoneyForwardBatch, repositories: KMRepositories?) async {
-        guard let repositories else { return }
+        guard !isBusy, let repositories else { return }
         isBusy = true
+        defer { isBusy = false }
         error = nil
         do {
             try await repositories.statements.undoMoneyForward(id: value.id, at: repositories.referenceDate)
@@ -318,10 +365,10 @@ final class KMMoneyForwardModel {
             self.error = failure.localizedDescription
             statusMessage = KMMoneyForwardPresentation.undoFailureMessage
         }
-        isBusy = false
     }
 
     func backToMapping() {
+        guard !isBusy else { return }
         phase = .mapping
         summary = nil
         previews = []
@@ -329,6 +376,7 @@ final class KMMoneyForwardModel {
     }
 
     func reset() {
+        guard !isBusy || isSuggesting else { return }
         resetDraft()
         phase = .select
         error = nil
@@ -361,7 +409,8 @@ final class KMMoneyForwardModel {
         excludedRowCount = 0
         rowErrorCount = 0
         batchId = UUID().uuidString
-        suggestions = [:]; pendingSuggestionKey = nil; needsGuestStart = false
+        suggestions = [:]
+        cancelPendingTasks()
     }
 
     private func validateNewNames() -> Bool {
