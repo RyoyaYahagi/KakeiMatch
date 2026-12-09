@@ -959,6 +959,115 @@ struct KMReceiptRedactionTests {
         #expect(unexpanded.maxY * CGFloat(height) <= 60.0 + 0.01)
     }
 
+    @Test(arguments: [
+        ("お問い合わせ 06-  1234-5678", "06-  1234-5678"),
+        ("お問い合わせ 06- 12345678", "06- 12345678"),
+        ("お問い合わせ 0120-123-456", "0120-123-456"),
+        ("お問い合わせ 0120 123 456", "0120 123 456"),
+        ("お問い合わせ 0120(123)456", "0120(123)456"),
+        ("お問い合わせ (0120)123-456", "(0120)123-456"),
+        ("お問い合わせ 0570-000-123", "0570-000-123"),
+        ("お問い合わせ +81 45-123-4567", "+81 45-123-4567"),
+        ("お問い合わせ +81 90 1234 5678", "+81 90 1234 5678"),
+        ("お問い合わせ +81(0)3-1234-5678", "+81(0)3-1234-5678"),
+        ("お問い合わせ +81-120-123-456", "+81-120-123-456"),
+        ("お問い合わせ 03~1234~5678", "03~1234~5678"),
+        ("お問い合わせ 03〜1234〜5678", "03〜1234〜5678"),
+        ("お問い合わせ 03.1234.5678", "03.1234.5678"),
+        ("お問い合わせ 03・1234・5678", "03・1234・5678"),
+        ("お問い合わせ 03_1234_5678", "03_1234_5678"),
+        ("お問い合わせ 06:1234-5678", "06:1234-5678"),
+    ])
+    func phoneFormatsTollFreeInternationalAndSeparatorsAreFullyMasked(_ line: String, _ target: String) {
+        let ranges = KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false)
+        let masked = Self.maskedOffsets(ranges, in: line)
+        #expect(Self.offsets(of: target, in: line).allSatisfy(masked.contains))
+        #expect(Self.offsets(of: "お問い合わせ", in: line).allSatisfy { !masked.contains($0) })
+    }
+
+    @Test(arguments: [
+        "2026.12.09",
+        "08.12.2026",
+        "08-12-2026",
+        "10:00〜18:00",
+        "100〜2000円",
+        "値引 −100",
+        "0.1234",
+        "012-345-678",
+        "電話注文 1234",
+        "HOTEL: 1234",
+    ])
+    func expandedPhonePatternsPreserveNonPhoneDatesPricesAndWords(_ line: String) {
+        #expect(KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false).isEmpty)
+    }
+
+    @Test
+    func splitPhoneAreaCodePrefixIsNotLeftUnmasked() {
+        let imageSize = CGSize(width: 1000, height: 1000)
+
+        // Gap > 1.35 * charHeightPx (60px > 54px) between "06-" and "1234-5678".
+        let head1 = KMOCRLineObservation(text: "06-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.06, height: 0.04))
+        let tail1 = KMOCRLineObservation(text: "1234-5678", confidence: 0.98, boundingBox: CGRect(x: 0.17, y: 0.50, width: 0.18, height: 0.04))
+        let d1 = KMRedactionRules.detectRegions(in: [head1, tail1], imageSize: imageSize)
+        #expect(d1.regions.contains { $0.contains(head1.boundingBox) })
+        #expect(d1.regions.contains { $0.contains(tail1.boundingBox) })
+
+        // Postal-shaped 7-digit tail "123-4567" preceded by "072-".
+        let head2 = KMOCRLineObservation(text: "072-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.08, height: 0.04))
+        let tail2 = KMOCRLineObservation(text: "123-4567", confidence: 0.98, boundingBox: CGRect(x: 0.19, y: 0.50, width: 0.16, height: 0.04))
+        let d2 = KMRedactionRules.detectRegions(in: [head2, tail2], imageSize: imageSize)
+        #expect(d2.regions.contains { $0.contains(head2.boundingBox) })
+        #expect(d2.regions.contains { $0.contains(tail2.boundingBox) })
+
+        // OCR lookalike "O6-" before "1234-5678".
+        let head3 = KMOCRLineObservation(text: "O6-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.06, height: 0.04))
+        let tail3 = KMOCRLineObservation(text: "1234-5678", confidence: 0.98, boundingBox: CGRect(x: 0.13, y: 0.50, width: 0.18, height: 0.04))
+        let d3 = KMRedactionRules.detectRegions(in: [head3, tail3], imageSize: imageSize)
+        #expect(d3.regions.contains { $0.contains(head3.boundingBox) })
+        #expect(d3.regions.contains { $0.contains(tail3.boundingBox) })
+
+        // Split 4-3-3 toll-free number "0120-" + "123-456".
+        let head4 = KMOCRLineObservation(text: "0120-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.10, height: 0.04))
+        let tail4 = KMOCRLineObservation(text: "123-456", confidence: 0.98, boundingBox: CGRect(x: 0.16, y: 0.50, width: 0.14, height: 0.04))
+        let d4 = KMRedactionRules.detectRegions(in: [head4, tail4], imageSize: imageSize)
+        #expect(d4.regions.contains { $0.contains(head4.boundingBox) })
+        #expect(d4.regions.contains { $0.contains(tail4.boundingBox) })
+    }
+
+    @Test
+    func phoneOnLongLineClampsFlushEdgeAndRecognizesFaxAndDenwaLabels() {
+        let imageSize = CGSize(width: 1000, height: 1000)
+
+        // Long mixed line (< 60% phone): Vision trims the right edge of boxForRange, yet flush endIndex clamps to obs.boundingBox.maxX.
+        let lineText = "スーパーマーケット 大阪駅前店 電話 06-1234-5678"
+        let lineBox = CGRect(x: 0.05, y: 0.50, width: 0.85, height: 0.04)
+        let obs = KMOCRLineObservation(
+            text: lineText,
+            confidence: 0.98,
+            boundingBox: lineBox,
+            boxForRange: { range in
+                let sub = String(lineText[range])
+                if sub == "06-1234-5678" { return CGRect(x: 0.60, y: 0.50, width: 0.25, height: 0.04) }
+                if sub == "電話" { return CGRect(x: 0.48, y: 0.50, width: 0.08, height: 0.04) }
+                return nil
+            }
+        )
+        let detection = KMRedactionRules.detectRegions(in: [obs], imageSize: imageSize)
+        #expect(detection.regionRules.contains(.labelSameLine))
+        #expect(detection.regions.contains { $0.maxX >= lineBox.maxX - 0.001 })
+
+        // Space-separated 電話, FAX, ☎, and フリーダイヤル labels bind their values.
+        for sample in [
+            "〇〇スーパー FAX 06-1234-5679",
+            "☎ 0120 123 456",
+            "フリーダイヤル 0120-123-456",
+        ] {
+            let lineObs = KMOCRLineObservation(text: sample, confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.80, height: 0.04))
+            let result = KMRedactionRules.detectRegions(in: [lineObs], imageSize: imageSize)
+            #expect(result.regionRules.contains(.labelSameLine), "expected label binding for \(sample)")
+        }
+    }
+
     private static func makeSyntheticJPEG(width: Int, height: Int, draw: (CGContext) -> Void) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try #require(CGContext(
