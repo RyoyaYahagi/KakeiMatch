@@ -147,6 +147,9 @@ enum KMRedactionRules {
         (#"(?<!\d)(?<!\d-)(\d{2,4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})(?!\d)(?!-\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
         (#"(\d{2,4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
         (#"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{2,4})(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...12), (2, 1...31)]),
+        // Protect 4-digit-year DMY/MDY dates delimited by `.` or `-` (e.g. 08.12.2026) so digits8To11 does not mask them.
+        (#"(?<!\d)(?<!\d[.-])(\d{1,2})\s*([/.-])\s*(\d{1,2})\s*\2\s*(?:19|20)\d{2}(?!\d)(?![.-]\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...12), (3, 1...31)]),
+        (#"(?<!\d)(?<!\d[.-])(\d{1,2})\s*([/.-])\s*(\d{1,2})\s*\2\s*(?:19|20)\d{2}(?!\d)(?![.-]\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...31), (3, 1...12)]),
         (#"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)"#, [(1, 0...29), (2, 0...59), (3, 0...59)]),
         // A date written right against its time ("2026-12-0118:02"): the date is taken out, the time has four digits left.
         (#"(?<!\d)(\d{2,4})[/.-](\d{1,2})[/.-](\d{1,2})(?=\d{1,2}:\d{2})"#, [(2, 1...12), (3, 1...31)]),
@@ -156,6 +159,7 @@ enum KMRedactionRules {
     private static let protectedPatterns = [
         #"(?i)(?<!\d)(?<!\d-)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)(?!-\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?i)(?<!\d)\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
+        #"(?i)(?<!\d)(?<!\d[.-])(?:(?:0?[1-9]|1[0-2])\s*([/.-])\s*(?:0?[1-9]|[12]\d|3[01])\s*\1|(?:0?[1-9]|[12]\d|3[01])\s*([/.-])\s*(?:0?[1-9]|1[0-2])\s*\2)\s*(?:19|20)\d{2}(?!\d)(?![.-]\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?:令和|平成|昭和|[RHS])\s*\d{1,2}\s*[./年]\s*\d{1,2}\s*[./月]\s*\d{1,2}日?(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?<!\d)\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)"#,
@@ -642,22 +646,32 @@ enum KMRedactionRules {
             }
         }
 
-        // 1D barcode HRI digits: cover digit-only tokens within 1.5 lines above/below a 1D barcode
-        // whose horizontal span overlaps the symbol, regardless of digit count.
+        // 1D barcode HRI tokens: cover numeric/framed HRI tokens adjacent to horizontal or vertical 1D barcodes
+        // (including JAN-13 leading digits printed just outside the left guard bar).
         if !linearBarcodes.isEmpty {
             for lineIdx in visualLines.indices {
                 let line = visualLines[lineIdx]
                 for (tIdx, token) in line.tokens.enumerated() {
                     if maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx)) { continue }
                     if (allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
-                    guard !token.normalizedText.isEmpty,
-                          token.normalizedText.allSatisfy({ $0.isASCII && $0.isNumber }) else { continue }
+                    if (allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) }) { continue }
+                    guard isBarcodeHRIToken(token.normalizedText) else { continue }
                     let lineHeight = max(line.height, token.rect.height)
                     let nearBarcode = linearBarcodes.contains { barcode in
-                        let horizOverlap = min(barcode.maxX, token.rect.maxX) - max(barcode.minX, token.rect.minX)
-                        guard horizOverlap > 0 else { return false }
-                        let verticalGap = max(0, max(barcode.minY - token.rect.maxY, token.rect.minY - barcode.maxY))
-                        return verticalGap <= 1.5 * lineHeight
+                        if barcode.width * width >= barcode.height * height {
+                            let horizMargin = 0.08 * barcode.width
+                            let horizOverlap = min(barcode.maxX + horizMargin, token.rect.maxX) - max(barcode.minX - horizMargin, token.rect.minX)
+                            guard horizOverlap > 0 else { return false }
+                            let verticalGap = max(0, max(barcode.minY - token.rect.maxY, token.rect.minY - barcode.maxY))
+                            return verticalGap <= 1.5 * lineHeight
+                        } else {
+                            let vertMargin = 0.08 * barcode.height
+                            let vertOverlap = min(barcode.maxY + vertMargin, token.rect.maxY) - max(barcode.minY - vertMargin, token.rect.minY)
+                            guard vertOverlap > 0 else { return false }
+                            let horizGapPx = max(0, max(barcode.minX - token.rect.maxX, token.rect.minX - barcode.maxX)) * width
+                            let charSizePx = max(token.rect.width * width, lineHeight * height)
+                            return horizGapPx <= 1.5 * charSizePx
+                        }
                     }
                     if nearBarcode {
                         maskToken(lineIdx, tIdx, rule: .barcodeDigits)
@@ -891,7 +905,7 @@ enum KMRedactionRules {
         return (isExpiry, remainderCount)
     }
 
-    private static let digitGroupPattern = #"^\(?\d+(?:-\d+)*\)?(?:-\d+)*$"#
+    private static let digitGroupPattern = #"^\(?\d+(?:-\d+)*(?:\)(?:-\d+)*)?$"#
 
     /// Index of the last digit-only word that continues a value without a column break ("会員番号:1234 5678").
     private static func trailingDigitGroupEnd(in tokens: [Token], after valueIdx: Int) -> Int {
@@ -1339,6 +1353,16 @@ enum KMRedactionRules {
         guard text.count == 4 else { return false }
         let sub = applyLookalikesIfNumericHeavy(text)
         return sub.count == 4 && sub.allSatisfy(\.isNumber)
+    }
+
+    /// Accepts pure ASCII digits (including 1-digit JAN prefixes) or framed/hyphenated HRI tokens (Code 39, NW-7, GS1).
+    private static func isBarcodeHRIToken(_ text: String) -> Bool {
+        guard !text.isEmpty, text.allSatisfy(\.isASCII) else { return false }
+        let substituted = applyLookalikesIfNumericHeavy(text)
+        if substituted.allSatisfy(\.isNumber) { return true }
+        let allowedFraming = "*()-ABCDabcd"
+        guard substituted.allSatisfy({ $0.isNumber || allowedFraming.contains($0) }) else { return false }
+        return substituted.filter(\.isNumber).count >= 4
     }
 
     private static func containsLabelBrandOrMask(_ line: VisualLine, labelMatches: [LabelMatch]) -> Bool {

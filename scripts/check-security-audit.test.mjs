@@ -125,3 +125,80 @@ test('npm range comparison follows prerelease ordering and excludes prereleases 
   const prereleaseBound = parseAuditReport('worker-all', boundedReport, prereleaseLock);
   assert.deepEqual(prereleaseBound.findings.map(finding => finding.version), ['7.0.0-beta.2', '7.0.0-beta.1']);
 });
+
+test('npm audit v2 propagated nodes whose via only references existing vulnerabilities do not cause operational errors', () => {
+  const transitiveLock = { packages: {
+    ...lock.packages,
+    'node_modules/wrapper': { version: '1.0.0' },
+    'node_modules/app-dep': { version: '2.0.0' },
+  } };
+  const transitiveReport = {
+    vulnerabilities: {
+      vitest: {
+        severity: 'high',
+        via: [{ name: 'vitest', severity: 'high', range: '<3.2.6', url: 'https://github.com/advisories/GHSA-5xrq-8626-4rwp' }],
+        nodes: ['node_modules/vitest'],
+      },
+      wrapper: { severity: 'high', via: ['vitest'], nodes: ['node_modules/wrapper'] },
+      'app-dep': { severity: 'high', via: ['wrapper'], nodes: ['node_modules/app-dep'] },
+    },
+    metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 3, critical: 0, total: 3 } },
+  };
+  const input = { ...reports(), 'worker-prod': transitiveReport };
+  const result = evaluateAudits({
+    reports: input,
+    statuses: { ...statuses(), 'worker-prod': 1 },
+    baseline: baseline([known]),
+    packageLock: transitiveLock,
+    today: '2026-10-04',
+  });
+  assert.equal(result.passed, true);
+  assert.deepEqual(result.operationalErrors, []);
+  assert.equal(result.reviewed.length, 1);
+  assert.equal(result.reviewed[0].package, 'vitest');
+  assert.equal(result.newHighCritical.length, 0);
+});
+
+test('npm audit v2 high/critical vulnerabilities with empty, missing, self, or prototype via references fail closed', () => {
+  const baseVulns = {
+    vitest: {
+      severity: 'high',
+      via: [{ name: 'vitest', severity: 'high', range: '<3.2.6', url: 'https://github.com/advisories/GHSA-5xrq-8626-4rwp' }],
+      nodes: ['node_modules/vitest'],
+    },
+  };
+  const metadata = { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 2, critical: 0, total: 2 } };
+  for (const [label, via] of [
+    ['empty via', []],
+    ['missing target', ['missing-pkg']],
+    ['partially missing target', ['vitest', 'missing-pkg']],
+    ['self reference', ['wrapper']],
+    ['prototype property', ['toString']],
+  ]) {
+    const report = {
+      vulnerabilities: {
+        ...baseVulns,
+        wrapper: { severity: 'high', via, nodes: ['node_modules/wrapper'] },
+      },
+      metadata,
+    };
+    assert.throws(
+      () => parseAuditReport('worker-prod', report, lock),
+      /has no identified high-severity advisory/,
+      label,
+    );
+  }
+
+  const cycleReport = {
+    vulnerabilities: {
+      a: { severity: 'high', via: ['b'], nodes: ['node_modules/a'] },
+      b: { severity: 'high', via: ['a'], nodes: ['node_modules/b'] },
+    },
+    metadata,
+  };
+  assert.throws(
+    () => parseAuditReport('worker-prod', cycleReport, lock),
+    /no identified advisories/,
+    'cycle without any advisory object',
+  );
+});

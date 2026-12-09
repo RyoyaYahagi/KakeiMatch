@@ -108,6 +108,10 @@ export function parseAuditReport(name, report, packageLock) {
     if (!packageLock || typeof packageLock !== 'object') fail(`${name}: package-lock is required to identify reported versions`);
     for (const [packageName, vulnerability] of Object.entries(report.vulnerabilities)) {
       if (!Array.isArray(vulnerability.via) || !Array.isArray(vulnerability.nodes)) fail(`${name}: malformed npm vulnerability for ${packageName}`);
+      // npm audit v2 propagates severity to dependents whose `via` only references other vulnerability entries.
+      const isPropagatedOnly = vulnerability.via.length > 0 &&
+        vulnerability.via.every(item => typeof item === 'string' && item !== packageName && Object.hasOwn(report.vulnerabilities, item));
+      if (isPropagatedOnly) continue;
       const highAdvisories = vulnerability.via.filter(item => item && typeof item === 'object' && HIGH.has(item.severity));
       if (HIGH.has(vulnerability.severity) && highAdvisories.length === 0) fail(`${name}: ${packageName} is high/critical but has no identified high-severity advisory`);
       for (const item of highAdvisories) {
