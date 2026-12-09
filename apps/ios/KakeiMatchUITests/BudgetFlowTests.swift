@@ -57,4 +57,34 @@ final class BudgetFlowTests: XCTestCase {
         XCTAssertTrue(updatedBudget.waitForExistence(timeout: 8))
         app.terminate()
     }
+
+    @MainActor func testBudgetValidationErrorKeepsFormAndAllowsRetry() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-UITestFixture", "empty", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = "light"
+        app.launch()
+
+        let homeBudget = app.buttons["home.budget.setup"]
+        XCTAssertTrue(homeBudget.waitForExistence(timeout: 10))
+        homeBudget.tap()
+
+        let totalField = app.textFields["budget-overall-amount"]
+        let saveButton = app.buttons["budget.save.monthly"]
+        XCTAssertTrue(totalField.waitForExistence(timeout: 5))
+        XCTAssertTrue(saveButton.waitForExistence(timeout: 5))
+
+        // Saving with an empty total triggers a validation error while keeping the form visible.
+        saveButton.tap()
+        XCTAssertTrue(app.staticTexts["budget.error"].waitForExistence(timeout: 5))
+        XCTAssertTrue(totalField.exists)
+        XCTAssertTrue(saveButton.exists)
+
+        totalField.tap()
+        totalField.typeText("90000")
+        saveButton.tap()
+        XCTAssertTrue(app.staticTexts["予算を保存しました。"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["budget.error"].exists)
+        app.terminate()
+    }
 }

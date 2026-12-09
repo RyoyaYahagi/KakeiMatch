@@ -125,8 +125,8 @@ final class KMReceiptModel {
             return .init(count: 0, text: "カテゴリ別の金額を確認できません")
         }
     }
-    var today: KMDate { KMDate(instant: repositories?.referenceDate ?? Date()) }
-    var now: Date { repositories?.fixtureName == nil ? Date() : repositories!.referenceDate }
+    var today: KMDate { KMDate(instant: repositories?.currentDate ?? Date()) }
+    var now: Date { repositories?.currentDate ?? Date() }
     /// PWA local-ui.ts:read — the unfinished form, raw text included, saved after a short delay.
     var draftSnapshot: KMReceiptDraft {
         .init(merchant: merchant, purchasedDate: date, purchasedTime: time.isEmpty ? nil : time,

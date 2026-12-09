@@ -15,32 +15,39 @@ import SwiftUI
     let payroll: any PayrollRepository
     let categoryLearning: any CategoryLearningRepository
     let settings: any SettingsRepository
-    /// UI uses this instant for fixture month/day labels instead of Date.now.
+    /// Fixed reference instant for UI fixtures; production screens should read `currentDate`.
     let referenceDate: Date
     let fixtureName: String?
     /// Backup UI/sync coordinator uses the same profile boundary, not an independent database.
     let localStore: KMSQLiteStore?
+    private let clock: () -> Date
+
+    /// Live current instant in production so day/month rollovers stay accurate, or `referenceDate` in fixture runs.
+    var currentDate: Date { fixtureName != nil ? referenceDate : clock() }
 
     init(transactions: any TransactionRepository, accounts: any AccountRepository, categories: any CategoryRepository,
          payees: any PayeeRepository, receipts: any ReceiptRepository, statements: any StatementRepository,
          reconciliation: any ReconciliationRepository, budgets: any BudgetRepository, recurring: any RecurringRepository,
          payroll: any PayrollRepository, categoryLearning: any CategoryLearningRepository, settings: any SettingsRepository,
-         referenceDate: Date = Date(), fixtureName: String? = nil, localStore: KMSQLiteStore? = nil) {
+         referenceDate: Date = Date(), fixtureName: String? = nil, localStore: KMSQLiteStore? = nil,
+         clock: @escaping () -> Date = Date.init) {
         self.transactions = transactions; self.accounts = accounts; self.categories = categories; self.payees = payees
         self.receipts = receipts; self.statements = statements; self.reconciliation = reconciliation
         self.budgets = budgets; self.recurring = recurring; self.payroll = payroll
         self.categoryLearning = categoryLearning; self.settings = settings
         self.referenceDate = referenceDate; self.fixtureName = fixtureName; self.localStore = localStore
+        self.clock = clock
     }
-    convenience init(persistent store: KMSQLiteStore) {
+    convenience init(persistent store: KMSQLiteStore, clock: @escaping () -> Date = Date.init) {
         self.init(transactions: store, accounts: store, categories: store, payees: store, receipts: store, statements: store,
             reconciliation: store, budgets: store, recurring: store, payroll: store, categoryLearning: store, settings: store,
-            localStore: store)
+            localStore: store, clock: clock)
     }
-    convenience init(inMemory store: KMInMemoryStore, referenceDate: Date = Date(), fixtureName: String? = nil) {
+    convenience init(inMemory store: KMInMemoryStore, referenceDate: Date = Date(), fixtureName: String? = nil,
+                     clock: @escaping () -> Date = Date.init) {
         self.init(transactions: store, accounts: store, categories: store, payees: store, receipts: store, statements: store,
             reconciliation: store, budgets: store, recurring: store, payroll: store, categoryLearning: store, settings: store,
-            referenceDate: referenceDate, fixtureName: fixtureName)
+            referenceDate: referenceDate, fixtureName: fixtureName, clock: clock)
     }
 }
 

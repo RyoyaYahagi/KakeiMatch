@@ -86,7 +86,7 @@ final class KMPayrollModel {
         do {
             let allCategories = try await repositories.categories.categories(includeHidden: false)
             categories = allCategories.filter(\.isIncome)
-            accounts = try await repositories.accounts.accounts(asOf: KMDate(instant: repositories.referenceDate), includeClosed: false)
+            accounts = try await repositories.accounts.accounts(asOf: KMDate(instant: repositories.currentDate), includeClosed: false)
                 .filter { $0.accountType == .bank }
             let records = try await repositories.payroll.payrollRecords()
             #if DEBUG
@@ -113,7 +113,7 @@ final class KMPayrollModel {
             #endif
             if categoryId.isEmpty { categoryId = categories.first(where: { $0.name == "給与" })?.id ?? "" }
             if accountId.isEmpty, accounts.count == 1 { accountId = accounts[0].id }
-            if paymentDate.isEmpty { paymentDate = KMDate(instant: repositories.referenceDate).rawValue }
+            if paymentDate.isEmpty { paymentDate = KMDate(instant: repositories.currentDate).rawValue }
         } catch {
             self.error = "給与明細を読み込めませんでした。\(error.localizedDescription)"
         }
@@ -322,7 +322,7 @@ final class KMPayrollModel {
                 }
             } catch { self.error = "処理できませんでした。入力を確認して、もう一度お試しください。"; return }
         }
-        let timestamp = repositories.fixtureName == nil ? Date() : repositories.referenceDate
+        let timestamp = repositories.currentDate
         let previousPending = pendingRecord
         let record = previousPending ?? KMPayrollRecord(id: id, actualTransactionId: nil, status: .pending, confirmed: confirmed,
             categoryId: categoryId, accountId: accountId, extractionModel: extractionModel,

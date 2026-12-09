@@ -39,7 +39,7 @@ final class KMBudgetModel {
 
     func save(total: String, breakdown: Bool, allocations: [String: String], repositories: KMRepositories?) async {
         guard let repositories, let settings, let summary else { error = "予算を保存できませんでした。アプリを開き直してください。"; return }
-        isSaving = true; error = nil
+        isSaving = true; error = nil; saved = false
         do {
             let totalYen = try KMBudgetPresentation.parseYen(total, label: "全体予算")
             var amounts: [String: Int] = [:]
@@ -67,7 +67,7 @@ final class KMBudgetModel {
 
     func reset(repositories: KMRepositories?) async {
         guard let repositories, let settings, let summary else { return }
-        isSaving = true; error = nil
+        isSaving = true; error = nil; saved = false
         do {
             let updated: KMMonthlyBudgetSettings
             switch mode {

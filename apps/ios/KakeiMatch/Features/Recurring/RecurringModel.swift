@@ -27,9 +27,10 @@ final class KMRecurringModel {
         }
         var runError: (any Error)?
         do {
-            let today = KMDate(instant: repositories.referenceDate)
+            let now = repositories.currentDate
+            let today = KMDate(instant: now)
             // Preserve the existing household-open behavior: automatically process due dates.
-            try await repositories.recurring.runRecurring(through: today, at: repositories.referenceDate)
+            try await repositories.recurring.runRecurring(through: today, at: now)
         } catch {
             // Keep loading the recurring list even if automatic execution fails, so users can fix or delete schedules.
             runError = error
@@ -59,7 +60,7 @@ final class KMRecurringModel {
             postsTransaction: postsTransaction, nextDate: editing?.nextDate, completed: editing?.completed ?? false, editable: editing?.editable ?? true,
             excludedFromSpending: kind == .expense && excludedFromSpending)
         do {
-            let through = KMDate(instant: repositories.referenceDate)
+            let through = KMDate(instant: repositories.currentDate)
             let plan = try await repositories.recurring.previewRecurringCatchUp(value, through: through)
             if plan.dates.count > 1 {
                 pendingSchedule = value
@@ -75,7 +76,7 @@ final class KMRecurringModel {
 
     func chooseCatchUp(currentMonthOnly: Bool, repositories: KMRepositories?) async {
         guard let repositories, let value = pendingSchedule, let plan = catchUpPrompt else { return }
-        let today = KMDate(instant: repositories.referenceDate)
+        let today = KMDate(instant: repositories.currentDate)
         let dates = currentMonthOnly
             ? KMRecurringScheduleService.currentMonthDates(in: plan, month: today.yearMonth)
             : plan.dates
@@ -100,9 +101,10 @@ final class KMRecurringModel {
         isSaving = true
         error = nil
         do {
-            let today = KMDate(instant: repositories.referenceDate)
+            let now = repositories.currentDate
+            let today = KMDate(instant: now)
             try await repositories.recurring.catchUpRecurring(id: pending.scheduleId, dates: pending.dates,
-                through: today, at: repositories.referenceDate)
+                through: today, at: now)
             retryableCatchUp = nil
             saved = true
             message = "過去分を記録しました。"
@@ -121,7 +123,7 @@ final class KMRecurringModel {
 
     func undoGeneration(id: String, scheduleId: String, repositories: KMRepositories?) async {
         guard let repositories else { error = "過去分を取り消せませんでした。アプリを開き直してください。"; return }
-        let timestamp = repositories.referenceDate
+        let timestamp = repositories.currentDate
         do {
             try await repositories.recurring.undoRecurringGeneration(id: id, dates: nil, at: timestamp)
             await loadGenerations(scheduleId: scheduleId, repositories: repositories)
@@ -136,7 +138,7 @@ final class KMRecurringModel {
     func deleteOccurrences(id: String, dates: [KMDate], scheduleId: String, repositories: KMRepositories?) async {
         guard let repositories else { error = "選択した記録を削除できませんでした。アプリを開き直してください。"; return }
         do {
-            try await repositories.recurring.undoRecurringGeneration(id: id, dates: dates, at: repositories.referenceDate)
+            try await repositories.recurring.undoRecurringGeneration(id: id, dates: dates, at: repositories.currentDate)
             await loadGenerations(scheduleId: scheduleId, repositories: repositories)
             message = "選択した記録を削除しました。"
             error = nil
@@ -151,12 +153,13 @@ final class KMRecurringModel {
 
     private func persist(_ value: KMRecurringTransaction, dates: [KMDate], repositories: KMRepositories) async {
         do {
-            try await repositories.recurring.saveRecurringForCatchUp(value, at: repositories.referenceDate)
+            let now = repositories.currentDate
+            try await repositories.recurring.saveRecurringForCatchUp(value, at: now)
             if !dates.isEmpty {
-                let today = KMDate(instant: repositories.referenceDate)
+                let today = KMDate(instant: now)
                 do {
                     try await repositories.recurring.catchUpRecurring(id: value.id, dates: dates, through: today,
-                        at: repositories.referenceDate)
+                        at: now)
                 } catch {
                     retryableCatchUp = (value.id, dates)
                     self.error = "定期登録は保存しましたが、過去分の記録が保留中です。\(error.localizedDescription)"
@@ -173,7 +176,7 @@ final class KMRecurringModel {
     }
 
     private func reload(_ repositories: KMRepositories) async throws {
-        let today = KMDate(instant: repositories.referenceDate)
+        let today = KMDate(instant: repositories.currentDate)
         schedules = try await repositories.recurring.recurringTransactions()
         accounts = try await repositories.accounts.accounts(asOf: today, includeClosed: false)
         categories = try await repositories.categories.categories(includeHidden: false)
