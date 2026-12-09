@@ -92,8 +92,94 @@ import Testing
         return (record, income)
     }
 
+    @Test func concurrentSaveCallsDuringDuplicateCheckRegisterOnlyOnce() async throws {
+        let category = KMCategory(id: "salary", name: "給与", isIncome: true, groupName: "収入")
+        let account = KMAccount(id: "bank", name: "給与口座", accountType: .bank)
+        let store = KMInMemoryStore(accounts: [account], categories: [category])
+        let gatedPayroll = GatedPayrollRepository(base: store)
+        let repositories = KMRepositories(
+            transactions: store, accounts: store, categories: store, payees: store,
+            receipts: store, statements: store, reconciliation: store, budgets: store,
+            recurring: store, payroll: gatedPayroll, categoryLearning: store, settings: store
+        )
+
+        let model = KMPayrollModel()
+        await model.load(repositories)
+        model.employerName = "架空商事"
+        model.paymentDate = "2026-10-25"
+        model.netPay = "260000"
+        model.categoryId = "salary"
+        model.accountId = "bank"
+        model.reviewed = true
+
+        gatedPayroll.armGate()
+        let first = Task { @MainActor in await model.save() }
+        await gatedPayroll.waitForGateEntry()
+        #expect(model.saving == true)
+
+        let second = Task { @MainActor in await model.save() }
+        await second.value
+
+        gatedPayroll.releaseGate()
+        await first.value
+
+        #expect(model.saved == true)
+        #expect(model.saving == false)
+        #expect(model.error == nil)
+        #expect(gatedPayroll.registerCallCount == 1)
+        #expect(try await store.payrollRecords().count == 1)
+        #expect(try await store.transactions(matching: KMTransactionQuery(limit: nil)).count == 1)
+    }
+
     private func database(_ store: KMSQLiteStore) throws -> KMStoreDatabase {
         try KMStoreDatabase(url: store.directory.appendingPathComponent(try store.profile().current.uuidString)
             .appendingPathComponent("household.sqlite"))
+    }
+}
+
+@MainActor
+private final class GatedPayrollRepository: PayrollRepository {
+    private let base: KMInMemoryStore
+    private var armed = false
+    private var entered = false
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    private var gateContinuation: CheckedContinuation<Void, Never>?
+    private(set) var registerCallCount = 0
+
+    init(base: KMInMemoryStore) { self.base = base }
+
+    func armGate() {
+        armed = true
+        entered = false
+    }
+
+    func waitForGateEntry() async {
+        if entered { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
+
+    func releaseGate() {
+        gateContinuation?.resume()
+        gateContinuation = nil
+    }
+
+    func payrollRecords() async throws -> [KMPayrollRecord] {
+        if armed {
+            armed = false
+            entered = true
+            entryWaiters.forEach { $0.resume() }
+            entryWaiters.removeAll()
+            await withCheckedContinuation { gateContinuation = $0 }
+        }
+        return try await base.payrollRecords()
+    }
+
+    func savePayrollRecord(_ record: KMPayrollRecord) async throws {
+        try await base.savePayrollRecord(record)
+    }
+
+    func registerPayrollRecord(_ record: KMPayrollRecord, income: KMManualTransactionInput) async throws -> KMPayrollRecord {
+        registerCallCount += 1
+        return try await base.registerPayrollRecord(record, income: income)
     }
 }

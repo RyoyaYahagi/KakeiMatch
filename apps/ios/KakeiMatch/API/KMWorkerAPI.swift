@@ -16,7 +16,7 @@ actor KMWorkerAPI {
     nonisolated let appAttestSupported: Bool
     private var cachedToken: (value: KMAIToken, identity: Identity)?
     private var credentialRevision = 0
-    private var appAttestEnrollment: Task<String, Error>?
+    private var appAttestEnrollment: (revision: Int, task: Task<String, Error>)?
 
     init(configuration: KMAPIConfiguration, session: URLSession? = nil,
          credentials: (any KMCloudCredentialStore)? = nil,
@@ -124,14 +124,18 @@ actor KMWorkerAPI {
     /// Generates at most one App Attest key per host. Concurrent calls share the same enrollment.
     func ensureNativeAttested() async throws -> String {
         let revision = credentialRevision
-        if let appAttestEnrollment {
-            let keyID = try await appAttestEnrollment.value
+        if let current = appAttestEnrollment, current.revision == revision {
+            let keyID = try await current.task.value
             try requireCredentialRevision(revision)
             return keyID
         }
         let enrollment = Task { try await self.loadOrEnrollNativeAttestation(revision: revision) }
-        appAttestEnrollment = enrollment
-        defer { appAttestEnrollment = nil }
+        appAttestEnrollment = (revision: revision, task: enrollment)
+        defer {
+            if appAttestEnrollment?.revision == revision {
+                appAttestEnrollment = nil
+            }
+        }
         let keyID = try await enrollment.value
         try requireCredentialRevision(revision)
         return keyID
@@ -341,7 +345,10 @@ actor KMWorkerAPI {
         let revision = credentialRevision
         let (data, response): (Data, URLResponse)
         do { (data, response) = try await session.data(for: request) }
-        catch { if Task.isCancelled { throw CancellationError() }; throw KMAPIError.network }
+        catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            throw KMAPIError.network
+        }
         try Task.checkCancellation()
         guard revision == credentialRevision else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse, http.url == request.url, data.count <= 1024 * 1024,
@@ -371,7 +378,10 @@ actor KMWorkerAPI {
         let revision = credentialRevision
         let (data, response): (Data, URLResponse)
         do { (data, response) = try await session.data(for: request) }
-        catch { if Task.isCancelled { throw CancellationError() }; throw KMAPIError.network }
+        catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            throw KMAPIError.network
+        }
         try Task.checkCancellation()
         guard revision == credentialRevision else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse, http.url == request.url, data.count <= 1024 * 1024,
@@ -546,6 +556,9 @@ actor KMWorkerAPI {
 
     func clearAccessToken() throws {
         credentialRevision += 1; cachedToken = nil
+        // Drop any in-flight enrollment tied to the old revision so post-logout calls do not join it.
+        appAttestEnrollment?.task.cancel()
+        appAttestEnrollment = nil
         try credentials.write(nil, key: "ai-token")
     }
 

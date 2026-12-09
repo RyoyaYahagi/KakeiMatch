@@ -1,6 +1,19 @@
 import CryptoKit
 import Foundation
 
+/// Hashable mirror of `statementIdentity` so duplicate checks avoid O(N^2) JSON serialization.
+private struct StatementIdentityKey: Hashable, Sendable {
+    let provider: KMStatementProvider
+    let identifier: String
+    let ordinal: Int?
+
+    init(provider: KMStatementProvider, externalId: String?, fingerprint: String, ordinal: Int) {
+        self.provider = provider
+        self.identifier = externalId ?? fingerprint
+        self.ordinal = externalId == nil ? ordinal : nil
+    }
+}
+
 @MainActor extension KMInMemoryStore {
     func importStatement(data: Data, provider: KMStatementProvider, at timestamp: Date) async throws -> KMStatementImportResult {
         try importParsedStatement(KMStatementParser.parse(data: data, provider: provider), data: data, provider: provider, at: timestamp)
@@ -14,25 +27,43 @@ import Foundation
         let old = importValues.first { $0.value.provider == provider && $0.value.fileHash == hash }
         let importId = old?.id ?? UUID().uuidString
         var current = statementValues
+        var identityKeys = Set<StatementIdentityKey>()
+        identityKeys.reserveCapacity(current.count + parsed.transactions.count)
+        var externalById: [String: KMStatementTransaction] = [:]
+        for value in current {
+            identityKeys.insert(StatementIdentityKey(
+                provider: value.provider, externalId: value.externalId,
+                fingerprint: value.sourceFingerprint, ordinal: value.duplicateOrdinal
+            ))
+            if value.provider == provider, let externalId = value.externalId, externalById[externalId] == nil {
+                externalById[externalId] = value
+            }
+        }
         var added = 0, duplicates = parsed.duplicateRowsInFile
         for row in parsed.transactions {
             guard row.provider == provider, row.amountYen > 0, row.duplicateOrdinal > 0 else { throw KMDataError.invalidData("明細の内容を確認してください。") }
             _ = try KMYen.checked(row.amountYen)
-            let external = row.externalId.flatMap { key in current.first { $0.provider == provider && $0.externalId == key } }
+            let external = row.externalId.flatMap { externalById[$0] }
             if let external {
                 guard external.kind == row.kind, external.usedDate == row.usedDate, external.usedTime == row.usedTime,
                       external.merchant == row.merchant, external.amountYen == row.amountYen else {
                     throw KMDataError.invalidData("同じ取引番号に異なる明細が見つかりました。")
                 }
             }
+            let identityKey = StatementIdentityKey(
+                provider: provider, externalId: row.externalId,
+                fingerprint: row.sourceFingerprint, ordinal: row.duplicateOrdinal
+            )
+            if identityKeys.contains(identityKey) || external != nil { duplicates += 1; continue }
             let key = try Self.statementIdentity(provider: provider, externalId: row.externalId, fingerprint: row.sourceFingerprint, ordinal: row.duplicateOrdinal)
-            let existing = try current.contains { value in
-                try Self.statementIdentity(provider: value.provider, externalId: value.externalId, fingerprint: value.sourceFingerprint, ordinal: value.duplicateOrdinal) == key
-            }
-            if existing || external != nil { duplicates += 1; continue }
-            current.append(.init(id: Self.sha256(key), importId: importId, provider: provider, externalId: row.externalId,
+            let transaction = KMStatementTransaction(id: Self.sha256(key), importId: importId, provider: provider, externalId: row.externalId,
                 kind: row.kind, usedDate: row.usedDate, usedTime: row.usedTime, postedDate: row.postedDate, merchant: row.merchant,
-                amountYen: row.amountYen, paymentMethod: row.paymentMethod, sourceFingerprint: row.sourceFingerprint, duplicateOrdinal: row.duplicateOrdinal))
+                amountYen: row.amountYen, paymentMethod: row.paymentMethod, sourceFingerprint: row.sourceFingerprint, duplicateOrdinal: row.duplicateOrdinal)
+            current.append(transaction)
+            identityKeys.insert(identityKey)
+            if let externalId = transaction.externalId, externalById[externalId] == nil {
+                externalById[externalId] = transaction
+            }
             added += 1
         }
         let reviews = parsed.needsReviewRows.map { KMStatementImport.NeedsReviewRow(rowNumber: $0.rowNumber, reason: $0.reason) }

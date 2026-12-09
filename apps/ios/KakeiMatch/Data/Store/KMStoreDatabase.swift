@@ -6,6 +6,8 @@ import Foundation
     let sql: KMSQLite
     /// Revision read by the latest `load()`; `save` compares it unless the caller passes one.
     private(set) var loadedRevision: Int?
+    /// Number of `BEGIN IMMEDIATE` migration transactions entered on init; a test pins already-migrated opens skip it.
+    private(set) var statementProviderMigrationTransactionCountForTesting = 0
     init(url: URL) throws {
         sql = try KMSQLite(url: url)
         let version = try sql.rows("PRAGMA user_version").first?.int("user_version") ?? -1
@@ -69,8 +71,12 @@ import Foundation
     /// One-time, flag-guarded (`KMAppSettings.statementProviderDefaultMigrated`, no schema bump). Fills an unset
     /// `statementProvider` of known credit card accounts from the account name; never overwrites a stored value.
     private func migrateStatementProviderDefaults() throws {
+        // Avoid acquiring a BEGIN IMMEDIATE write lock on every connection open once migrated.
+        // A missing or malformed settings row is reported by `load()`, not by this migration.
+        guard let initial = (try? values("settings", KMAppSettings.self))?.first, !initial.statementProviderDefaultMigrated else { return }
         try sql.transaction {
-            // A missing or malformed settings row is reported by `load()`, not by this migration.
+            statementProviderMigrationTransactionCountForTesting += 1
+            // Re-check inside the write transaction so concurrent openers cannot migrate twice.
             guard var settings = (try? values("settings", KMAppSettings.self))?.first, !settings.statementProviderDefaultMigrated else { return }
             let result = KMStatementProviderDefaults.applyingBulkDefaults(to: try values("accounts", KMAccount.self))
             if !result.changedIds.isEmpty {

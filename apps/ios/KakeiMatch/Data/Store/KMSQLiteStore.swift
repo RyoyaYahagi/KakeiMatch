@@ -48,6 +48,8 @@ import Foundation
     }
     /// Bytes of image payload the published snapshot keeps in memory; a test pins that it does not retain saved images.
     var cachedImageByteCountForTesting: Int { cachedStore?.imageValues.values.reduce(0) { $0 + $1.count } ?? 0 }
+    /// Number of SQLite connections opened by this store; a test pins that read-only lookups reuse `cachedDatabase`.
+    private(set) var databaseOpenCountForTesting = 0
     func profile() throws -> ProfilePointer { try KMJSON.decoder().decode(ProfilePointer.self, from: Data(contentsOf: pointerURL)) }
     private func profileDirectory(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString, isDirectory: true) }
     private func publish(_ pointer: ProfilePointer) throws {
@@ -56,7 +58,19 @@ import Foundation
     private func database(profileId: UUID? = nil) throws -> KMStoreDatabase {
         let path = profileDirectory(try profileId ?? profile().current).appendingPathComponent("household.sqlite")
         guard FileManager.default.fileExists(atPath: path.path) else { throw KMDataError.notFound("有効な家計簿がありません。保存済みデータを削除しないでください。") }
-        return try KMStoreDatabase(url: path)
+        let db = try KMStoreDatabase(url: path)
+        databaseOpenCountForTesting += 1
+        return db
+    }
+    /// Reuse the open connection for the active profile so read-only lookups avoid reopening SQLite on every call.
+    private func activeDatabase(profileId: UUID? = nil) throws -> KMStoreDatabase {
+        let targetId = try profileId ?? profile().current
+        if let db = cachedDatabase, cachedProfileId == targetId { return db }
+        let db = try database(profileId: targetId)
+        if cachedProfileId != targetId { discardCache() }
+        cachedProfileId = targetId
+        cachedDatabase = db
+        return db
     }
     /// MainActor already serializes synchronous work, but an `await` inside an operation can hand
     /// the actor to another scene. The queue keeps that second scene waiting in arrival order.
@@ -75,7 +89,7 @@ import Foundation
             if try db.revision() == revision { return (db, store, revision) }
             discardCache()
         }
-        let db = try database(profileId: profileId), store = try db.load()
+        let db = try activeDatabase(profileId: profileId), store = try db.load()
         guard let revision = db.loadedRevision else { throw KMDataError.invalidData("端末DBの世代番号を確認できません。") }
         cachedProfileId = profileId; cachedDatabase = db; cachedStore = store; cachedRevision = revision
         return (db, store, revision)
@@ -239,10 +253,10 @@ import Foundation
         }
     }
     /// CSVs and images are accessible by portable blob ID, never by an archive-supplied filesystem path.
-    func originalArtifact(id: String) throws -> Data? { try database().original(id) }
+    func originalArtifact(id: String) throws -> Data? { try activeDatabase().original(id) }
     /// Read-only import provenance for later service projections; NOT the current edited household/export.
     func importedRecords() throws -> [KMPortableRecord] {
-        let db = try database()
+        let db = try activeDatabase()
         guard let manifest = try db.provenance("manifest.json"), let local = try db.provenance("local-data.json") else { return [] }
         return try KMBackupSchema.validate(manifest: manifest, local: local).1
     }
@@ -367,7 +381,7 @@ import Foundation
     func saveReceipt(_ receipt: KMReceipt) async throws { try await access(true) { try await $0.saveReceipt(receipt) } }
     /// Images are read by portable blob ID on demand; the published snapshot holds IDs only.
     func receiptImage(blobId: String) async throws -> Data? {
-        try await serialized { try database().original(blobId) }
+        try await serialized { try activeDatabase().original(blobId) }
     }
     func saveReceiptImage(data: Data, contentType: String, replacingReceiptId: String?, at timestamp: Date) async throws -> KMReceipt {
         try await access(true) { try await $0.saveReceiptImage(data: data, contentType: contentType, replacingReceiptId: replacingReceiptId, at: timestamp) }

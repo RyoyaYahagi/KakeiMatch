@@ -681,6 +681,126 @@ function putCacheEntry(key: string, entry: CacheEntry, nowMs: number): void {
   ocspGoodCache.set(key, entry);
 }
 
+async function readBoundedResponseBytes(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const contentLengthHeader = response.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const parsedLength = Number(contentLengthHeader);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new StoreKitOcspFetchError('ocsp_invalid_response');
+    }
+  }
+
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buf = await response.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > maxBytes) {
+      throw new StoreKitOcspFetchError('ocsp_invalid_response');
+    }
+    return new Uint8Array(buf);
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  let abortReject: ((reason?: unknown) => void) | null = null;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    abortReject = reject;
+  });
+  const onAbort = () => {
+    abortReject?.(new StoreKitOcspFetchError('ocsp_timeout'));
+    void reader.cancel().catch(() => undefined);
+  };
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await Promise.race([reader.read(), abortPromise]);
+      if (signal.aborted) {
+        throw new StoreKitOcspFetchError('ocsp_timeout');
+      }
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new StoreKitOcspFetchError('ocsp_invalid_response');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
+
+  if (totalBytes === 0) {
+    throw new StoreKitOcspFetchError('ocsp_invalid_response');
+  }
+  const out = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function fetchOcspResponseBytes(
+  fetchFn: typeof fetch,
+  url: string,
+  requestDer: Uint8Array,
+  timeoutMs: number,
+): Promise<Uint8Array> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  // Keep the timeout active through body streaming so stalled bodies cannot hang verification.
+  try {
+    let response: Response;
+    try {
+      response = await fetchFn(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/ocsp-request',
+          Accept: 'application/ocsp-response',
+        },
+        body: toArrayBuffer(requestDer),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        throw new StoreKitOcspFetchError('ocsp_timeout');
+      }
+      throw new StoreKitOcspFetchError('ocsp_fetch_failed');
+    }
+
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new StoreKitOcspFetchError('ocsp_http_error');
+    }
+
+    try {
+      return await readBoundedResponseBytes(response, OCSP_MAX_RESPONSE_BYTES, controller.signal);
+    } catch (error) {
+      if (error instanceof StoreKitOcspFetchError) throw error;
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        throw new StoreKitOcspFetchError('ocsp_timeout');
+      }
+      throw new StoreKitOcspFetchError('ocsp_fetch_failed');
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Checks a single certificate's revocation status via OCSP against its issuer.
  */
@@ -714,52 +834,55 @@ export async function checkCertificateOcsp(
     throw new StoreKitOcspFetchError('ocsp_missing_url');
   }
 
-  const requestDer = await buildOcspRequestDer(cert, issuer, 'SHA-256');
   const fetchFn = options.fetch ?? globalThis.fetch;
   if (typeof fetchFn !== 'function') {
     throw new StoreKitOcspFetchError('ocsp_fetch_failed');
   }
   const timeoutMs = options.timeoutMs ?? DEFAULT_OCSP_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  let response: Response;
-  try {
-    response = await fetchFn(urls[0], {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/ocsp-request',
-        Accept: 'application/ocsp-response',
-      },
-      body: toArrayBuffer(requestDer),
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
-      throw new StoreKitOcspFetchError('ocsp_timeout');
+  // Build SHA-256 first and lazily build SHA-1 only if a responder rejects SHA-256 (RFC 5019).
+  let sha256RequestDer: Uint8Array | null = null;
+  let sha1RequestDer: Uint8Array | null = null;
+  const getRequestDer = async (hashAlg: 'SHA-256' | 'SHA-1'): Promise<Uint8Array> => {
+    if (hashAlg === 'SHA-256') {
+      sha256RequestDer ??= await buildOcspRequestDer(cert, issuer, 'SHA-256');
+      return sha256RequestDer;
     }
-    throw new StoreKitOcspFetchError('ocsp_fetch_failed');
-  } finally {
-    clearTimeout(timer);
-  }
+    sha1RequestDer ??= await buildOcspRequestDer(cert, issuer, 'SHA-1');
+    return sha1RequestDer;
+  };
 
-  if (!response.ok) {
-    throw new StoreKitOcspFetchError('ocsp_http_error');
-  }
+  let verified: { status: 'good'; thisUpdate: Date; nextUpdate: Date | null } | null = null;
+  let lastError: StoreKitOcspFetchError | null = null;
 
-  let responseBytes: Uint8Array;
-  try {
-    const buf = await response.arrayBuffer();
-    if (buf.byteLength === 0 || buf.byteLength > OCSP_MAX_RESPONSE_BYTES) {
-      throw new StoreKitOcspFetchError('ocsp_invalid_response');
+  for (const url of urls) {
+    for (const hashAlg of ['SHA-256', 'SHA-1'] as const) {
+      const requestDer = await getRequestDer(hashAlg);
+      try {
+        const responseBytes = await fetchOcspResponseBytes(fetchFn, url, requestDer, timeoutMs);
+        verified = await verifyOcspResponseDer(responseBytes, cert, issuer, now);
+        break;
+      } catch (error) {
+        if (error instanceof StoreKitOcspRevokedError) {
+          throw error;
+        }
+        const fetchErr =
+          error instanceof StoreKitOcspFetchError
+            ? error
+            : new StoreKitOcspFetchError('ocsp_fetch_failed');
+        lastError = fetchErr;
+        // Skip SHA-1 retry on the same URL when the endpoint itself is unreachable or timed out.
+        if (fetchErr.code === 'ocsp_timeout' || fetchErr.code === 'ocsp_fetch_failed') {
+          break;
+        }
+      }
     }
-    responseBytes = new Uint8Array(buf);
-  } catch (error) {
-    if (error instanceof StoreKitOcspFetchError) throw error;
-    throw new StoreKitOcspFetchError('ocsp_fetch_failed');
+    if (verified) break;
   }
 
-  const verified = await verifyOcspResponseDer(responseBytes, cert, issuer, now);
+  if (!verified) {
+    throw lastError ?? new StoreKitOcspFetchError('ocsp_fetch_failed');
+  }
 
   if (cacheKey) {
     const maxExpiry = nowMs + OCSP_CACHE_TTL_MS;

@@ -69,6 +69,9 @@ struct KMMoneyForwardView: View {
             await model.loadScenarioIfNeeded(repositories)
             #endif
         }
+        .onDisappear {
+            model.cancelPendingTasks()
+        }
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.commaSeparatedText, .plainText],
             allowsMultipleSelection: false) { result in
             switch result {
@@ -243,6 +246,7 @@ struct KMMoneyForwardView: View {
                     Button("別のCSVを選ぶ", action: selectAnotherCSV)
                         .buttonStyle(KMButtonStyle(role: .text))
                         .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit)
+                        .disabled(model.isBusy)
                         .accessibilityIdentifier("moneyforward.selectAnother")
                 case .preview:
                     if let summary = model.summary, summary.canImport {
@@ -253,6 +257,7 @@ struct KMMoneyForwardView: View {
                     Button("対応を変更する") { model.backToMapping() }
                         .buttonStyle(KMButtonStyle(role: .text))
                         .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit)
+                        .disabled(model.isBusy)
                         .accessibilityIdentifier("moneyforward.backToMapping")
                 case .select, .result:
                     EmptyView()
@@ -276,6 +281,7 @@ struct KMMoneyForwardView: View {
             Button("別のCSVを選ぶ", action: selectAnotherCSV)
                 .buttonStyle(KMButtonStyle(role: .secondary))
                 .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit)
+                .disabled(model.isBusy)
                 .accessibilityIdentifier("moneyforward.selectAnother")
         }
     }
@@ -335,7 +341,7 @@ struct KMMoneyForwardView: View {
             }
             if tag == "unresolved" {
                 Button("AIで候補を確認") {
-                    KMNativeAIConsent.shared.request { Task { await model.suggestCategory(for: group.key) } }
+                    KMNativeAIConsent.shared.request { model.startCategorySuggestion(for: group.key) }
                 }
                     .buttonStyle(KMButtonStyle(role: .text))
                     .frame(minHeight: KMLayout.minimumHit, alignment: .leading)
@@ -420,6 +426,7 @@ struct KMMoneyForwardView: View {
             .background(KMColor.surface, in: RoundedRectangle(cornerRadius: KMRadius.md))
             .overlay(RoundedRectangle(cornerRadius: KMRadius.md).stroke(KMColor.borderStrong, lineWidth: 1))
             .foregroundStyle(KMColor.text)
+            .disabled(model.isBusy)
             .accessibilityLabel("CSV \(item.row.rowNumber)行の既存記録との扱い")
             .accessibilityIdentifier(KMMoneyForwardPresentation.stableIdentifier("review", item.importedId))
         }
@@ -499,6 +506,7 @@ struct KMMoneyForwardView: View {
                                 Button("この移行を取り消す") { undoBatch = batch }
                                     .buttonStyle(KMButtonStyle(role: .destructive))
                                     .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit, alignment: .leading)
+                                    .disabled(model.isBusy)
                                     .accessibilityIdentifier("moneyforward.undo.\(batch.id)")
                             }
                         }
