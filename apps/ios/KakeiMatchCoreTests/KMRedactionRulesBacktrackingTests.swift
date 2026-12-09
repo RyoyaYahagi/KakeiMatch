@@ -65,7 +65,7 @@ struct KMRedactionRulesBacktrackingTests {
     /// The other rules (digits, dates, prices, URL, e-mail, phone, name, labels) repeat their own units over long lines; none of them may run away either.
     @Test(arguments: [
         "1", "1 ", "1-", "1,", "1/", "1.", "a", "a.", "a-", ".a", "a@a.", "a.b.", "様", "様 ", "x様 ", "0(", "(0", "(", " ", "-", ":", "#",
-        "会員番号", "Member ", "Card ", "EXP ", "TOTAL ", "合計 ", "http://", "www.", "〒 ", "T 1", "T1", "visa*", "x ", "●", "¥1", "1円", "2個",
+        "会員番号", "Member ", "Card ", "EXP ", "TOTAL ", "合計 ", "http://", "www.", "〒 ", "T 1", "T1", "visa*", "x ", "●", "¥1", "1円", "2個", "0.", "0~", "0・", "0_", "+81 ",
     ])
     func otherRulesFinishOnLongRepeatedUnits(_ unit: String) {
         let text = String(String(repeating: unit, count: 400 / unit.count + 1).prefix(400))

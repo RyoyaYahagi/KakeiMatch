@@ -959,6 +959,229 @@ struct KMReceiptRedactionTests {
         #expect(unexpanded.maxY * CGFloat(height) <= 60.0 + 0.01)
     }
 
+    @Test(arguments: [
+        ("お問い合わせ 06-  1234-5678", "06-  1234-5678"),
+        ("お問い合わせ 06- 12345678", "06- 12345678"),
+        ("お問い合わせ 0120-123-456", "0120-123-456"),
+        ("お問い合わせ 0120 123 456", "0120 123 456"),
+        ("お問い合わせ 0120(123)456", "0120(123)456"),
+        ("お問い合わせ (0120)123-456", "(0120)123-456"),
+        ("お問い合わせ 0570-000-123", "0570-000-123"),
+        ("お問い合わせ +81 45-123-4567", "+81 45-123-4567"),
+        ("お問い合わせ +81 90 1234 5678", "+81 90 1234 5678"),
+        ("お問い合わせ +81(0)3-1234-5678", "+81(0)3-1234-5678"),
+        ("お問い合わせ +81-120-123-456", "+81-120-123-456"),
+        ("お問い合わせ 03~1234~5678", "03~1234~5678"),
+        ("お問い合わせ 03〜1234〜5678", "03〜1234〜5678"),
+        ("お問い合わせ 03.1234.5678", "03.1234.5678"),
+        ("お問い合わせ 03・1234・5678", "03・1234・5678"),
+        ("お問い合わせ 03_1234_5678", "03_1234_5678"),
+        ("お問い合わせ 06:1234-5678", "06:1234-5678"),
+    ])
+    func phoneFormatsTollFreeInternationalAndSeparatorsAreFullyMasked(_ line: String, _ target: String) {
+        let ranges = KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false)
+        let masked = Self.maskedOffsets(ranges, in: line)
+        #expect(Self.offsets(of: target, in: line).allSatisfy(masked.contains))
+        #expect(Self.offsets(of: "お問い合わせ", in: line).allSatisfy { !masked.contains($0) })
+    }
+
+    @Test(arguments: [
+        "2026.12.09",
+        "08.12.2026",
+        "08-12-2026",
+        "10:00〜18:00",
+        "100〜2000円",
+        "値引 −100",
+        "0.1234",
+        "01-23-456",
+        "電話注文 1234",
+        "HOTEL: 1234",
+    ])
+    func expandedPhonePatternsPreserveNonPhoneDatesPricesAndWords(_ line: String) {
+        #expect(KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false).isEmpty)
+    }
+
+    @Test
+    func nineDigitHyphenatedCodeIsRejectedByPhoneRuleAndHandledByDigitBand() {
+        // Standalone 9-digit codes on plain lines are intentionally masked by `.digits8To11`, not `.phone`.
+        let obs = KMOCRLineObservation(
+            text: "012-345-678",
+            confidence: 0.99,
+            boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.25, height: 0.04)
+        )
+        let detection = KMRedactionRules.detectRegions(in: [obs], imageSize: CGSize(width: 1000, height: 1000))
+        #expect(detection.regionRules == [.digits8To11])
+        #expect(KMRedactionRules.ranges(in: "りんご 012-345-678 ¥100", confidence: 0.99, afterLabel: false, lineKind: .item).isEmpty)
+    }
+
+    @Test
+    func splitPhoneAreaCodePrefixIsNotLeftUnmasked() {
+        let imageSize = CGSize(width: 1000, height: 1000)
+
+        // Gap > 1.35 * charHeightPx (60px > 54px) between "06-" and "1234-5678".
+        let head1 = KMOCRLineObservation(text: "06-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.06, height: 0.04))
+        let tail1 = KMOCRLineObservation(text: "1234-5678", confidence: 0.98, boundingBox: CGRect(x: 0.17, y: 0.50, width: 0.18, height: 0.04))
+        let d1 = KMRedactionRules.detectRegions(in: [head1, tail1], imageSize: imageSize)
+        #expect(d1.regions.contains { $0.contains(head1.boundingBox) })
+        #expect(d1.regions.contains { $0.contains(tail1.boundingBox) })
+
+        // Postal-shaped 7-digit tail "123-4567" preceded by "072-".
+        let head2 = KMOCRLineObservation(text: "072-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.08, height: 0.04))
+        let tail2 = KMOCRLineObservation(text: "123-4567", confidence: 0.98, boundingBox: CGRect(x: 0.19, y: 0.50, width: 0.16, height: 0.04))
+        let d2 = KMRedactionRules.detectRegions(in: [head2, tail2], imageSize: imageSize)
+        #expect(d2.regions.contains { $0.contains(head2.boundingBox) })
+        #expect(d2.regions.contains { $0.contains(tail2.boundingBox) })
+
+        // OCR lookalike "O6-" before "1234-5678".
+        let head3 = KMOCRLineObservation(text: "O6-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.06, height: 0.04))
+        let tail3 = KMOCRLineObservation(text: "1234-5678", confidence: 0.98, boundingBox: CGRect(x: 0.13, y: 0.50, width: 0.18, height: 0.04))
+        let d3 = KMRedactionRules.detectRegions(in: [head3, tail3], imageSize: imageSize)
+        #expect(d3.regions.contains { $0.contains(head3.boundingBox) })
+        #expect(d3.regions.contains { $0.contains(tail3.boundingBox) })
+
+        // Split 4-3-3 toll-free number "0120-" + "123-456".
+        let head4 = KMOCRLineObservation(text: "0120-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.10, height: 0.04))
+        let tail4 = KMOCRLineObservation(text: "123-456", confidence: 0.98, boundingBox: CGRect(x: 0.16, y: 0.50, width: 0.14, height: 0.04))
+        let d4 = KMRedactionRules.detectRegions(in: [head4, tail4], imageSize: imageSize)
+        #expect(d4.regions.contains { $0.contains(head4.boundingBox) })
+        #expect(d4.regions.contains { $0.contains(tail4.boundingBox) })
+    }
+
+    @Test
+    func phoneOnLongLineClampsFlushEdgeAndRecognizesFaxAndDenwaLabels() {
+        let imageSize = CGSize(width: 1000, height: 1000)
+
+        // Long mixed line (< 60% phone): Vision trims the right edge of boxForRange, yet flush endIndex clamps to obs.boundingBox.maxX.
+        let lineText = "スーパーマーケット 大阪駅前店 電話 06-1234-5678"
+        let lineBox = CGRect(x: 0.05, y: 0.50, width: 0.85, height: 0.04)
+        let obs = KMOCRLineObservation(
+            text: lineText,
+            confidence: 0.98,
+            boundingBox: lineBox,
+            boxForRange: { range in
+                let sub = String(lineText[range])
+                if sub == "06-1234-5678" { return CGRect(x: 0.60, y: 0.50, width: 0.25, height: 0.04) }
+                if sub == "電話" { return CGRect(x: 0.48, y: 0.50, width: 0.08, height: 0.04) }
+                return nil
+            }
+        )
+        let detection = KMRedactionRules.detectRegions(in: [obs], imageSize: imageSize)
+        #expect(detection.regionRules.contains(.labelSameLine))
+        #expect(detection.regions.contains { $0.maxX >= lineBox.maxX - 0.001 })
+
+        // Space-separated 電話, FAX, ☎, and フリーダイヤル labels bind their values.
+        for sample in [
+            "〇〇スーパー FAX 06-1234-5679",
+            "☎ 0120 123 456",
+            "フリーダイヤル 0120-123-456",
+        ] {
+            let lineObs = KMOCRLineObservation(text: sample, confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.80, height: 0.04))
+            let result = KMRedactionRules.detectRegions(in: [lineObs], imageSize: imageSize)
+            #expect(result.regionRules.contains(.labelSameLine), "expected label binding for \(sample)")
+        }
+    }
+
+    @Test
+    func mergeBarcodeBoxesUnionsPartialAndFullOverlappingDetections() {
+        let partial = CGRect(x: 0.30, y: 0.40, width: 0.20, height: 0.10)
+        let full = CGRect(x: 0.20, y: 0.40, width: 0.40, height: 0.10)
+        let separate = CGRect(x: 0.20, y: 0.10, width: 0.30, height: 0.08)
+
+        let merged = KMVisionRedactor.mergeBarcodeBoxes(
+            [(rect: partial, tag: "full")],
+            with: [(rect: full, tag: "half"), (rect: separate, tag: "half")]
+        )
+        #expect(merged.count == 2)
+        #expect(merged[0].rect.minX <= full.minX + 0.001)
+        #expect(merged[0].rect.maxX >= full.maxX - 0.001)
+        #expect(merged[1].rect == separate)
+    }
+
+    @Test
+    func barcodePaddingUsesVerticalAxesAnd2DSymbolMargin() throws {
+        let width = 600
+        let height = 600
+        let data = try Self.makeSyntheticJPEG(width: width, height: height) { _ in }
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+
+        // Vertical 1D barcode (60x200px): horizontal pad follows bar height (0.35 * 60 = 21px), vertical follows bar array (0.25 * 200 = 50px).
+        let vertical1D = CGRect(x: 270.0 / 600.0, y: 200.0 / 600.0, width: 60.0 / 600.0, height: 200.0 / 600.0)
+        let paddedVertical = try KMVisionRedactor.padded(vertical1D, for: image, defaultCharHeightPx: 20, kind: .barcode1D)
+        #expect(270.0 - paddedVertical.minX * 600.0 >= 21.0 - 0.01)
+        #expect(200.0 - paddedVertical.minY * 600.0 >= 50.0 - 0.01)
+
+        // 2D barcode (200x200px): keeps symbol-relative margin (0.08 * 200 = 16px) even when text height is 20px.
+        let qr = CGRect(x: 200.0 / 600.0, y: 200.0 / 600.0, width: 200.0 / 600.0, height: 200.0 / 600.0)
+        let paddedQR = try KMVisionRedactor.padded(qr, for: image, defaultCharHeightPx: 20, kind: .barcode2D)
+        #expect(200.0 - paddedQR.minX * 600.0 >= 16.0 - 0.01)
+        #expect(200.0 - paddedQR.minY * 600.0 >= 16.0 - 0.01)
+    }
+
+    @Test
+    func barcode1DInkExpansionBridgesInterBarSpacesToCoverOuterBars() throws {
+        let width = 600
+        let height = 200
+        let data = try Self.makeSyntheticJPEG(width: width, height: height) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            // Striped 1D bars from x=160..440 with 4px black bars and 4px white spaces.
+            for x in stride(from: 160, to: 440, by: 8) {
+                context.fill(CGRect(x: x, y: 60, width: 4, height: 80))
+            }
+            // Distant text outside the quiet zone must remain untouched.
+            context.fill(CGRect(x: 500, y: 80, width: 40, height: 24))
+        }
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+
+        // Partial inner detection (x=200..400) misses the outer bars on both sides.
+        let innerBox = CGRect(x: 200.0 / 600.0, y: 60.0 / 200.0, width: 200.0 / 600.0, height: 80.0 / 200.0)
+        let expanded = KMVisionRedactor.expandToInk(innerBox, for: image, kind: .barcode1D)
+        #expect(expanded.minX * 600.0 <= 160.0 + 1.0)
+        #expect(expanded.maxX * 600.0 >= 436.0 - 1.0)
+        #expect(expanded.maxX * 600.0 < 490.0)
+    }
+
+    @Test
+    func linearBarcodeHRICoversLeadingPrefixFramedTokensAndVerticalOrientation() {
+        let imageSize = CGSize(width: 600, height: 400)
+        let norm: (CGRect) -> CGRect = { r in
+            CGRect(x: r.minX / imageSize.width, y: r.minY / imageSize.height,
+                   width: r.width / imageSize.width, height: r.height / imageSize.height)
+        }
+        // Horizontal barcode: JAN-13 leading digit sits just left of the left guard bar, plus Code 39 / NW-7 HRI tokens.
+        let hBarcode = norm(CGRect(x: 150, y: 220, width: 300, height: 80))
+        let leadingDigit = norm(CGRect(x: 132, y: 188, width: 14, height: 22))
+        let code39 = norm(CGRect(x: 170, y: 188, width: 110, height: 22))
+        let nw7 = norm(CGRect(x: 295, y: 188, width: 120, height: 22))
+        let price = norm(CGRect(x: 420, y: 188, width: 60, height: 22))
+        let hDetection = KMRedactionRules.detectRegions(
+            in: [
+                KMOCRLineObservation(text: "4", confidence: 0.99, boundingBox: leadingDigit),
+                KMOCRLineObservation(text: "*123456*", confidence: 0.99, boundingBox: code39),
+                KMOCRLineObservation(text: "a123456a", confidence: 0.99, boundingBox: nw7),
+                KMOCRLineObservation(text: "¥1,200", confidence: 0.99, boundingBox: price),
+            ],
+            imageSize: imageSize,
+            linearBarcodes: [hBarcode]
+        )
+        for expected in [leadingDigit, code39, nw7] {
+            #expect(hDetection.regions.contains { $0.contains(expected) })
+        }
+        #expect(hDetection.regions.allSatisfy { $0.intersection(price).isEmpty })
+
+        // Vertical barcode (60x200px) with HRI digits printed to its right.
+        let vBarcode = norm(CGRect(x: 420, y: 100, width: 60, height: 200))
+        let vHRI = norm(CGRect(x: 490, y: 140, width: 24, height: 120))
+        let vDetection = KMRedactionRules.detectRegions(
+            in: [KMOCRLineObservation(text: "490123", confidence: 0.99, boundingBox: vHRI)],
+            imageSize: imageSize,
+            linearBarcodes: [vBarcode]
+        )
+        #expect(vDetection.regionRules == [.barcodeDigits])
+        #expect(vDetection.regions.contains { $0.contains(vHRI) })
+    }
+
     @Test
     func splitPanCoversAsymmetricAmexDinersHyphenatedAndConcentratedLookalikes() {
         let imageSize = CGSize(width: 1000, height: 1000)
