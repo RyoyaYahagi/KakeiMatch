@@ -104,7 +104,7 @@ enum KMRedactionRules {
         let labelRect: CGRect
     }
 
-    private static let singleTokenSensitiveLabelPattern = #"(?:会員(?:番号|No\.?|ID)|お客様(?:番号|No\.?|ID)|顧客(?:番号|No\.?|ID)|承認(?:番号|No\.?)|レシート(?:番号|No\.?)|端末(?:番号|No\.?|ID)|取引(?:番号|No\.?)|伝票(?:番号|No\.?)|口座(?:番号|No\.?)|カード番号|下4桁|電話番号|電話(?=[:：#-])|℡|郵便番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])Card\s*(?:No\.?|Number|ID)|(?<![A-Z])TEL(?![A-Z]))"#
+    private static let singleTokenSensitiveLabelPattern = #"(?:会員(?:番号|No\.?|ID)|お客様(?:番号|No\.?|ID)|顧客(?:番号|No\.?|ID)|承認(?:番号|No\.?)|レシート(?:番号|No\.?)|端末(?:番号|No\.?|ID)|取引(?:番号|No\.?)|伝票(?:番号|No\.?)|口座(?:番号|No\.?)|カード番号|下4桁|電話番号|電話(?=$|[:：#\-\s(（])|[℡☎☏]|フリーダイヤル|ナビダイヤル|郵便番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])Card\s*(?:No\.?|Number|ID)|(?<![A-Z])(?:TEL|FAX)(?![A-Z]))"#
     private static let singleTokenExpiryLabelPattern = #"(?:有効期限|(?<![A-Z])EXP\.?(?![A-Z])|(?<![A-Z])VALID\s*THRU(?![A-Z])|期限)"#
     private static let anyLabelBodyPattern = "(?:" + singleTokenSensitiveLabelPattern + "|" + singleTokenExpiryLabelPattern + ")"
     private static let labelSeparator = #"[\h:：#-]*"#
@@ -120,7 +120,15 @@ enum KMRedactionRules {
 
     private static let urlPattern = #"(?i)(?:https?://[^\s]+|(?:www\.)?[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.(?:jp|com|net|org|co|io)(?:/[^\s]*|\?[^\s]*))"#
     private static let emailPattern = #"(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}"#
-    private static let phonePattern = #"(?<!\d)(?:(?:\+81(?: ?- ?| )?\d|0\d{1,4})(?: ?- ?| )?(?:\(\s*\d{1,4}\s*\)[ -]*|\d{1,4}(?: ?- ?| ))|\(\s*0\d{1,4}\s*\)[ -]*\d{1,4}[ -]*)\d{4}(?!\d)"#
+    private static let phoneSep = #"(?: {0,2}[-._~〜・･·] {0,2}| {1,2})"#
+    private static let phoneOptSep = #"(?: {0,2}[-._~〜・･·] {0,2}| {0,2})"#
+    private static let phonePattern =
+        #"(?<!\d)(?:"#
+        + #"\+81"# + phoneOptSep + #"(?:\(\s*0\s*\)"# + phoneOptSep + #"|0)?\d{1,4}(?:"# + phoneOptSep + #"\(\s*\d{1,4}\s*\)"# + phoneOptSep + #"|"# + phoneSep + #"\d{1,4}"# + phoneSep + #")\d{3,4}"#
+        + #"|0[1-9]\d{0,3}(?:"# + phoneOptSep + #"\(\s*\d{1,4}\s*\)"# + phoneOptSep + #"|"# + phoneSep + #"\d{1,4}"# + phoneSep + #")\d{3,4}"#
+        + #"|\(\s*0[1-9]\d{0,3}\s*\)"# + phoneOptSep + #"\d{1,4}"# + phoneOptSep + #"\d{3,4}"#
+        + #"|0[1-9]\d{0,3}"# + phoneSep + #"\d{6,8}"#
+        + #")(?!\d)"#
     private static let postalPattern = #"(?<!\d)\d{3}[-－]\d{4}(?!\d)"#
     private static let postalSymbolPattern = #"〒\s*(\d{7})(?!\d)"#
     private static let namePattern = #"((?:[^\s:：]+[ 　])?[^\s:：]+)[ 　]*([様殿])(?=\s|$)"#
@@ -139,6 +147,9 @@ enum KMRedactionRules {
         (#"(?<!\d)(?<!\d-)(\d{2,4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})(?!\d)(?!-\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
         (#"(\d{2,4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s*[\(（][月火水木金土日][\)）])?"#, [(2, 1...12), (3, 1...31)]),
         (#"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{2,4})(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...12), (2, 1...31)]),
+        // Protect 4-digit-year DMY/MDY dates delimited by `.` or `-` (e.g. 08.12.2026) so digits8To11 does not mask them.
+        (#"(?<!\d)(?<!\d[.-])(\d{1,2})\s*([/.-])\s*(\d{1,2})\s*\2\s*(?:19|20)\d{2}(?!\d)(?![.-]\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...12), (3, 1...31)]),
+        (#"(?<!\d)(?<!\d[.-])(\d{1,2})\s*([/.-])\s*(\d{1,2})\s*\2\s*(?:19|20)\d{2}(?!\d)(?![.-]\d)(?:\s*[\(（][月火水木金土日][\)）])?"#, [(1, 1...31), (3, 1...12)]),
         (#"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)"#, [(1, 0...29), (2, 0...59), (3, 0...59)]),
         // A date written right against its time ("2026-12-0118:02"): the date is taken out, the time has four digits left.
         (#"(?<!\d)(\d{2,4})[/.-](\d{1,2})[/.-](\d{1,2})(?=\d{1,2}:\d{2})"#, [(2, 1...12), (3, 1...31)]),
@@ -148,9 +159,10 @@ enum KMRedactionRules {
     private static let protectedPatterns = [
         #"(?i)(?<!\d)(?<!\d-)\d{2,4}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{1,2}(?!\d)(?!-\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?i)(?<!\d)\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}(?!\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
+        #"(?i)(?<!\d)(?<!\d[.-])(?:(?:0?[1-9]|1[0-2])\s*([/.-])\s*(?:0?[1-9]|[12]\d|3[01])\s*\1|(?:0?[1-9]|[12]\d|3[01])\s*([/.-])\s*(?:0?[1-9]|1[0-2])\s*\2)\s*(?:19|20)\d{2}(?!\d)(?![.-]\d)(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?:令和|平成|昭和|[RHS])\s*\d{1,2}\s*[./年]\s*\d{1,2}\s*[./月]\s*\d{1,2}日?(?:\s*[\(（][月火水木金土日][\)）])?"#,
         #"(?<!\d)\d{2,4}年\s*\d{1,2}月\s*\d{1,2}日(?:\s*[\(（][月火水木金土日][\)）])?"#,
-        #"\d{1,2}:\d{2}(?::\d{2})?"#,
+        #"(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)"#,
         #"\d{1,2}時\d{1,2}分"#,
         #"[¥￥\\]\s*-?\d[\d,]*"#,
         #"-?\d[\d,]*\s*円"#,
@@ -491,6 +503,7 @@ enum KMRedactionRules {
         }
 
         // Priority 1C: Per-observation / per-line regex rules (masked PAN, brand+last4, email, url, phone, postal, name)
+        var tailMaskedTokens: Set<TokenID> = []
         for lineIdx in visualLines.indices {
             let line = visualLines[lineIdx]
             for span in maskedPanTokenSpans(in: line.tokens) {
@@ -512,12 +525,29 @@ enum KMRedactionRules {
                 var rect = obs.boxForRange(match.range) ?? obs.boundingBox
                 // Vision trims the ends of a character-range box, and a phone number that loses its first or last digits
                 // still leaks. When the number is most of the line, the whole line box is the safer cover.
-                if match.rule == .phone, match.range.upperBound.utf16Offset(in: obs.text) - match.range.lowerBound.utf16Offset(in: obs.text) >= (obs.text.utf16.count * 6) / 10 {
-                    rect = obs.boundingBox
+                if match.rule == .phone {
+                    if match.range.upperBound.utf16Offset(in: obs.text) - match.range.lowerBound.utf16Offset(in: obs.text) >= (obs.text.utf16.count * 6) / 10 {
+                        rect = obs.boundingBox
+                    } else {
+                        // On longer mixed lines, unioning contained token boxes and clamping flush observation edges prevents prefix/suffix trim without touching neighbor words.
+                        for tok in line.tokens where tok.obsIndex == obsIdx && match.range.lowerBound <= tok.rawRange.lowerBound && tok.rawRange.upperBound <= match.range.upperBound {
+                            rect = rect.union(tok.rect)
+                        }
+                        if match.range.lowerBound == obs.text.startIndex && rect.minX > obs.boundingBox.minX {
+                            rect = CGRect(x: obs.boundingBox.minX, y: rect.minY, width: rect.maxX - obs.boundingBox.minX, height: rect.height)
+                        }
+                        if match.range.upperBound == obs.text.endIndex && rect.maxX < obs.boundingBox.maxX {
+                            rect = CGRect(x: rect.minX, y: rect.minY, width: obs.boundingBox.maxX - rect.minX, height: rect.height)
+                        }
+                    }
                 }
                 maskRect(lineIdx, rect, observationLine: obs.boundingBox, rule: match.rule)
                 for (tIdx, tok) in line.tokens.enumerated() where tok.obsIndex == obsIdx && overlaps(tok.rawRange, match.range) {
-                    maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx))
+                    let tokenID = TokenID(line: lineIdx, token: tIdx)
+                    maskedTokenIndices.insert(tokenID)
+                    if match.rule == .phone || match.rule == .postal {
+                        tailMaskedTokens.insert(tokenID)
+                    }
                 }
             }
 
@@ -584,13 +614,35 @@ enum KMRedactionRules {
                     if (8...11).contains(part.digits.count) {
                         if part.digits.first == 0 && (10...11).contains(part.digits.count) {
                             maskDigits(lineIdx, tIdx, part, rule: .digitsLeadingZero10To11)
+                            tailMaskedTokens.insert(TokenID(line: lineIdx, token: tIdx))
                         } else if isItem && tIdx != rightmostPriceIdx {
                             continue
                         } else {
                             maskDigits(lineIdx, tIdx, part, rule: .digits8To11)
+                            tailMaskedTokens.insert(TokenID(line: lineIdx, token: tIdx))
                         }
                     }
                 }
+            }
+        }
+
+        // Recover an orphaned area-code prefix (e.g. "06-" or "O6-") left unmasked immediately left of a masked phone/postal/8-digit tail.
+        for lineIdx in visualLines.indices {
+            let tokens = visualLines[lineIdx].tokens
+            guard tokens.count >= 2 else { continue }
+            for tIdx in 1..<tokens.count {
+                guard tailMaskedTokens.contains(TokenID(line: lineIdx, token: tIdx)) else { continue }
+                let prevIdx = tIdx - 1
+                guard !maskedTokenIndices.contains(TokenID(line: lineIdx, token: prevIdx)) else { continue }
+                let prev = tokens[prevIdx]
+                let curr = tokens[tIdx]
+                if (allObsRegRanges[prev.obsIndex] ?? []).contains(where: { overlaps($0, prev.rawRange) }) { continue }
+                if (allObsProtectedRanges[prev.obsIndex] ?? []).contains(where: { overlaps($0, prev.rawRange) }) { continue }
+                guard curr.normalizedText.first?.isNumber == true else { continue }
+                let gapPx = (curr.rect.minX - prev.rect.maxX) * width
+                let charHeightPx = max(prev.rect.height, curr.rect.height) * height
+                guard gapPx <= 2.5 * charHeightPx, isAreaCodePrefixToken(prev.normalizedText) else { continue }
+                maskToken(lineIdx, prevIdx, rule: .phone)
             }
         }
 
@@ -853,7 +905,7 @@ enum KMRedactionRules {
         return (isExpiry, remainderCount)
     }
 
-    private static let digitGroupPattern = #"^\d+(?:-\d+)*$"#
+    private static let digitGroupPattern = #"^\(?\d+(?:-\d+)*(?:\)(?:-\d+)*)?$"#
 
     /// Index of the last digit-only word that continues a value without a column break ("会員番号:1234 5678").
     private static func trailingDigitGroupEnd(in tokens: [Token], after valueIdx: Int) -> Int {
@@ -999,6 +1051,9 @@ enum KMRedactionRules {
         for (rule, pattern) in textPatterns {
             let source = rule == .phone ? numberSource : norm
             for r in matches(pattern, in: source) {
+                if rule == .phone, let matchedRange = Range(r, in: source), !isValidPhoneMatch(String(source[matchedRange])) {
+                    continue
+                }
                 let widened = (rule == .phone || rule == .postal) ? digitLikeRun(r, in: source) : r
                 if let sr = Range(widened, in: raw) { result.append(RuleMatch(rule: rule, range: sr)) }
             }
@@ -1077,14 +1132,23 @@ enum KMRedactionRules {
         var segments: [(obsIndex: Int, lower: Int, upper: Int)] = []
         // The pieces are joined as read and normalized together, so a hyphen at the edge of one piece sees the digit in the next.
         var previousBox: CGRect?
+        var previousText: String?
         for obsIdx in order {
             let obs = observations[obsIdx]
             if let previousBox {
                 let gapPx = (obs.boundingBox.minX - previousBox.maxX) * imageWidth
                 let charHeightPx = max(previousBox.height, obs.boundingBox.height) * imageHeight
-                joined += gapPx <= 0.5 * charHeightPx ? "" : (gapPx <= 1.35 * charHeightPx ? " " : "\n")
+                let prevTail = previousText.flatMap { normalized($0).split(whereSeparator: \.isWhitespace).last.map(String.init) }
+                let maxJoinRatio: CGFloat = (prevTail.map(isAreaCodePrefixToken) == true && obs.text.trimmingCharacters(in: .whitespaces).first?.isNumber == true) ? 2.5 : 1.35
+                let alreadySpaced = (previousText?.last?.isWhitespace == true) || (obs.text.first?.isWhitespace == true)
+                if gapPx <= 0.5 * charHeightPx || alreadySpaced {
+                    joined += gapPx <= maxJoinRatio * charHeightPx ? "" : "\n"
+                } else {
+                    joined += gapPx <= maxJoinRatio * charHeightPx ? " " : "\n"
+                }
             }
             previousBox = obs.boundingBox
+            previousText = obs.text
             // A piece whose normalization changes its length cannot be mapped back; it is masked whole by its own pass.
             guard normalized(obs.text).utf16.count == obs.text.utf16.count else { joined += "\n"; continue }
             let lower = joined.utf16.count
@@ -1252,6 +1316,37 @@ enum KMRedactionRules {
     private static func isCardBlockCandidate(_ text: String) -> Bool {
         let core = text.filter { $0 != "-" }
         return (3...6).contains(core.count) && core.allSatisfy { $0.isASCII && ($0.isNumber || lookalikeMap[$0] != nil) }
+    }
+
+    /// Rejects non-phone digit lengths (such as 8-digit dates or 9-digit codes) while allowing 4-3-3 toll-free/navi-dial numbers.
+    private static func isValidPhoneMatch(_ matched: String) -> Bool {
+        let digits = matched.filter(\.isNumber)
+        let trailingDigitCount = matched.reversed().prefix(while: \.isNumber).count
+        if matched.hasPrefix("+81") {
+            var national = String(digits.dropFirst(2))
+            if national.hasPrefix("0") { national.removeFirst() }
+            guard (9...10).contains(national.count) else { return false }
+            if trailingDigitCount == 3 {
+                return national.hasPrefix("120") || national.hasPrefix("570") || national.hasPrefix("990")
+            }
+            return true
+        } else {
+            guard (10...11).contains(digits.count) else { return false }
+            if trailingDigitCount == 3 {
+                return digits.hasPrefix("0120") || digits.hasPrefix("0570") || digits.hasPrefix("0990")
+            }
+            return true
+        }
+    }
+
+    private static func isAreaCodePrefixToken(_ text: String) -> Bool {
+        let stripped = text.trimmingCharacters(in: CharacterSet(charactersIn: "()"))
+        let hasTrailingHyphen = stripped.hasSuffix("-")
+        let core = hasTrailingHyphen ? String(stripped.dropLast()) : stripped
+        guard (2...5).contains(core.count), core.contains(where: \.isNumber) else { return false }
+        let mapped = String(core.map { lookalikeMap[$0] ?? $0 })
+        guard mapped.hasPrefix("0"), mapped.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
+        return hasTrailingHyphen || text.hasPrefix("(") || text.hasSuffix(")") || (2...4).contains(mapped.count)
     }
 
     private static func is4DigitBlock(_ text: String) -> Bool {
