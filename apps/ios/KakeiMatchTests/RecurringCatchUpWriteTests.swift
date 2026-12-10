@@ -215,7 +215,10 @@ import Testing
         if !durable {
             let model = KMRecurringModel()
             await model.load(repo)
-            #expect(model.error == nil)
+            // The failure is no longer silent: the screen names the schedules that could not be registered,
+            // while the list itself still loads so they can be fixed or deleted.
+            #expect(model.error?.contains("閉鎖口座の定期") == true)
+            #expect(model.error?.contains("非表示カテゴリの定期") == true)
             #expect(model.schedules.count == 3)
         }
     }
