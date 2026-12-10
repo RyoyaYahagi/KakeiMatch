@@ -28,7 +28,7 @@ final class PayrollFlowTests: XCTestCase {
         let app = openPayroll(appearance: "light")
         XCTAssertTrue(app.staticTexts["給与明細から入力"].exists)
         XCTAssertTrue(app.staticTexts["写真は保存しません。氏名・社員番号・マイナンバー・住所・生年月日・口座番号・支店番号・QRコードを隠してから読み取ります。"].exists)
-        XCTAssertEqual(app.textFields["payroll.netPayYen"].value as? String, "260000")
+        XCTAssertEqual(app.textFields["payroll.netPayYen"].value as? String, "¥260,000")
         // The fixture keeps an unresolved pending payroll: PWA shows the retry label for that state.
         let save = app.buttons["payroll.saveButton"]
         XCTAssertTrue(save.exists)
@@ -41,7 +41,7 @@ final class PayrollFlowTests: XCTestCase {
         continueAfterFailure = false
         let app = openPayroll(appearance: "light", draft: true)
         XCTAssertTrue(app.staticTexts["写真は保存しません。氏名・社員番号・マイナンバー・住所・生年月日・口座番号・支店番号・QRコードを隠してから読み取ります。"].exists)
-        XCTAssertEqual(app.textFields["payroll.netPayYen"].value as? String, "260000")
+        XCTAssertEqual(app.textFields["payroll.netPayYen"].value as? String, "¥260,000")
         XCTAssertTrue(app.staticTexts["手取りだけを収入に登録します。控除から支出は作りません。写真と照らし合わせて、違うところを直してください。"].exists)
         let review = app.buttons["payroll.reviewed"]
         XCTAssertTrue(review.exists)

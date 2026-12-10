@@ -4,6 +4,16 @@ import UIKit
 @testable import KakeiMatch
 
 struct ColorTokenTests {
+    /// The backup reminder used the blue-violet warning token and read like a link; it must stay warm (red >= blue).
+    @Test @MainActor func backupReminderColorIsWarmInBothAppearances() {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let color = UIColor(KMColor.reminder).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: &a)
+            #expect(r > b + 0.1)
+        }
+    }
+
     @Test @MainActor func scrimOpacityMatchesReference() {
         for (style, expected) in [(UIUserInterfaceStyle.light, CGFloat(0.45)), (.dark, CGFloat(0.6))] {
             let color = UIColor(KMColor.scrim).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))

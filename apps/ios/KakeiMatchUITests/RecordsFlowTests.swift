@@ -200,6 +200,7 @@ final class RecordsFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["records.row.fixture-transaction-010"].exists)
         app.buttons["records.filter.transfer"].tap()
         XCTAssertTrue(app.staticTexts["records.empty"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["records.emptyHint"].exists)
         capture(app, "transfer-empty-light")
         app.buttons["records.filter.all"].tap()
         search(app)
@@ -390,6 +391,7 @@ final class RecordsFlowTests: XCTestCase {
         app.launch()
         app.buttons["receipt-tab"].tap()
         XCTAssertTrue(app.staticTexts["records.empty"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["records.emptyHint"].exists)
         capture(app, "empty-dark")
         app.terminate()
     }

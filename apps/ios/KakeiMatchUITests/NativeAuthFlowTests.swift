@@ -66,10 +66,10 @@ final class NativeAuthFlowTests: XCTestCase {
         XCTAssertFalse(guestApp.buttons["settings.contact"].exists)
         XCTAssertFalse(guestApp.buttons["settings.supportId"].exists)
         let guestRow = guestApp.buttons["settings.aiUsage"]
-        waitForLabel(guestRow, contains: "今日 2/5回")
+        waitForLabel(guestRow, contains: "今日 2/3回")
         guestRow.tap()
         XCTAssertTrue(guestApp.staticTexts["settings-page-ai-title"].waitForExistence(timeout: 5))
-        waitForLabel(guestApp.staticTexts["usage-summary"], contains: "今日のAI読み取り 2 / 5回 · 登録なし")
+        waitForLabel(guestApp.staticTexts["usage-summary"], contains: "今日のAI読み取り 2 / 3回 · 登録なし")
         assertNoAccountManagementUI(guestApp)
         guestApp.terminate()
 
@@ -89,7 +89,7 @@ final class NativeAuthFlowTests: XCTestCase {
         XCTAssertTrue(usageRow.waitForExistence(timeout: 5))
         usageRow.tap()
         XCTAssertTrue(dailyApp.staticTexts["settings-page-ai-title"].waitForExistence(timeout: 5))
-        waitForLabel(dailyApp.staticTexts["usage-summary"], contains: "今日のAI読み取り 2 / 5回 · Free")
+        waitForLabel(dailyApp.staticTexts["usage-summary"], contains: "今日のAI読み取り 2 / 3回 · Free")
         assertNoAccountManagementUI(dailyApp)
         dailyApp.terminate()
     }
@@ -100,7 +100,7 @@ final class NativeAuthFlowTests: XCTestCase {
         app.buttons["settings.aiUsage"].tap()
         XCTAssertTrue(app.staticTexts["settings-page-ai-title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["usage-summary"].waitForExistence(timeout: 5))
-        waitForLabel(app.staticTexts["usage-summary"], contains: "今日のAI読み取り 2 / 5回 · 登録なし")
+        waitForLabel(app.staticTexts["usage-summary"], contains: "今日のAI読み取り 2 / 3回 · 登録なし")
         assertNoAccountManagementUI(app)
         capture(app, "guest-dark")
         app.terminate()
