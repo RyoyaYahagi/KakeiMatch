@@ -56,13 +56,14 @@ struct AppInformationTests {
         #expect(defaults.integer(forKey: KMNativeAIConsent.preferenceKey) == KMNativeAIConsent.disclosureVersion)
     }
 
-    @Test func receiptDisclosureDoesNotClaimPhoneNumbersAreMasked() {
+    // KMNativeAIConsent is @MainActor, so reading `disclosure` from a nonisolated test fails to compile.
+    @Test @MainActor func receiptDisclosureDoesNotClaimPhoneNumbersAreMasked() {
         let disclosure = KMNativeAIConsent.disclosure
         #expect(!disclosure.contains("電話番号・カード番号などを端末内で隠した"))
         #expect(disclosure.contains("カード番号・会員番号・口座番号・お客様番号などを端末内で隠した"))
     }
 
-    @Test func receiptDisclosureStatesPhoneNumbersMayBeSentUnmasked() {
+    @Test @MainActor func receiptDisclosureStatesPhoneNumbersMayBeSentUnmasked() {
         let disclosure = KMNativeAIConsent.disclosure
         #expect(disclosure.contains("電話番号は専用の隠す対象ではなく"))
         #expect(disclosure.contains("形式によっては隠されずに送られます"))
