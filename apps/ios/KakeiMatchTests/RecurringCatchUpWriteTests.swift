@@ -219,4 +219,18 @@ import Testing
             #expect(model.schedules.count == 3)
         }
     }
+
+    @Test(arguments: [false, true]) func autoPostOffNeitherPreviewsNorGeneratesPastDates(durable: Bool) async throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let repo = try repository(durable: durable, directory: directory)
+        let value = KMRecurringTransaction(id: "synthetic-reminder", name: "合成リマインダー", kind: .expense, amountYen: 1_700,
+            categoryId: "food", accountId: "bank", frequency: .monthly, startDate: KMDate(rawValue: "2026-08-01"),
+            postsTransaction: false, nextDate: nil, completed: false, editable: true)
+        let preview = try await repo.recurring.previewRecurringCatchUp(value, through: KMDate(instant: now))
+        #expect(preview.dates.isEmpty)
+        #expect(preview.totalAmountYen == 0)
+        try await repo.recurring.saveRecurring(value, at: now)
+        #expect(try await repo.transactions.transactions(matching: .init(limit: nil)).isEmpty)
+    }
 }
