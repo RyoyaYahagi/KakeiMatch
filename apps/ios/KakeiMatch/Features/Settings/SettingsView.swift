@@ -29,6 +29,7 @@ struct SettingsView: View {
     var onBackupBack: () -> Void = {}
     var onRecurringBack: () -> Void = {}
     var onOpenMoneyForward: () -> Void = {}
+    var onDataRestored: () -> Void = {}
     @Environment(\.repositories) private var repositories
     @State private var model = KMSettingsModel()
     @State private var auth = KMNativeAuthModel()
@@ -42,7 +43,8 @@ struct SettingsView: View {
          onBudgetBack: @escaping () -> Void = {}, onAccountsBack: @escaping () -> Void = {},
          onBackupBack: @escaping () -> Void = {},
          onRecurringBack: @escaping () -> Void = {},
-         onOpenMoneyForward: @escaping () -> Void = {}) {
+         onOpenMoneyForward: @escaping () -> Void = {},
+         onDataRestored: @escaping () -> Void = {}) {
         self.initialBudgetMonth = initialBudgetMonth
         self.initialAccounts = initialAccounts
         self.initialBackup = initialBackup
@@ -52,6 +54,7 @@ struct SettingsView: View {
         self.onBackupBack = onBackupBack
         self.onRecurringBack = onRecurringBack
         self.onOpenMoneyForward = onOpenMoneyForward
+        self.onDataRestored = onDataRestored
         let initialPage: KMSettingsPage = initialAccounts ? .accounts
             : initialBackup ? .backup
             : initialRecurring ? .recurring
@@ -73,6 +76,7 @@ struct SettingsView: View {
             case .accounts: KMMasterManagementView(initialPage: .accounts, onBack: { page = .root; onAccountsBack() })
             case .backup: KMBackupView(onBack: { page = .root; onBackupBack() }, onDataRestored: {
                 Task { await model.load(repositories) }
+                onDataRestored()
             }, onOpenMoneyForward: onOpenMoneyForward)
 #if KM_PERSONAL
             case .museExport: KMMuseExportView(now: museExportNow, onBack: { page = .root })

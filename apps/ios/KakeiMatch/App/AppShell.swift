@@ -19,6 +19,8 @@ struct AppShell: View {
     @Environment(\.repositories) private var repositories
     @State private var reviewCount = 0
     @State private var reviewCountError: String?
+    @State private var recurringFailure: String?
+    @State private var homeRevision = 0
     @AppStorage(KMAppSettingsPreferences.themePreferenceKey) private var themePreferenceRaw = KMThemePreference.system.rawValue
     @State private var networkMonitor = KMNetworkMonitor()
     @State private var recordedInitialDiagnostic = false
@@ -34,6 +36,11 @@ struct AppShell: View {
                         if let reviewCountError {
                             KMBanner(status: .danger, title: "照合の確認件数を読み込めませんでした", detail: reviewCountError)
                                 .accessibilityIdentifier("shell.reviewCountError")
+                                .padding(.horizontal, KMSpacing.space4)
+                        }
+                        if let recurringFailure {
+                            KMBanner(status: .danger, title: "定期登録を確認してください", detail: recurringFailure)
+                                .accessibilityIdentifier("shell.recurringFailure")
                                 .padding(.horizontal, KMSpacing.space4)
                         }
                         HStack {
@@ -59,6 +66,10 @@ struct AppShell: View {
                                     KMBanner(status: .danger, title: "照合の確認件数を読み込めませんでした", detail: reviewCountError)
                                         .accessibilityIdentifier("shell.reviewCountError")
                                 }
+                                if let recurringFailure {
+                                    KMBanner(status: .danger, title: "定期登録を確認してください", detail: recurringFailure)
+                                        .accessibilityIdentifier("shell.recurringFailure")
+                                }
                                 if let entry {
                                     HStack {
                                         Button("キャンセル") { self.entry = nil; entryInitialValues = nil; showsChooser = true }
@@ -81,6 +92,8 @@ struct AppShell: View {
                                         recordsSearchInitialDraft = KMRecordsSearchDraft.forMonth(month)
                                         tab = .records
                                     })
+                                    // Home loads once on appear, so a catch-up that finishes later needs a new identity to be shown.
+                                    .id(homeRevision)
                                     case .records: RecordsView(refreshToken: recordsRefreshToken,
                                         initialSearch: recordsSearchInitialDraft,
                                         onConsumeInitialSearch: { recordsSearchInitialDraft = nil },
@@ -108,7 +121,8 @@ struct AppShell: View {
                                         onAccountsBack: { settingsAccountsRoute = false },
                                         onBackupBack: { settingsBackupRoute = false },
                                         onRecurringBack: { settingsRecurringRoute = false },
-                                        onOpenMoneyForward: { moneyForwardRoute = true })
+                                        onOpenMoneyForward: { moneyForwardRoute = true },
+                                        onDataRestored: { Task { await runRecurringCatchUp() } })
                                     }
                                 }
                     }
@@ -207,7 +221,10 @@ struct AppShell: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                Task { await refreshReviewCount() }
+                Task {
+                    await runRecurringCatchUp()
+                    await refreshReviewCount()
+                }
             }
         }
         .task {
@@ -219,6 +236,7 @@ struct AppShell: View {
                 KMContactDiagnosticRecorder.shared.recordAction(.navigateHome, screen: .home)
                 KMContactDiagnosticRecorder.shared.recordScreen(.home)
             }
+            await runRecurringCatchUp()
             await refreshReviewCount()
             await deletionNotice.configure(repositories)
         }
@@ -295,6 +313,23 @@ struct AppShell: View {
         }
     }
     #endif
+
+    /// Generates due recurring transactions. There is no background timer, so app start, foreground return
+    /// and restore are the only moments a due date can be picked up without opening the recurring screen.
+    @MainActor private func runRecurringCatchUp() async {
+        guard let repositories else { return }
+        do {
+            let now = repositories.currentDate
+            let result = try await repositories.recurring.runRecurring(through: KMDate(instant: now), at: now)
+            recurringFailure = result.failures.isEmpty ? nil : KMRecurringPresentation.runFailureMessage(result.failures)
+            if result.changed {
+                homeRevision += 1
+                recordsRefreshToken += 1
+            }
+        } catch {
+            recurringFailure = "定期登録を自動で登録できませんでした。\(error.localizedDescription)"
+        }
+    }
 
     @MainActor private func refreshReviewCount() async {
         guard let repositories else {

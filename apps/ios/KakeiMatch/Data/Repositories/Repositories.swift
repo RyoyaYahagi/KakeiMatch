@@ -146,7 +146,9 @@ extension ReceiptRepository {
     func deleteRecurring(id: String) async throws
     func recurringGenerations(scheduleId: String) async throws -> [KMRecurringGeneration]
     func undoRecurringGeneration(id: String, dates: [KMDate]?, at timestamp: Date) async throws
-    func runRecurring(through: KMDate, at timestamp: Date) async throws
+    /// Per-schedule failures are reported in the result; they never abort the other schedules.
+    @discardableResult
+    func runRecurring(through: KMDate, at timestamp: Date) async throws -> KMRecurringRunResult
 }
 
 @MainActor protocol PayrollRepository {

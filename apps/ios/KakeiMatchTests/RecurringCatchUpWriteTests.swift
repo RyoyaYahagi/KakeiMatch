@@ -215,8 +215,62 @@ import Testing
         if !durable {
             let model = KMRecurringModel()
             await model.load(repo)
-            #expect(model.error == nil)
+            // The failure is no longer silent: the screen names the schedules that could not be registered,
+            // while the list itself still loads so they can be fixed or deleted.
+            #expect(model.error?.contains("閉鎖口座の定期") == true)
+            #expect(model.error?.contains("非表示カテゴリの定期") == true)
             #expect(model.schedules.count == 3)
         }
+    }
+
+    @Test(arguments: [false, true]) func runRecurringReportsFailedSchedulesWithoutStoppingHealthyOnes(durable: Bool) async throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let memory = KMInMemoryStore(accounts: [
+            .init(id: "bank", name: "銀行", accountType: .bank),
+            .init(id: "closed-bank", name: "閉鎖予定口座", accountType: .bank)
+        ], categories: [.init(id: "food", name: "食費")])
+        let repo: KMRepositories
+        if durable {
+            let store = try KMSQLiteStore(directory: directory)
+            try database(store).save(memory)
+            repo = KMRepositories(persistent: store)
+        } else {
+            repo = KMRepositories(inMemory: memory, referenceDate: now)
+        }
+        let september = ISO8601DateFormatter().date(from: "2026-09-15T03:30:00Z")!
+        let broken = KMRecurringTransaction(id: "broken", name: "閉鎖口座の定期", kind: .expense, amountYen: 1_000,
+            categoryId: "food", accountId: "closed-bank", frequency: .monthly, startDate: KMDate(rawValue: "2026-10-01"),
+            postsTransaction: true, nextDate: nil, completed: false, editable: true)
+        let healthy = KMRecurringTransaction(id: "healthy", name: "正常な定期", kind: .expense, amountYen: 3_000,
+            categoryId: "food", accountId: "bank", frequency: .monthly, startDate: KMDate(rawValue: "2026-10-01"),
+            postsTransaction: true, nextDate: nil, completed: false, editable: true)
+        try await repo.recurring.saveRecurringForCatchUp(broken, at: september)
+        try await repo.recurring.saveRecurringForCatchUp(healthy, at: september)
+        try await repo.accounts.saveAccount(.init(id: "closed-bank", name: "閉鎖予定口座", closed: true, accountType: .bank))
+
+        let result = try await repo.recurring.runRecurring(through: KMDate(instant: now), at: now)
+        #expect(result.changed)
+        #expect(result.failures.map(\.scheduleId) == ["broken"])
+        #expect(result.failures.map(\.name) == ["閉鎖口座の定期"])
+        #expect(result.failures.first?.message.isEmpty == false)
+        #expect(try await repo.transactions.transactions(matching: .init(limit: nil)).map(\.payeeName) == ["正常な定期"])
+        // The failed schedule keeps its next date so the same due date is retried once the account is usable again.
+        let saved = try await repo.recurring.recurringTransactions()
+        #expect(saved.first { $0.id == "broken" }?.nextDate == KMDate(rawValue: "2026-10-01"))
+    }
+
+    @Test(arguments: [false, true]) func autoPostOffNeitherPreviewsNorGeneratesPastDates(durable: Bool) async throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let repo = try repository(durable: durable, directory: directory)
+        let value = KMRecurringTransaction(id: "synthetic-reminder", name: "合成リマインダー", kind: .expense, amountYen: 1_700,
+            categoryId: "food", accountId: "bank", frequency: .monthly, startDate: KMDate(rawValue: "2026-08-01"),
+            postsTransaction: false, nextDate: nil, completed: false, editable: true)
+        let preview = try await repo.recurring.previewRecurringCatchUp(value, through: KMDate(instant: now))
+        #expect(preview.dates.isEmpty)
+        #expect(preview.totalAmountYen == 0)
+        try await repo.recurring.saveRecurring(value, at: now)
+        #expect(try await repo.transactions.transactions(matching: .init(limit: nil)).isEmpty)
     }
 }

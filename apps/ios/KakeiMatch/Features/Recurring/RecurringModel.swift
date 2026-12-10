@@ -25,19 +25,20 @@ final class KMRecurringModel {
             isLoading = false
             return
         }
-        var runError: (any Error)?
+        var runError: String?
         do {
             let now = repositories.currentDate
             let today = KMDate(instant: now)
             // Preserve the existing household-open behavior: automatically process due dates.
-            try await repositories.recurring.runRecurring(through: today, at: now)
+            let result = try await repositories.recurring.runRecurring(through: today, at: now)
+            if !result.failures.isEmpty { runError = KMRecurringPresentation.runFailureMessage(result.failures) }
         } catch {
             // Keep loading the recurring list even if automatic execution fails, so users can fix or delete schedules.
-            runError = error
+            runError = "定期登録の自動処理に失敗しました。\(error.localizedDescription)"
         }
         do {
             try await reload(repositories)
-            error = runError.map { "定期登録の自動処理に失敗しました。\($0.localizedDescription)" }
+            error = runError
         } catch {
             self.error = "定期登録を読み込めませんでした。\(error.localizedDescription)"
         }
@@ -48,12 +49,14 @@ final class KMRecurringModel {
               frequency: KMRecurringTransaction.Frequency, startDate: String, postsTransaction: Bool,
               excludedFromSpending: Bool,
               editing: KMRecurringTransaction?, repositories: KMRepositories?) async {
+        // Reset before any early return: the view closes the editor on `saved`, so a stale true would
+        // leave it on a validation failure of a second save.
+        saved = false
         guard let repositories else { error = "定期登録を保存できませんでした。アプリを開き直してください。"; return }
         guard let yen = Int(amount), let date = try? KMDate(startDate) else { error = "金額と開始日を確認してください。"; return }
         isSaving = true
         error = nil
         message = nil
-        saved = false
         retryableCatchUp = nil
         let value = KMRecurringTransaction(id: editing?.id ?? UUID().uuidString, name: name, kind: kind, amountYen: yen,
             categoryId: categoryId, accountId: accountId, frequency: frequency, startDate: date,
@@ -151,7 +154,9 @@ final class KMRecurringModel {
         catch { self.error = "定期登録を削除できませんでした。\(error.localizedDescription)" }
     }
 
-    private func persist(_ value: KMRecurringTransaction, dates: [KMDate], repositories: KMRepositories) async {
+    private func persist(_ value: KMRecurringTransaction, dates requested: [KMDate], repositories: KMRepositories) async {
+        // OFF is the user's choice not to auto-register, so never back-fill even if a caller passes dates.
+        let dates = value.postsTransaction ? requested : []
         do {
             let now = repositories.currentDate
             try await repositories.recurring.saveRecurringForCatchUp(value, at: now)
