@@ -32,6 +32,43 @@ struct AppInformationTests {
         #expect(!restored.isPresented)
     }
 
+    /// 版2の説明文（電話番号も隠すと読める文言）に同意した端末が、版を上げた後も同意済みのまま
+    /// 送信できてしまわないことを固定する。
+    @Test @MainActor func consentGivenForPreviousDisclosureVersionIsAskedAgain() throws {
+        let previousVersion = 2
+        let suiteName = "KMNativeAIConsentTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(previousVersion, forKey: KMNativeAIConsent.preferenceKey)
+        let consent = KMNativeAIConsent(defaults: defaults)
+        var actionCount = 0
+
+        #expect(KMNativeAIConsent.disclosureVersion == 3)
+        #expect(!consent.hasConsented)
+        consent.request { actionCount += 1 }
+        #expect(consent.isPresented)
+        #expect(actionCount == 0)
+
+        consent.accept()
+        #expect(actionCount == 1)
+        #expect(!consent.isPresented)
+        #expect(consent.hasConsented)
+        #expect(defaults.integer(forKey: KMNativeAIConsent.preferenceKey) == KMNativeAIConsent.disclosureVersion)
+    }
+
+    // KMNativeAIConsent is @MainActor, so reading `disclosure` from a nonisolated test fails to compile.
+    @Test @MainActor func receiptDisclosureDoesNotClaimPhoneNumbersAreMasked() {
+        let disclosure = KMNativeAIConsent.disclosure
+        #expect(!disclosure.contains("電話番号・カード番号などを端末内で隠した"))
+        #expect(disclosure.contains("カード番号・会員番号・口座番号・お客様番号などを端末内で隠した"))
+    }
+
+    @Test @MainActor func receiptDisclosureStatesPhoneNumbersMayBeSentUnmasked() {
+        let disclosure = KMNativeAIConsent.disclosure
+        #expect(disclosure.contains("電話番号は専用の隠す対象ではなく"))
+        #expect(disclosure.contains("形式によっては隠されずに送られます"))
+    }
+
     @Test @MainActor func clearingDiagnosticsPreservesScreenAndNetwork() {
         let recorder = KMContactDiagnosticRecorder(now: { Date(timeIntervalSince1970: 1_800_000_000) })
         recorder.recordScreen(.settings)
