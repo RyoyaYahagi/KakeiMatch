@@ -33,6 +33,13 @@ enum KMRecurringPresentation {
         schedule.isExcludedFromSpending ? "含めない" : "含める"
     }
 
+    /// Names at most three schedules so the banner stays one short paragraph on a phone.
+    static func runFailureMessage(_ failures: [KMRecurringRunResult.Failure]) -> String {
+        let shown = failures.prefix(3).map { "「\($0.name)」" }.joined()
+        let rest = failures.count > 3 ? "ほか\(failures.count - 3)件" : ""
+        return "\(shown)\(rest)を自動で登録できませんでした。設定の定期登録で、口座とカテゴリが使える状態か確認してください。"
+    }
+
     static func catchUpPrompt(_ plan: KMRecurringCatchUpPlan) -> String {
         guard let first = plan.startDate, let last = plan.endDate else { return "" }
         return "\(first.rawValue)〜\(last.rawValue)の未登録分があります。\n\(grouped(plan.dates.count))件 · 合計 \(yen(plan.totalAmountYen))"

@@ -42,6 +42,8 @@ import Foundation
               recurringValues.first(where: { $0.id == value.id })?.editable != false else {
             throw KMDataError.invalidData("この定期登録は編集できません。")
         }
+        // OFF means the user chose not to auto-register, so saving must not back-fill past dates either.
+        guard input.postsTransaction else { return KMRecurringCatchUpPlan(dates: [], totalAmountYen: 0) }
         return try KMRecurringScheduleService.preview(input: input, scheduleId: value.id, through: through,
             auditedDates: Set(serviceState.occurrences.filter { $0.scheduleId == value.id }.map(\.date)),
             importedIds: Set(transactionValues.compactMap(\.importedId)))
@@ -124,13 +126,18 @@ import Foundation
         row.excludedFromSpending = saved.excludedFromSpending
         return row == saved
     }
-    /// Call on opening the household/recurring screen. No background timer or Cloud dependency.
-    func runRecurring(through: KMDate, at timestamp: Date) async throws {
-        _ = try await runRecurringApplyingChanges(through: through, at: timestamp)
+    /// Call on app start/foreground, after a restore, and on opening the recurring screen. No background timer or Cloud dependency.
+    @discardableResult
+    func runRecurring(through: KMDate, at timestamp: Date) async throws -> KMRecurringRunResult {
+        try await runRecurringCollectingFailures(through: through, at: timestamp)
     }
 
     @discardableResult
     func runRecurringApplyingChanges(through: KMDate, at timestamp: Date) async throws -> Bool {
+        try await runRecurringCollectingFailures(through: through, at: timestamp).changed
+    }
+
+    func runRecurringCollectingFailures(through: KMDate, at timestamp: Date) async throws -> KMRecurringRunResult {
         try await withLedgerCopy { working in
             let today = min(through, KMDate(instant: timestamp))
             // Pre-index imported IDs and processed occurrences once instead of scanning the full ledger per schedule.
@@ -139,7 +146,7 @@ import Foundation
             for occurrence in working.serviceState.occurrences {
                 auditedBySchedule[occurrence.scheduleId, default: []].insert(occurrence.date)
             }
-            var changed = false
+            var result = KMRecurringRunResult()
             for index in working.recurringValues.indices {
                 let schedule = working.recurringValues[index]
                 guard !schedule.completed && schedule.editable else { continue }
@@ -153,24 +160,26 @@ import Foundation
                         do {
                             try await working.catchUpRecurring(id: schedule.id, dates: missing, through: today, at: timestamp)
                         } catch {
-                            // Isolate per-schedule failures (e.g. closed account or hidden category)
-                            // so healthy schedules still run and the recurring screen remains loadable.
+                            // Isolate per-schedule failures (e.g. closed account or hidden category) so healthy
+                            // schedules still run. nextDate stays put so the same dates are retried once fixed.
+                            result.failures.append(.init(scheduleId: schedule.id, name: schedule.name,
+                                message: error.localizedDescription))
                             continue
                         }
                         for date in missing {
                             auditedBySchedule[schedule.id, default: []].insert(date)
                             importedIds.insert(KMRecurringScheduleService.importedId(scheduleId: schedule.id, date: date))
                         }
-                        changed = true
+                        result.changed = true
                     }
                 }
                 let updatedNext = KMRecurringScheduleService.nextOccurrence(input: input, onOrAfter: today)
                 if working.recurringValues[index].nextDate != updatedNext {
                     working.recurringValues[index].nextDate = updatedNext
-                    changed = true
+                    result.changed = true
                 }
             }
-            return changed
+            return result
         }
     }
 
