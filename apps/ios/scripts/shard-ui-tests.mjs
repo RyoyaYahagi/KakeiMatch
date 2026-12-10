@@ -90,6 +90,7 @@ export const durations = {
   'RecurringFlowTests/testCreateRecurringScheduleFromSettings': 32,
   'RecurringFlowTests/testRecurringInitialDarkScreenshot': 8,
   'RecurringFlowTests/testRecurringInitialLightScreenshot': 9,
+  'RecurringFlowTests/testRecurringIsReachableFromAddSheet': 12,
   'RecurringFlowTests/testRecurringSpendingExclusionIsSavedAndAppliedToGeneratedRecord': 39,
   'SettingsFlowTests/testAppInformationOpensAndReturnsToSettings': 32,
   'SettingsFlowTests/testDarkSettingsRootScreenshot': 9,
