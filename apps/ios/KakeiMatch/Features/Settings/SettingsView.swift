@@ -23,9 +23,11 @@ struct SettingsView: View {
     var initialBudgetMonth: KMYearMonth? = nil
     var initialAccounts = false
     var initialBackup = false
+    var initialRecurring = false
     var onBudgetBack: () -> Void = {}
     var onAccountsBack: () -> Void = {}
     var onBackupBack: () -> Void = {}
+    var onRecurringBack: () -> Void = {}
     var onOpenMoneyForward: () -> Void = {}
     @Environment(\.repositories) private var repositories
     @State private var model = KMSettingsModel()
@@ -36,19 +38,23 @@ struct SettingsView: View {
     @AppStorage(KMReconciliationAnalysisRecording.defaultsKey) private var recordsReconciliationAnalysis = true
 #endif
 
-    init(initialBudgetMonth: KMYearMonth? = nil, initialAccounts: Bool = false, initialBackup: Bool = false,
+    init(initialBudgetMonth: KMYearMonth? = nil, initialAccounts: Bool = false, initialBackup: Bool = false, initialRecurring: Bool = false,
          onBudgetBack: @escaping () -> Void = {}, onAccountsBack: @escaping () -> Void = {},
          onBackupBack: @escaping () -> Void = {},
+         onRecurringBack: @escaping () -> Void = {},
          onOpenMoneyForward: @escaping () -> Void = {}) {
         self.initialBudgetMonth = initialBudgetMonth
         self.initialAccounts = initialAccounts
         self.initialBackup = initialBackup
+        self.initialRecurring = initialRecurring
         self.onBudgetBack = onBudgetBack
         self.onAccountsBack = onAccountsBack
         self.onBackupBack = onBackupBack
+        self.onRecurringBack = onRecurringBack
         self.onOpenMoneyForward = onOpenMoneyForward
         let initialPage: KMSettingsPage = initialAccounts ? .accounts
             : initialBackup ? .backup
+            : initialRecurring ? .recurring
             : (initialBudgetMonth == nil ? .root : .budget)
         _page = State(initialValue: initialPage)
     }
@@ -61,7 +67,7 @@ struct SettingsView: View {
             case .reconciliationAutoMatch: reconciliationAutoMatchPage
             case .appInfo: KMAppInformationView(onBack: { page = .root })
             case .budget: KMBudgetView(initialMonth: initialBudgetMonth, onBack: { page = .root; onBudgetBack() })
-            case .recurring: KMRecurringView(onBack: { page = .root })
+            case .recurring: KMRecurringView(onBack: { page = .root; onRecurringBack() })
             case .categoryRules: KMMasterManagementView(initialPage: .rules, onBack: { page = .root })
             case .categories: KMMasterManagementView(initialPage: .categories, onBack: { page = .root })
             case .accounts: KMMasterManagementView(initialPage: .accounts, onBack: { page = .root; onAccountsBack() })

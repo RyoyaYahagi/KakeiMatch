@@ -15,13 +15,21 @@ struct NativeAuthModelTests {
         #expect(model.supportId == nil)
     }
 
+    /// The fixture limit and the explanation both state the server's daily cap (AI_GUEST_DAILY_LIMIT = 3).
+    @Test func guestUsageLimitMatchesUsageExplanation() async {
+        let model = KMNativeAuthModel(service: KMFakeNativeAuthService(initial: .guest))
+        await model.refresh()
+        #expect(model.usageSummary.contains("/ 3回"))
+        #expect(KMNativeAuthPresentation.usageExplanation.contains("1日3回"))
+    }
+
     @Test func guestUsageUsesPwaDailyLabelRowValueAndOptionalSupportId() async {
         let withoutSupportId = KMNativeAuthModel(service: KMFakeNativeAuthService(initial: .guest))
         await withoutSupportId.refresh()
         #expect(withoutSupportId.phase == .signedOut)
-        #expect(withoutSupportId.usageSummary == "今日のAI読み取り 2 / 5回 · 登録なし")
-        #expect(withoutSupportId.settingsRowValue == "今日 2/5回")
-        #expect(withoutSupportId.usageFraction == 0.4)
+        #expect(withoutSupportId.usageSummary == "今日のAI読み取り 2 / 3回 · 登録なし")
+        #expect(withoutSupportId.settingsRowValue == "今日 2/3回")
+        #expect(withoutSupportId.usageFraction == 2.0 / 3.0)
         #expect(withoutSupportId.supportId == nil)
 
         let withSupportId = KMNativeAuthModel(service: KMFakeNativeAuthService(initial: .guest, supportId: "  sup_guest_1  "))
@@ -40,8 +48,8 @@ struct NativeAuthModelTests {
         let daily = KMNativeAuthModel(service: KMFakeNativeAuthService(initial: .signedInDaily, supportId: "   "))
         await daily.refresh()
         #expect(daily.phase == .signedIn)
-        #expect(daily.usageSummary == "今日のAI読み取り 2 / 5回 · Free")
-        #expect(daily.settingsRowValue == "今日 2/5回")
+        #expect(daily.usageSummary == "今日のAI読み取り 2 / 3回 · Free")
+        #expect(daily.settingsRowValue == "今日 2/3回")
         #expect(daily.supportId == nil)
     }
 

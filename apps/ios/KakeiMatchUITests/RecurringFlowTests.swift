@@ -26,6 +26,25 @@ final class RecurringFlowTests: XCTestCase {
         return app
     }
 
+    /// The add sheet offers the same recurring list as Settings, without changing the receipt-first order.
+    @MainActor func testRecurringIsReachableFromAddSheet() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-UITestFixture", "migration", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = "light"
+        app.launch()
+        app.buttons["add-record"].tap()
+        let receipt = app.buttons["chooser.receipt"]
+        let recurring = app.buttons["chooser.recurring"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertTrue(recurring.exists)
+        XCTAssertLessThan(receipt.frame.minY, recurring.frame.minY)
+        XCTAssertGreaterThan(receipt.frame.height, recurring.frame.height)
+        recurring.tap()
+        XCTAssertTrue(app.staticTexts["recurring.title"].waitForExistence(timeout: 10))
+        app.terminate()
+    }
+
     @MainActor private func openCatchUpDialog(_ appearance: String, name: String) -> XCUIApplication {
         let app = launchList(appearance)
         app.buttons["recurring.add"].tap()

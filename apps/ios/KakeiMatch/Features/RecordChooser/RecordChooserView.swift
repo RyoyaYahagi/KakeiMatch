@@ -30,6 +30,7 @@ enum KMEntryDestination: String, CaseIterable {
 /// Entry destinations share the current household repositories.
 struct RecordChooserView: View {
     let choose: (KMEntryDestination) -> Void
+    let openRecurring: () -> Void
     var body: some View {
         VStack(spacing: KMSpacing.space3) {
             Button { choose(.receipt) } label: {
@@ -76,6 +77,23 @@ struct RecordChooserView: View {
                     .accessibilityIdentifier("chooser." + destination.rawValue)
                 }
             }
+            // A plain row below the five entries: they keep their order, and receipt capture stays the primary action.
+            Button(action: openRecurring) {
+                HStack(spacing: KMSpacing.space3) {
+                    KMIcon(name: "repeat", size: 22).foregroundStyle(KMColor.primary)
+                    Text("定期登録").font(KMTypography.body(16, weight: .bold)).foregroundStyle(KMColor.text)
+                    Text("毎月の家賃など").font(KMTypography.body(12)).foregroundStyle(KMColor.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    KMIcon(name: "chevronRight").foregroundStyle(KMColor.muted)
+                }
+                .padding(.horizontal, KMSpacing.space3)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(KMColor.surface, in: RoundedRectangle(cornerRadius: KMRadius.lg))
+                .overlay(RoundedRectangle(cornerRadius: KMRadius.lg).stroke(KMColor.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("定期登録")
+            .accessibilityIdentifier("chooser.recurring")
             Text("写真と入力内容はこの端末に保存します。読み取りは「AIで読み取る」を選んだ時だけ行います。")
                 .font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
