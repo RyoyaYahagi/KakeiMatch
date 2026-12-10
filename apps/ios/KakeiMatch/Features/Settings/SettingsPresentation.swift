@@ -131,13 +131,17 @@ enum KMSettingsPresentation {
             appRows.append(.init(id: "settings.supportId", title: "サポートID", value: supportId, destination: .copySupportId))
         }
         // The Muse export row exists only in the personal builds; Release has no entry for it.
-        var dataRows: [KMSettingsRow] = [
+        // 「原本の整理・全削除」は処理が未実装なので出さない。動かない入口は誤操作と不信のもとになる。
+#if KM_PERSONAL
+        let dataRows: [KMSettingsRow] = [
+            .init(id: "settings.backup", title: "バックアップと復元", destination: .backup),
+            .init(id: "settings.museExport", title: "AIアシスタント向けの書き出し", destination: .museExport),
+        ]
+#else
+        let dataRows: [KMSettingsRow] = [
             .init(id: "settings.backup", title: "バックアップと復元", destination: .backup),
         ]
-#if KM_PERSONAL
-        dataRows.append(.init(id: "settings.museExport", title: "AIアシスタント向けの書き出し", destination: .museExport))
 #endif
-        dataRows.append(.init(id: "settings.cleanup", title: "原本の整理・全削除", isDestructive: true))
         var result: [KMSettingsSection] = [
             KMSettingsSection(title: "家計簿", rows: [
                 .init(id: "settings.categoryRules", title: "分類ルール", destination: .categoryRules),

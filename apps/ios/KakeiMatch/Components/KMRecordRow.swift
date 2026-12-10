@@ -15,6 +15,7 @@ struct KMRecordSummary {
     var needsReview = false
     var showDate = true
     var expenseMemoTitle = false
+    var isRecurring = false
 
     private var trimmedMemo: String? {
         guard let memo = memo?.trimmingCharacters(in: .whitespacesAndNewlines), !memo.isEmpty else { return nil }
@@ -31,7 +32,8 @@ struct KMRecordSummary {
         return payeeName.flatMap { $0.isEmpty ? nil : $0 } ?? (kind == .transfer ? "口座間振替" : kindLabel ?? "支出")
     }
     private var noteParts: [String] {
-        var parts: [String?] = [showDate ? shortDate : nil]
+        // 色ではなく文字で示す。
+        var parts: [String?] = [showDate ? shortDate : nil, isRecurring ? "定期" : nil]
         if kind == .expense && expenseMemoTitle {
             parts += [payeeName, accountName]
         } else {

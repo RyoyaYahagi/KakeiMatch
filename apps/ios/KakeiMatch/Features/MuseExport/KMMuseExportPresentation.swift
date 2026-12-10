@@ -9,6 +9,7 @@ enum KMMuseExportPresentation {
     static let description = "残高、取引（店名とメモを含みます）、月ごとのカテゴリ別支出を、1つのファイルにまとめて書き出します。"
     static let sensitiveNotice = "ファイルは暗号化されません。自分のGoogle Driveなど、自分だけが見られる場所に保存し、他人と共有しないでください。"
     static let readOnlyNotice = "書き出したファイルをこのアプリへ読み込むことはありません。家計データは変わりません。"
+    static let backupNotice = "この書き出しはバックアップ復元には使えません。原本写真も含まれません。原本写真を含むバックアップは「バックアップと復元」から書き出してください（削除済みの原本は含まれません）。"
     static let periodTitle = "期間"
     static let fromLabel = "開始月"
     static let toLabel = "終了月"

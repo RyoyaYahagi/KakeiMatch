@@ -96,7 +96,8 @@ enum KMRecordsPresentation {
             accountName: account, memo: row.memo, excludedFromSpending: row.excludedFromSpending == true,
             // PWA search does not show receipt / review annotations.
             hasReceipt: !search && receipt?.image != nil, needsReview: !search && needsReview,
-            showDate: search, expenseMemoTitle: !search && filter == .expense)
+            showDate: search, expenseMemoTitle: !search && filter == .expense,
+            isRecurring: KMRecurringScheduleService.isScheduleGenerated(importedId: row.importedId))
     }
 
     static func pendingTitle(_ receipt: KMReceipt) -> String {

@@ -57,6 +57,21 @@ enum KMNativeAuthPresentation {
         return "今月 \(used)/\(limit)回"
     }
 
+    struct ChooserQuota: Equatable {
+        let remainingText: String
+        let limitNotice: String?
+    }
+
+    /// 追加シートの残り回数。サーバーが返した remaining だけを使い、used/limit から推測しない。
+    static func chooserQuota(plan: String, period: String, remaining: Int?) -> ChooserQuota? {
+        guard let remaining else { return nil }
+        let scope = period == "day" ? "今日" : "今月"
+        if remaining > 0 { return ChooserQuota(remainingText: "AI読み取り \(scope)あと\(remaining)回", limitNotice: nil) }
+        var notice = "手入力は無料で続けられます。自動で課金されることはありません。"
+        if plan == "free" || plan == "guest" { notice += "Plusは月額200円です。" }
+        return ChooserQuota(remainingText: "AI読み取り \(scope)はあと0回", limitNotice: notice)
+    }
+
     /// 0...1 for the PWA `.usage-meter`; nil hides the bar, as `meter.hidden` does.
     static func usageFraction(plan: String, used: Int, limit: Int?) -> Double? {
         guard let limit, limit > 0 else { return nil }

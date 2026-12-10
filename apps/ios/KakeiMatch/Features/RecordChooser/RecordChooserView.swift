@@ -17,7 +17,7 @@ enum KMEntryDestination: String, CaseIterable {
         case .receipt: "写真を残して、品目まで読み取れます"
         case .photo: "保存したレシート"
         case .expense: "レシートなし"
-        case .income: "給与・臨時収入"
+        case .income: "給与明細の撮影・臨時収入"
         case .transfer: "現金の引き出しなど"
         case .payroll: "写真を読み取り、手取りを収入に登録します"
         }
@@ -31,6 +31,8 @@ enum KMEntryDestination: String, CaseIterable {
 struct RecordChooserView: View {
     let choose: (KMEntryDestination) -> Void
     let openRecurring: () -> Void
+    /// nil while the remaining count is unknown; nothing is shown then.
+    var aiQuota: KMNativeAuthPresentation.ChooserQuota? = nil
     var body: some View {
         VStack(spacing: KMSpacing.space3) {
             Button { choose(.receipt) } label: {
@@ -55,6 +57,20 @@ struct RecordChooserView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("レシートを撮る")
             .accessibilityIdentifier("chooser.receipt")
+            if let aiQuota {
+                VStack(alignment: .leading, spacing: KMSpacing.space1) {
+                    Text(aiQuota.remainingText)
+                        .font(KMTypography.body(14, weight: .bold)).foregroundStyle(KMColor.text)
+                        .accessibilityIdentifier("chooser.aiRemaining")
+                    if let notice = aiQuota.limitNotice {
+                        Text(notice)
+                            .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("chooser.aiLimitNotice")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: KMSpacing.space2), GridItem(.flexible())], spacing: KMSpacing.space2) {
                 ForEach(KMEntryDestination.allCases.filter { $0 != .receipt && $0 != .payroll }, id: \.self) { destination in
                     Button { choose(destination) } label: {
