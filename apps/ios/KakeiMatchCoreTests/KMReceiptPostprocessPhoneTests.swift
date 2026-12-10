@@ -4,98 +4,47 @@ import Foundation
 import Testing
 @testable import KakeiMatchCore
 
-/// Red-first test suite for Issue #548 (isolated phone number masking retry):
-/// 1. Second-pass `usesLanguageCorrection = false` OCR on phone-anchor regions to recover truncated digits
-/// 2. Same-line fragmented phone token concatenation with lookalikes and gap handling,
-///    masking only character ranges (`boundingBox(for:)`) so adjacent kept fields stay untouched
+/// Issue #548: phone numbers are no longer masked (the owner's decision on 2026-12-10: a store's number is public).
+/// A TEL line gets no extra OCR pass of its own, and a phone number cut into pieces is not joined to be masked.
 struct KMReceiptPostprocessPhoneTests {
 
     @Test
-    func phoneAnchorSecondPassRecoversTruncatedDigitsAndMasksCharacterRangeOnly() async throws {
+    func telLineGetsNoSecondPassAndItsNumberStaysReadable() async throws {
         let width = 900
         let height = 1000
         let phoneLinePx = CGRect(x: 60, y: 820, width: 760, height: 30)
         let itemLinePx = CGRect(x: 60, y: 620, width: 400, height: 30)
+        let lineText = "ShopAlpha TEL 03 1234 5678 2026/12/09"
 
         let image = try Self.makeSyntheticImage(width: width, height: height) { context in
-            Self.drawTextLine(in: context, text: "ShopAlpha TEL 03-1234-5678 2026/12/09", rect: phoneLinePx, gray: 0.08)
+            Self.drawTextLine(in: context, text: lineText, rect: phoneLinePx, gray: 0.08)
             Self.drawTextLine(in: context, text: "Coffee 380 yen", rect: itemLinePx, gray: 0.08)
         }
 
-        let fullLineText = "ShopAlpha TEL 03-1234-5678 2026/12/09"
-        let truncatedText = "ShopAlpha TEL 03-1234"
         let phoneLineNorm = Self.pixelRectToVisionNormalized(phoneLinePx, imageWidth: width, imageHeight: height)
         let itemLineNorm = Self.pixelRectToVisionNormalized(itemLinePx, imageWidth: width, imageHeight: height)
-
-        // Expected character-level sub-boxes on the full line (proportional to character offsets).
-        let merchantNorm = Self.proportionalSubRect(of: phoneLineNorm, text: fullLineText, substring: "ShopAlpha")
-        let fullPhoneNorm = Self.proportionalSubRect(of: phoneLineNorm, text: fullLineText, substring: "03-1234-5678")
-        let trailingDigitsNorm = Self.proportionalSubRect(of: phoneLineNorm, text: fullLineText, substring: "-5678")
-        let dateNorm = Self.proportionalSubRect(of: phoneLineNorm, text: fullLineText, substring: "2026/12/09")
-
-        // Truncated Pass 0 box covers only the left portion of the line.
-        let truncatedWidth: CGFloat = phoneLineNorm.width * CGFloat(truncatedText.count) / CGFloat(fullLineText.count)
-        let truncatedNorm = CGRect(
-            x: phoneLineNorm.minX,
-            y: phoneLineNorm.minY,
-            width: truncatedWidth,
-            height: phoneLineNorm.height
-        )
+        let phoneNorm = Self.proportionalSubRect(of: phoneLineNorm, text: lineText, substring: "03 1234 5678")
 
         let callCounter = CounterBox()
         let detection = try await KMVisionRedactor.detect(
             image,
             allowRedetection: true,
-            recognizeText: { target in
-                let call = callCounter.increment()
-                if call == 1 {
-                    // Pass 0 full-page OCR: truncates "-5678" on the TEL line.
-                    return [
-                        Self.makeProportionalObservation(text: truncatedText, boundingBox: truncatedNorm),
-                        Self.makeProportionalObservation(text: "Coffee 380 yen", boundingBox: itemLineNorm),
-                    ]
-                }
-                // Second-pass OCR on the cropped anchor strip recovers the full phone line.
-                let targetW = CGFloat(target.width)
-                let cropBox = CGRect(
-                    x: phoneLinePx.minX / targetW,
-                    y: 0.35,
-                    width: phoneLinePx.width / targetW,
-                    height: 0.30
-                )
+            recognizeText: { _ in
+                callCounter.increment()
                 return [
-                    Self.makeProportionalObservation(text: fullLineText, boundingBox: cropBox),
+                    Self.makeProportionalObservation(text: lineText, boundingBox: phoneLineNorm),
+                    Self.makeProportionalObservation(text: "Coffee 380 yen", boundingBox: itemLineNorm),
                 ]
             },
             detectBarcodes: { _, _ in [] }
         )
 
-        #expect(callCounter.value >= 2, "Expected second-pass OCR to run on the TEL anchor region")
-
-        let phoneRuleSet: Set<KMRedactionRule> = [.phone, .labelInline, .labelSameLine]
-        let phoneMasks: [CGRect] = zip(detection.regions, detection.regionRules).compactMap { rect, rule in
-            phoneRuleSet.contains(rule) ? rect : nil
-        }
-        // The previously truncated "-5678" digits must now be covered.
-        let tailCovered = phoneMasks.contains { Self.coverageRatio(mask: $0, target: trailingDigitsNorm) >= 0.80 }
-        let fullCovered = Self.unionCoverageRatio(masks: phoneMasks, target: fullPhoneNorm) >= 0.90
-        #expect(
-            tailCovered || fullCovered,
-            "Second-pass OCR must recover and mask the truncated trailing phone digits"
-        )
-        // Merchant name and date on the same line must remain untouched (character-range masking, not whole-line).
-        #expect(
-            detection.regions.allSatisfy { $0.intersection(merchantNorm).isEmpty },
-            "Character-range phone mask must not cover merchant name on the same line"
-        )
-        #expect(
-            detection.regions.allSatisfy { $0.intersection(dateNorm).isEmpty },
-            "Character-range phone mask must not cover date on the same line"
-        )
+        #expect(callCounter.value == 1, "A TEL line must not start an OCR pass of its own")
+        #expect(detection.regions.allSatisfy { $0.intersection(phoneNorm).isEmpty }, "The phone number must stay readable")
     }
 
     @Test
-    func fragmentedSameLinePhoneWithLookalikesAndGapMasksCharacterRangesOnly() throws {
+    func fragmentedTelLineWithLookalikesIsNotJoinedIntoAMask() throws {
         let imageSize = CGSize(width: 900, height: 1200)
         // Single visual line: y in [0.80, 0.825] (charHeight = 30px).
         // Obs 0: "渋谷商店 TEL:"
@@ -115,24 +64,9 @@ struct KMReceiptPostprocessPhoneTests {
         let merchantNorm = Self.proportionalSubRect(of: obs0Box, text: obs0.text, substring: "渋谷商店")
         let regNoNorm = Self.proportionalSubRect(of: obs2Box, text: obs2.text, substring: "T1234567890123")
 
-        // Both "O3-1234" and "5678" must be masked.
-        #expect(
-            Self.unionCoverageRatio(masks: detected.regions, target: obs1Box) >= 0.90,
-            "Expected area-code+exchange fragment 'O3-1234' to be masked"
-        )
-        #expect(
-            Self.unionCoverageRatio(masks: detected.regions, target: digits5678Norm) >= 0.90,
-            "Expected trailing phone fragment '5678' across gap to be masked by character range"
-        )
-        // Merchant name on left and registration number on right must stay completely unmasked.
-        #expect(
-            detected.regions.allSatisfy { $0.intersection(merchantNorm).isEmpty },
-            "Phone mask must not cover merchant name on the same line"
-        )
-        #expect(
-            detected.regions.allSatisfy { $0.intersection(regNoNorm).isEmpty },
-            "Phone mask must not cover registration number on the same line"
-        )
+        for (name, box) in [("O3-1234", obs1Box), ("5678", digits5678Norm), ("渋谷商店", merchantNorm), ("T1234567890123", regNoNorm)] {
+            #expect(detected.regions.allSatisfy { $0.intersection(box).isEmpty }, "\(name) must stay readable")
+        }
     }
 
     // MARK: - Helpers
@@ -226,32 +160,5 @@ struct KMReceiptPostprocessPhoneTests {
             width: rect.width / imgW,
             height: rect.height / imgH
         )
-    }
-
-    private static func coverageRatio(mask: CGRect, target: CGRect) -> CGFloat {
-        let inter = mask.intersection(target)
-        guard !inter.isNull, !inter.isEmpty, target.width > 0, target.height > 0 else { return 0 }
-        return (inter.width * inter.height) / (target.width * target.height)
-    }
-
-    private static func unionCoverageRatio(masks: [CGRect], target: CGRect) -> CGFloat {
-        guard target.width > 0, target.height > 0 else { return 0 }
-        let samplesX = 20
-        let samplesY = 6
-        let stepX: CGFloat = target.width / CGFloat(samplesX)
-        let stepY: CGFloat = target.height / CGFloat(samplesY)
-        var covered = 0
-        let total = samplesX * samplesY
-        for ix in 0..<samplesX {
-            let x: CGFloat = target.minX + (CGFloat(ix) + 0.5) * stepX
-            for iy in 0..<samplesY {
-                let y: CGFloat = target.minY + (CGFloat(iy) + 0.5) * stepY
-                let pt = CGPoint(x: x, y: y)
-                if masks.contains(where: { $0.contains(pt) }) {
-                    covered += 1
-                }
-            }
-        }
-        return CGFloat(covered) / CGFloat(total)
     }
 }

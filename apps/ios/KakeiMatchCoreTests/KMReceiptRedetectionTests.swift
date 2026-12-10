@@ -530,7 +530,7 @@ struct KMReceiptRedetectionTests {
             unmaskedDigitCandidates: [],
             medianCharHeight: 0.04,
             lineTexts: ["会員番号: 123456", "TEL 06-1234-5678"],
-            regionRules: [.labelInline, .phone],
+            regionRules: [.labelInline, .postal],
             regionTexts: ["123456", "06-1234-5678"]
         )
 
@@ -540,7 +540,7 @@ struct KMReceiptRedetectionTests {
         // Novel region from combined must be appended.
         #expect(merged.regions.contains { $0 == novelPhoneBox })
         #expect(merged.regionRules.contains(.labelInline))
-        #expect(merged.regionRules.contains(.phone))
+        #expect(merged.regionRules.contains(.postal))
         #expect(merged.regions.count == merged.regionRules.count)
     }
 
@@ -607,11 +607,11 @@ struct KMReceiptRedetectionTests {
                     && $0.maxY >= baseRegion.maxY - 1e-5
             })
         }
-        // Bottom phone band is added with `.phone` rule.
+        // The bottom band's 10-digit number is added by the digit-count rule (phone numbers have no rule of their own).
         let bottomNorm = Self.pixelRectToVisionNormalized(bottomPhonePx, imageWidth: width, imageHeight: height)
         #expect(redetected.regions.count > baseline.regions.count)
         #expect(zip(redetected.regions, redetected.regionRules).contains { rect, rule in
-            rule == .phone && !rect.intersection(bottomNorm).isEmpty
+            rule == .digitsLeadingZero10To11 && !rect.intersection(bottomNorm).isEmpty
         })
     }
 
@@ -808,7 +808,7 @@ struct KMReceiptRedetectionTests {
         #expect(outcome.diagnostics.acceptedPass == 1)
         #expect(outcome.diagnostics.stopReason == nil)
         #expect(outcome.diagnostics.maskRules.contains { $0.contains(.barcode) })
-        #expect(outcome.diagnostics.maskRules.contains { $0.contains(.phone) })
+        #expect(outcome.diagnostics.maskRules.contains { $0.contains(.digitsLeadingZero10To11) })
 
         let result = try #require(outcome.result)
         let source = try #require(CGImageSourceCreateWithData(result.data as CFData, nil))

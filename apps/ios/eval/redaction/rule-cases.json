@@ -1798,7 +1798,7 @@
       ],
       "keep": [],
       "status": "decided",
-      "baseline": "pass"
+      "baseline": "leak"
     },
     {
       "id": "phone-04",
@@ -1814,7 +1814,7 @@
       ],
       "keep": [],
       "status": "decided",
-      "baseline": "pass"
+      "baseline": "leak"
     },
     {
       "id": "phone-05",
@@ -1846,7 +1846,7 @@
       ],
       "keep": [],
       "status": "decided",
-      "baseline": "pass"
+      "baseline": "leak"
     },
     {
       "id": "phone-07",
@@ -1878,7 +1878,7 @@
       ],
       "keep": [],
       "status": "decided",
-      "baseline": "pass"
+      "baseline": "leak"
     },
     {
       "id": "phone-09",
@@ -3816,7 +3816,7 @@
       ],
       "keep": [],
       "status": "decided",
-      "baseline": "pass",
+      "baseline": "leak",
       "note": "電話のラベルの後ろの短い番号"
     },
     {
@@ -3833,7 +3833,7 @@
       ],
       "keep": [],
       "status": "decided",
-      "baseline": "pass",
+      "baseline": "leak",
       "note": "全角コロンの電話ラベル"
     },
     {
@@ -3850,7 +3850,7 @@
       ],
       "keep": [],
       "status": "decided",
-      "baseline": "pass",
+      "baseline": "leak",
       "note": "℡ のラベルと値"
     },
     {
@@ -3897,7 +3897,7 @@
         "¥"
       ],
       "status": "decided",
-      "baseline": "pass",
+      "baseline": "leak",
       "note": "電話の一致の後ろに「-9」が続く。連続の端まで隠す"
     },
     {
@@ -3916,7 +3916,7 @@
         "@"
       ],
       "status": "decided",
-      "baseline": "pass",
+      "baseline": "leak",
       "note": "@ の後ろの電話と、続く「-9」"
     },
     {

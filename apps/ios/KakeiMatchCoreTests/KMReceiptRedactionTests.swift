@@ -48,16 +48,52 @@ struct KMReceiptRedactionTests {
         #expect(brandMasks.map { String(branded[$0]) } == ["1234"])
     }
 
+    /// Phone numbers are not masked (the owner's decision on 2026-12-10: a store's number is public). What still covers part of
+    /// one is a digit-count rule that protects the other classes; the area code before it stays readable.
     @Test(arguments: ["03(1234)5678", "０３（１２３４）５６７８", "03 (1234)-5678", "(03)1234-5678",
                       "+81 3(1234)5678", "090(1234)5678"])
-    func masksEntireParenthesizedPhoneNumber(_ text: String) {
+    func leavesTheAreaCodeOfAParenthesizedPhoneNumberReadable(_ text: String) {
         let line = "お問い合わせ " + text
-        let masks = KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false)
-        #expect(masks.contains { String(line[$0]) == text })
+        let start = Self.offsets(of: text, in: line).lowerBound
+        let masked = Self.maskedOffsets(KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false), in: line)
+        #expect(!masked.contains(start) && !masked.contains(start + 1), "\(text) lost its first characters")
+        #expect(Self.offsets(of: "お問い合わせ", in: line).allSatisfy { !masked.contains($0) })
+    }
+
+    /// Lines whose phone number no digit-count rule reaches: nothing on them is masked any more.
+    @Test(arguments: [
+        "お問い合わせ 03 1234 5678",
+        "お問い合わせ 0120 123 456",
+        "お問い合わせ 03(1234)5678",
+        "TEL 03 1234 5678",
+        "☎ 0120 123 456",
+        "電話:1234",
+        "電話：5678",
+        "電話番号 1234",
+        "TEL 1234",
+        "FAX:1234",
+        "℡ 1234",
+        "フリーダイヤル 1234",
+        "ナビダイヤル 1234",
+    ])
+    func phoneNumbersAreNotMasked(_ line: String) {
+        let ranges = KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false)
+        #expect(ranges.isEmpty, "\(line) was masked as \(ranges.map { String(line[$0]) })")
+        #expect(Self.detectedOffsets(in: line).isEmpty, "\(line) was masked by detectRegions")
+    }
+
+    /// A phone label is no longer a sensitive label: it binds no value on its own line or on the next.
+    @Test(arguments: ["電話番号", "電話", "TEL", "tel", "FAX", "℡", "☎", "☏", "フリーダイヤル", "ナビダイヤル"])
+    func phoneLabelsBindNoValue(_ label: String) {
+        let labelLine = label + "："
+        let value = "1234"
+        #expect(!KMRedactionRules.expectsValue(labelLine))
+        #expect(KMRedactionRules.ranges(in: value, confidence: 0.99, afterLabel: KMRedactionRules.expectsValue(labelLine)).isEmpty)
+        #expect(KMRedactionRules.ranges(in: labelLine + value, confidence: 0.99, afterLabel: false).isEmpty)
     }
 
     @Test(arguments: ["会員番号", "承認No.", "レシート番号", "端末ID", "取引番号", "伝票No",
-                      "カード番号", "下４桁", "電話番号", "郵便番号", "Member ID", "tel"])
+                      "カード番号", "下４桁", "郵便番号", "Member ID"])
     func masksHighConfidenceValueAfterSensitiveLabel(_ label: String) {
         let labelLine = label + "："
         let value = "1234"
@@ -137,13 +173,14 @@ struct KMReceiptRedactionTests {
         "03 − 1234 − 5678",
         "+81 3 − 1234 − 5678",
     ])
-    func masksUnicodeHyphenPhoneNumbersWithParensOrSpaces(_ text: String) {
+    func leavesTheAreaCodeOfAUnicodeHyphenPhoneNumberReadable(_ text: String) {
         let line = "お問い合わせ " + text
-        let masks = KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false)
-        #expect(masks.contains { String(line[$0]) == text })
-
+        let start = Self.offsets(of: text, in: line).lowerBound
+        let masked = Self.maskedOffsets(KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false), in: line)
         let detected = Self.detectedOffsets(in: line)
-        #expect(Self.offsets(of: text, in: line).allSatisfy(detected.contains))
+        for offsets in [masked, detected] {
+            #expect(!offsets.contains(start) && !offsets.contains(start + 1), "\(text) lost its first characters")
+        }
     }
 
     @Test
@@ -658,7 +695,7 @@ struct KMReceiptRedactionTests {
                     text: ["Synthetic Market 2026/12/05"],
                     readable: true,
                     regionObservationLines: [target],
-                    regionRules: [.phone],
+                    regionRules: [.postal],
                     regionKinds: [.text]
                 )
             }
@@ -710,7 +747,7 @@ struct KMReceiptRedactionTests {
                     readable: true,
                     protectedRegions: [protectedNorm],
                     regionObservationLines: [target],
-                    regionRules: [.phone],
+                    regionRules: [.postal],
                     regionKinds: [.text]
                 )
             }
@@ -787,7 +824,7 @@ struct KMReceiptRedactionTests {
                     readable: true,
                     protectedRegions: [protectedNorm],
                     regionObservationLines: [target],
-                    regionRules: [.phone],
+                    regionRules: [.postal],
                     regionKinds: [.text]
                 )
             }
@@ -978,11 +1015,15 @@ struct KMReceiptRedactionTests {
         ("お問い合わせ 03_1234_5678", "03_1234_5678"),
         ("お問い合わせ 06:1234-5678", "06:1234-5678"),
     ])
-    func phoneFormatsTollFreeInternationalAndSeparatorsAreFullyMasked(_ line: String, _ target: String) {
+    func phoneFormatsAreLeftToTheRulesOfOtherClasses(_ line: String, _ target: String) {
         let ranges = KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false)
         let masked = Self.maskedOffsets(ranges, in: line)
-        #expect(Self.offsets(of: target, in: line).allSatisfy(masked.contains))
         #expect(Self.offsets(of: "お問い合わせ", in: line).allSatisfy { !masked.contains($0) })
+        // Only the digit-count and postal rules, which protect the other classes, may still cover part of a phone number.
+        let observation = KMOCRLineObservation(text: line, confidence: 0.99, boundingBox: CGRect(x: 0.02, y: 0.5, width: 0.9, height: 0.04))
+        let detection = KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000))
+        let otherClassRules: Set<KMRedactionRule> = [.digitsGe12, .digitsLeadingZero10To11, .digits8To11, .digitGroups8To11, .postal]
+        #expect(Set(detection.regionRules).isSubset(of: otherClassRules), "\(target): \(detection.regionRules)")
     }
 
     @Test(arguments: [
@@ -1003,7 +1044,7 @@ struct KMReceiptRedactionTests {
 
     @Test
     func nineDigitHyphenatedCodeIsRejectedByPhoneRuleAndHandledByDigitBand() {
-        // Standalone 9-digit codes on plain lines are intentionally masked by `.digits8To11`, not `.phone`.
+        // Standalone 9-digit codes on plain lines are intentionally masked by `.digits8To11`.
         let obs = KMOCRLineObservation(
             text: "012-345-678",
             confidence: 0.99,
@@ -1014,70 +1055,57 @@ struct KMReceiptRedactionTests {
         #expect(KMRedactionRules.ranges(in: "りんご 012-345-678 ¥100", confidence: 0.99, afterLabel: false, lineKind: .item).isEmpty)
     }
 
+    /// The area code of a phone number cut from its tail is not masked: only a tail that a digit-count or postal rule reaches is.
     @Test
-    func splitPhoneAreaCodePrefixIsNotLeftUnmasked() {
+    func splitPhoneAreaCodePrefixIsLeftReadable() {
         let imageSize = CGSize(width: 1000, height: 1000)
+        func untouched(_ detection: KMRedactionDetection, _ box: CGRect) -> Bool {
+            detection.regions.allSatisfy { $0.intersection(box).isEmpty }
+        }
 
         // Gap > 1.35 * charHeightPx (60px > 54px) between "06-" and "1234-5678".
         let head1 = KMOCRLineObservation(text: "06-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.06, height: 0.04))
         let tail1 = KMOCRLineObservation(text: "1234-5678", confidence: 0.98, boundingBox: CGRect(x: 0.17, y: 0.50, width: 0.18, height: 0.04))
         let d1 = KMRedactionRules.detectRegions(in: [head1, tail1], imageSize: imageSize)
-        #expect(d1.regions.contains { $0.contains(head1.boundingBox) })
+        #expect(untouched(d1, head1.boundingBox))
         #expect(d1.regions.contains { $0.contains(tail1.boundingBox) })
 
         // Postal-shaped 7-digit tail "123-4567" preceded by "072-".
         let head2 = KMOCRLineObservation(text: "072-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.08, height: 0.04))
         let tail2 = KMOCRLineObservation(text: "123-4567", confidence: 0.98, boundingBox: CGRect(x: 0.19, y: 0.50, width: 0.16, height: 0.04))
         let d2 = KMRedactionRules.detectRegions(in: [head2, tail2], imageSize: imageSize)
-        #expect(d2.regions.contains { $0.contains(head2.boundingBox) })
+        #expect(untouched(d2, head2.boundingBox))
         #expect(d2.regions.contains { $0.contains(tail2.boundingBox) })
 
         // OCR lookalike "O6-" before "1234-5678".
         let head3 = KMOCRLineObservation(text: "O6-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.06, height: 0.04))
         let tail3 = KMOCRLineObservation(text: "1234-5678", confidence: 0.98, boundingBox: CGRect(x: 0.13, y: 0.50, width: 0.18, height: 0.04))
         let d3 = KMRedactionRules.detectRegions(in: [head3, tail3], imageSize: imageSize)
-        #expect(d3.regions.contains { $0.contains(head3.boundingBox) })
+        #expect(untouched(d3, head3.boundingBox))
         #expect(d3.regions.contains { $0.contains(tail3.boundingBox) })
 
-        // Split 4-3-3 toll-free number "0120-" + "123-456".
+        // Split 4-3-3 toll-free number "0120-" + "123-456": no rule of another class reaches either piece.
         let head4 = KMOCRLineObservation(text: "0120-", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.10, height: 0.04))
         let tail4 = KMOCRLineObservation(text: "123-456", confidence: 0.98, boundingBox: CGRect(x: 0.16, y: 0.50, width: 0.14, height: 0.04))
         let d4 = KMRedactionRules.detectRegions(in: [head4, tail4], imageSize: imageSize)
-        #expect(d4.regions.contains { $0.contains(head4.boundingBox) })
-        #expect(d4.regions.contains { $0.contains(tail4.boundingBox) })
+        #expect(d4.regions.isEmpty)
     }
 
+    /// Phone labels (電話, FAX, ☎, フリーダイヤル) bind no value: a number after them is judged by the digit-count rules alone.
     @Test
-    func phoneOnLongLineClampsFlushEdgeAndRecognizesFaxAndDenwaLabels() {
+    func phoneLabelsOnALineBindNothing() {
         let imageSize = CGSize(width: 1000, height: 1000)
-
-        // Long mixed line (< 60% phone): Vision trims the right edge of boxForRange, yet flush endIndex clamps to obs.boundingBox.maxX.
-        let lineText = "スーパーマーケット 大阪駅前店 電話 06-1234-5678"
-        let lineBox = CGRect(x: 0.05, y: 0.50, width: 0.85, height: 0.04)
-        let obs = KMOCRLineObservation(
-            text: lineText,
-            confidence: 0.98,
-            boundingBox: lineBox,
-            boxForRange: { range in
-                let sub = String(lineText[range])
-                if sub == "06-1234-5678" { return CGRect(x: 0.60, y: 0.50, width: 0.25, height: 0.04) }
-                if sub == "電話" { return CGRect(x: 0.48, y: 0.50, width: 0.08, height: 0.04) }
-                return nil
-            }
-        )
-        let detection = KMRedactionRules.detectRegions(in: [obs], imageSize: imageSize)
-        #expect(detection.regionRules.contains(.labelSameLine))
-        #expect(detection.regions.contains { $0.maxX >= lineBox.maxX - 0.001 })
-
-        // Space-separated 電話, FAX, ☎, and フリーダイヤル labels bind their values.
+        let labelRules: Set<KMRedactionRule> = [.labelInline, .labelSameLine, .labelSameLineFar, .labelBelow, .labelAbove]
         for sample in [
+            "スーパーマーケット 大阪駅前店 電話 06-1234-5678",
             "〇〇スーパー FAX 06-1234-5679",
             "☎ 0120 123 456",
             "フリーダイヤル 0120-123-456",
         ] {
             let lineObs = KMOCRLineObservation(text: sample, confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.50, width: 0.80, height: 0.04))
             let result = KMRedactionRules.detectRegions(in: [lineObs], imageSize: imageSize)
-            #expect(result.regionRules.contains(.labelSameLine), "expected label binding for \(sample)")
+            #expect(Set(result.regionRules).isDisjoint(with: labelRules), "\(sample): \(result.regionRules)")
+            #expect(Set(result.regionRules).isSubset(of: [.digitsLeadingZero10To11]), "\(sample): \(result.regionRules)")
         }
     }
 
