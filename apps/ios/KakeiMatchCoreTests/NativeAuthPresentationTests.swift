@@ -64,4 +64,24 @@ struct NativeAuthPresentationTests {
         #expect(aiSection.rows[0].value == "今日 2/5回")
         #expect(aiSection.rows[0].destination == .ai)
     }
+
+    @Test func chooserQuotaShowsRemainingOnlyWhenServerReturnedIt() {
+        #expect(KMNativeAuthPresentation.chooserQuota(plan: "free", period: "day", remaining: nil) == nil)
+        let some = KMNativeAuthPresentation.chooserQuota(plan: "free", period: "day", remaining: 2)
+        #expect(some?.remainingText == "AI読み取り 今日あと2回")
+        #expect(some?.limitNotice == nil)
+        #expect(KMNativeAuthPresentation.chooserQuota(plan: "pro", period: "month", remaining: 7)?.remainingText == "AI読み取り 今月あと7回")
+    }
+
+    @Test func chooserQuotaExplainsFreeManualEntryAndPlusPriceAtLimit() throws {
+        let free = try #require(KMNativeAuthPresentation.chooserQuota(plan: "free", period: "day", remaining: 0))
+        #expect(free.remainingText == "AI読み取り 今日はあと0回")
+        let notice = try #require(free.limitNotice)
+        #expect(notice.contains("手入力は無料で続けられます"))
+        #expect(notice.contains("自動で課金されることはありません"))
+        #expect(notice.contains("Plusは月額200円"))
+        let plus = try #require(KMNativeAuthPresentation.chooserQuota(plan: "family", period: "month", remaining: 0))
+        #expect(plus.limitNotice?.contains("手入力は無料") == true)
+        #expect(plus.limitNotice?.contains("200円") == false)
+    }
 }
