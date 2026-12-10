@@ -44,8 +44,14 @@ struct KMInputRow: View {
             .foregroundStyle(KMColor.muted)
     }
 
+    /// Shows "¥260,000" while the bound value stays plain digits, so validation and saving are unchanged.
+    private var amountBinding: Binding<String> {
+        Binding(get: { KMAmountFormatter.editableYen(value) },
+                set: { value = KMAmountFormatter.digitsOnly($0) })
+    }
+
     private var field: some View {
-        TextField(hint, text: $value)
+        TextField(hint, text: isAmount ? amountBinding : $value)
             .textFieldStyle(.plain)
             .font(isAmount ? KMTypography.number(30, weight: .bold) : KMTypography.body(16, weight: .medium))
             .keyboardType(isAmount ? .numberPad : .default)

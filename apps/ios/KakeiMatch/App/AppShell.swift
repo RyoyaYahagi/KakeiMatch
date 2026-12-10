@@ -9,6 +9,7 @@ struct AppShell: View {
     @State private var budgetRouteMonth: KMYearMonth?
     @State private var settingsAccountsRoute = false
     @State private var settingsBackupRoute = false
+    @State private var settingsRecurringRoute = false
     @State private var recordsSearchInitialDraft: KMRecordsSearchDraft?
     @State private var recordsRefreshToken = 0
     @State private var deletionNotice = KMDeletionNoticeModel()
@@ -115,9 +116,11 @@ struct AppShell: View {
                                     case .settings: SettingsView(initialBudgetMonth: budgetRouteMonth,
                                         initialAccounts: settingsAccountsRoute,
                                         initialBackup: settingsBackupRoute,
+                                        initialRecurring: settingsRecurringRoute,
                                         onBudgetBack: { budgetRouteMonth = nil },
                                         onAccountsBack: { settingsAccountsRoute = false },
                                         onBackupBack: { settingsBackupRoute = false },
+                                        onRecurringBack: { settingsRecurringRoute = false },
                                         onOpenMoneyForward: { moneyForwardRoute = true },
                                         onDataRestored: { Task { await runRecurringCatchUp() } })
                                     }
@@ -147,6 +150,7 @@ struct AppShell: View {
                     if destination != .settings {
                         settingsAccountsRoute = false
                         settingsBackupRoute = false
+                        settingsRecurringRoute = false
                     }
                     if destination != .records { recordsSearchInitialDraft = nil }
                     deletionNotice.clearTransientStatus()
@@ -189,12 +193,22 @@ struct AppShell: View {
         // the PWA-shaped sheet or removing the underlying page from the screen.
         .fullScreenCover(isPresented: $showsChooser) {
             KMBottomSheet(title: "何を記録しますか？", isPresented: $showsChooser) {
-                RecordChooserView { destination in
+                RecordChooserView(choose: { destination in
+                    settingsRecurringRoute = false
                     tab = .records
                     entryInitialValues = nil
                     entry = destination
                     showsChooser = false
-                }
+                }, openRecurring: {
+                    budgetRouteMonth = nil
+                    settingsAccountsRoute = false
+                    settingsBackupRoute = false
+                    settingsRecurringRoute = true
+                    entry = nil
+                    entryInitialValues = nil
+                    tab = .settings
+                    showsChooser = false
+                })
             }
             .presentationBackground(.clear)
         }

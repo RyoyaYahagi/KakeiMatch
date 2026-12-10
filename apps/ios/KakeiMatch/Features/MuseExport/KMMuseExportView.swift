@@ -183,7 +183,7 @@ struct KMMuseExportView: View {
     private func yearPicker(_ label: String, _ year: Binding<Int>, id: String) -> some View {
         Picker("\(label)の年", selection: year) {
             ForEach(model.selectableYears, id: \.self) { value in
-                Text("\(value)年").tag(value)
+                Text(verbatim: KMMuseExportPresentation.yearLabel(value)).tag(value)
             }
         }
         .pickerStyle(.menu)

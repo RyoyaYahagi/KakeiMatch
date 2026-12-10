@@ -47,6 +47,11 @@ enum KMMuseExportPresentation {
         year >= currentMonth.year ? currentMonth.month : 12
     }
 
+    /// Built from a String: interpolating an Int into Text's localized key would group it as "2,026".
+    static func yearLabel(_ year: Int) -> String {
+        "\(year)年"
+    }
+
     static func monthLabel(_ month: KMYearMonth) -> String {
         "\(month.year)年\(month.month)月"
     }

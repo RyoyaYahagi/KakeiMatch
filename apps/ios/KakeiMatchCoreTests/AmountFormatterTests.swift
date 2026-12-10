@@ -11,6 +11,18 @@ struct AmountFormatterTests {
         #expect(KMAmountFormatter.yen(Int.max) == "¥9,223,372,036,854,775,807")
     }
 
+    @Test func editableAmountShowsYenWithGroupingAndKeepsDigitsOnly() {
+        #expect(KMAmountFormatter.editableYen("260000") == "¥260,000")
+        #expect(KMAmountFormatter.editableYen("") == "")
+        #expect(KMAmountFormatter.editableYen("0") == "¥0")
+        #expect(KMAmountFormatter.editableYen("¥26,0000") == "¥260,000")
+        #expect(KMAmountFormatter.editableYen("abc") == "")
+        #expect(KMAmountFormatter.digitsOnly("¥260,000") == "260000")
+        #expect(KMAmountFormatter.digitsOnly("") == "")
+        // A very long entry must not trap in Int parsing.
+        #expect(KMAmountFormatter.editableYen("99999999999999999999999") == "¥99,999,999,999,999,999,999,999")
+    }
+
     @Test func signUsesAmountExceptTransfers() {
         #expect(KMAmountFormatter.signed(-3284, kind: .expense) == "−¥3,284")
         #expect(KMAmountFormatter.signed(3284, kind: .expense) == "+¥3,284") // refund
