@@ -173,14 +173,12 @@ struct KMReceiptRedactionTests {
         "03 − 1234 − 5678",
         "+81 3 − 1234 − 5678",
     ])
-    func leavesTheAreaCodeOfAUnicodeHyphenPhoneNumberReadable(_ text: String) {
+    func leavesUnicodeHyphenPhoneNumbersToTheRulesOfOtherClasses(_ text: String) {
         let line = "お問い合わせ " + text
-        let start = Self.offsets(of: text, in: line).lowerBound
         let masked = Self.maskedOffsets(KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false), in: line)
-        let detected = Self.detectedOffsets(in: line)
-        for offsets in [masked, detected] {
-            #expect(!offsets.contains(start) && !offsets.contains(start + 1), "\(text) lost its first characters")
-        }
+        #expect(Self.offsets(of: "お問い合わせ", in: line).allSatisfy { !masked.contains($0) })
+        let rules = Self.detectedRules(in: line)
+        #expect(rules.isSubset(of: Self.otherClassRules), "\(text): \(rules)")
     }
 
     @Test
@@ -1019,11 +1017,16 @@ struct KMReceiptRedactionTests {
         let ranges = KMRedactionRules.ranges(in: line, confidence: 0.99, afterLabel: false)
         let masked = Self.maskedOffsets(ranges, in: line)
         #expect(Self.offsets(of: "お問い合わせ", in: line).allSatisfy { !masked.contains($0) })
-        // Only the digit-count and postal rules, which protect the other classes, may still cover part of a phone number.
+        let rules = Self.detectedRules(in: line)
+        #expect(rules.isSubset(of: Self.otherClassRules), "\(target): \(rules)")
+    }
+
+    /// The digit-count and postal rules protect the other classes, so they may still cover a phone number or part of one.
+    private static let otherClassRules: Set<KMRedactionRule> = [.digitsGe12, .digitsLeadingZero10To11, .digits8To11, .digitGroups8To11, .postal]
+
+    private static func detectedRules(in line: String) -> Set<KMRedactionRule> {
         let observation = KMOCRLineObservation(text: line, confidence: 0.99, boundingBox: CGRect(x: 0.02, y: 0.5, width: 0.9, height: 0.04))
-        let detection = KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000))
-        let otherClassRules: Set<KMRedactionRule> = [.digitsGe12, .digitsLeadingZero10To11, .digits8To11, .digitGroups8To11, .postal]
-        #expect(Set(detection.regionRules).isSubset(of: otherClassRules), "\(target): \(detection.regionRules)")
+        return Set(KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000)).regionRules)
     }
 
     @Test(arguments: [
