@@ -351,6 +351,10 @@ public struct EvalAccumulator: Sendable {
     public static let requiredKinds: Set<EvalFieldKind> = [.total, .date, .merchant, .item]
     public static let maxStopPercent = 2
     public static let maxP95Seconds = 3.0
+    /// Classes the redactor no longer masks, so their GT regions are neither leaks nor new leaks. Phone numbers: a store's
+    /// number is public and hiding it protects next to nothing (the owner's decision, 2026-12-10). The ink self-check still
+    /// counts these regions, because it checks the measurement, not the masks.
+    public static let unmaskedClasses: Set<EvalSensitiveClass> = [.phone]
 
     private let inkDelta: Int
     private var report = EvalReport()
@@ -383,7 +387,7 @@ public struct EvalAccumulator: Sendable {
         if let map { recordSelfCheck(sample, map) }
         var leakedClasses: [String] = []
         var regions: [EvalRegionRecord] = []
-        for (index, region) in sample.sensitive.enumerated() {
+        for (index, region) in sample.sensitive.enumerated() where !Self.unmaskedClasses.contains(region.sensitiveClass) {
             let key = region.sensitiveClass.rawValue
             let kind: EvalRegionKind
             if outcome.stop == nil {

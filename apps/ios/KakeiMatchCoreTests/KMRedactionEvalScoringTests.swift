@@ -135,20 +135,42 @@ struct KMRedactionEvalScoringTests {
         let decoded = try Self.samples(#"""
         [{"file": "a.jpg", "fields": [], "sensitive": [
           {"box": [[0.1, 0.1], [0.4, 0.1]], "class": "pan"},
-          {"box": [[0.1, 0.5], [0.4, 0.1]], "class": "phone"},
-          {"box": [[0.1, 0.8], [0.4, 0.1]], "class": "phone"}]},
+          {"box": [[0.1, 0.5], [0.4, 0.1]], "class": "postal"},
+          {"box": [[0.1, 0.8], [0.4, 0.1]], "class": "postal"}]},
          {"file": "b.jpg", "fields": [], "sensitive": [{"box": [[0.1, 0.1], [0.4, 0.1]], "class": "pan"}]}]
         """#)
         var accumulator = EvalAccumulator()
-        // The pan is covered by two overlapping masks, one phone is covered and one is not; the second sample stops.
+        // The pan is covered by two overlapping masks, one postal code is covered and one is not; the second sample stops.
         accumulator.add(decoded[0], Self.sent(masks: [Self.rect(0.05, 0.05, 0.25, 0.2), Self.rect(0.25, 0.05, 0.3, 0.2),
                                                       Self.rect(0.05, 0.45, 0.5, 0.2)]))
         accumulator.add(decoded[1], Self.stopped(.verificationFailed))
         let report = accumulator.finish()
         #expect(report.leaks == 1)
         #expect(report.leaksByClass["pan"] == EvalLeakScore(total: 2, leaked: 0))
-        #expect(report.leaksByClass["phone"] == EvalLeakScore(total: 2, leaked: 1))
+        #expect(report.leaksByClass["postal"] == EvalLeakScore(total: 2, leaked: 1))
         #expect(report.gates["leaks"] == false)
+    }
+
+    /// Phone numbers are not masked (the owner's decision on 2026-12-10: a store's number is public), so a phone region in
+    /// the GT is neither a leak nor a new leak, and the gate does not read it.
+    @Test
+    func phoneRegionsAreNotCountedAsLeaks() throws {
+        let baseline = try EvalBaseline.decode(Data(#"""
+        {"inkParameters": \#(Self.inkParametersJSON), "perSample": [{"file": "a.jpg", "regions": [
+          {"index": 0, "sensitiveClass": "pan", "kind": "covered"}]}]}
+        """#.utf8))
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan"), (Self.box(60, 20, 100, 40), "phone")])
+        var accumulator = EvalAccumulator()
+        accumulator.add(sample, Self.judged([Self.box(10, 20, 50, 40)], nil))
+        let result = accumulator.finish(includeSamples: true, baseline: baseline)
+        #expect(result.leaks == 0)
+        #expect(result.leaksStrict == 0)
+        #expect(result.leaksByClass["phone"] == nil)
+        #expect(result.leakKindsByClass["phone"] == nil)
+        #expect(result.newLeaks == 0)
+        #expect(result.gates["leaks"] == true)
+        #expect(result.perSample?.first?.leakedClasses == [])
+        #expect(result.perSample?.first?.regions.map(\.index) == [0])
     }
 
     @Test
@@ -508,13 +530,13 @@ struct KMRedactionEvalScoringTests {
 
     @Test
     func regionWithoutInkIsJudgedByArea() throws {
-        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "phone")])
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "postal")])
         let partly = Self.scored(sample, Self.judged([Self.box(10, 20, 30, 40)], Self.image()))
         #expect(partly.leaks == 1)
-        #expect(partly.leakKindsByClass["phone"] == ["leak_unverifiable": 1])
+        #expect(partly.leakKindsByClass["postal"] == ["leak_unverifiable": 1])
         let wholly = Self.scored(sample, Self.judged([Self.box(10, 20, 50, 40)], Self.image()))
         #expect(wholly.leaks == 0)
-        #expect(wholly.leakKindsByClass["phone"] == ["covered": 1])
+        #expect(wholly.leakKindsByClass["postal"] == ["covered": 1])
     }
 
     /// Ink is detected from the paper minus Δ (36 levels here, so 194): 194 is exactly that line and counts, 195 is one level short of it.
@@ -906,9 +928,9 @@ struct KMRedactionEvalScoringTests {
         let baseline = try EvalBaseline.decode(Data(#"""
         {"inkParameters": \#(Self.inkParametersJSON), "perSample": [{"file": "a.jpg", "regions": [
           {"index": 0, "sensitiveClass": "pan", "kind": "covered"},
-          {"index": 1, "sensitiveClass": "phone", "kind": "leak_unmasked"}]}]}
+          {"index": 1, "sensitiveClass": "postal", "kind": "leak_unmasked"}]}]}
         """#.utf8))
-        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan"), (Self.box(60, 20, 100, 40), "phone")])
+        let sample = try Self.sample(sensitive: [(Self.box(10, 20, 50, 40), "pan"), (Self.box(60, 20, 100, 40), "postal")])
         var accumulator = EvalAccumulator()
         accumulator.add(sample, Self.judged([], nil))
         let result = accumulator.finish(baseline: baseline)

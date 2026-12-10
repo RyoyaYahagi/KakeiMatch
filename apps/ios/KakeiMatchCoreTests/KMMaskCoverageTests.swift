@@ -3,8 +3,8 @@ import Foundation
 import Testing
 @testable import KakeiMatchCore
 
-/// Coverage of the masks that real receipts left partly uncovered: the margin of a 1D barcode, the box of a phone number
-/// that is most of its line, and the duplicate check of the extra reduced-size barcode pass.
+/// Coverage of the masks that real receipts left partly uncovered: the margin of a 1D barcode, a phone number that is most
+/// of its line (no longer masked), and the duplicate check of the extra reduced-size barcode pass.
 struct KMMaskCoverageTests {
     private func whiteImage(side: Int = 1000) throws -> CGImage {
         let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
@@ -35,25 +35,27 @@ struct KMMaskCoverageTests {
         }
     }
 
-    private func phoneRegion(text: String, rangeBox: CGRect, lineBox: CGRect) -> CGRect? {
+    private func detection(text: String, rangeBox: CGRect, lineBox: CGRect) -> KMRedactionDetection {
         let observation = KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: lineBox, boxForRange: { _ in rangeBox })
-        let detection = KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000))
-        return zip(detection.regionRules, detection.regions).first { $0.0 == .phone }?.1
+        return KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000))
     }
 
-    @Test func aPhoneNumberThatIsMostOfTheLineIsCoveredWholeLine() throws {
+    /// A phone number is not masked, so a line that is mostly one is no longer covered whole: only the digit-count rule
+    /// covers its digits, in the box Vision gives them.
+    @Test func aPhoneNumberThatIsMostOfTheLineIsNotCoveredWholeLine() throws {
         let line = CGRect(x: 0.1, y: 0.5, width: 0.3, height: 0.04)
-        // Vision trimmed the character-range box: the first and last digits are outside it.
         let trimmed = CGRect(x: 0.18, y: 0.5, width: 0.2, height: 0.04)
-        let region = try #require(phoneRegion(text: "TEL 03-1234-5678", rangeBox: trimmed, lineBox: line))
-        #expect(region.contains(line))
+        let found = detection(text: "TEL 03-1234-5678", rangeBox: trimmed, lineBox: line)
+        #expect(found.regionRules == [.digitsLeadingZero10To11])
+        #expect(found.regions.allSatisfy { !$0.contains(line) })
     }
 
-    @Test func aPhoneNumberInsideALongLineKeepsItsOwnBox() throws {
+    @Test func aPhoneNumberInsideALongLineIsLeftToTheDigitCountRule() throws {
         let line = CGRect(x: 0.05, y: 0.5, width: 0.9, height: 0.04)
         let own = CGRect(x: 0.5, y: 0.5, width: 0.2, height: 0.04)
-        let region = try #require(phoneRegion(text: "ご来店ありがとうございました お問い合わせ 03-1234-5678 までどうぞ", rangeBox: own, lineBox: line))
-        #expect(region.minX > 0.3)
+        let found = detection(text: "ご来店ありがとうございました お問い合わせ 03-1234-5678 までどうぞ", rangeBox: own, lineBox: line)
+        #expect(found.regionRules == [.digitsLeadingZero10To11])
+        #expect(found.regions.allSatisfy { $0.minX > 0.3 })
     }
 
     @Test(arguments: ["登録番号 T0312-3456-7890-1", "登録番号 T123-4567-8901-23"])
@@ -61,7 +63,7 @@ struct KMMaskCoverageTests {
         let line = CGRect(x: 0.1, y: 0.5, width: 0.5, height: 0.04)
         let observation = KMOCRLineObservation(text: text, confidence: 0.98, boundingBox: line, boxForRange: { _ in line })
         let detection = KMRedactionRules.detectRegions(in: [observation], imageSize: CGSize(width: 1000, height: 1000))
-        #expect(!detection.regionRules.contains(.phone))
+        #expect(detection.regions.isEmpty)
         #expect(!detection.regionRules.contains(.postal))
     }
 

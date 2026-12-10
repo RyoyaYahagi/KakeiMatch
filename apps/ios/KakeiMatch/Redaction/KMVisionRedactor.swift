@@ -1218,7 +1218,7 @@ public enum KMVisionRedactor {
             guard inkRowCount > 0 else { continue }
 
             let centerFraction = Double(band.rawStart + band.rawEnd) / (2.0 * Double(height))
-            // Header and footer regions hold the highest concentration of missed PII (phone, store contact, card PAN, member ID).
+            // Header and footer regions hold the highest concentration of missed PII (store contact, card PAN, member ID).
             let positionWeight: Double
             if centerFraction <= 0.35 {
                 positionWeight = 1.5
@@ -2162,78 +2162,6 @@ public enum KMVisionRedactor {
         )
     }
 
-    private static func phoneAnchorStripCropRects(
-        from observations: [KMOCRLineObservation],
-        imageWidth: Int,
-        imageHeight: Int,
-        maxStrips: Int = 3
-    ) -> [CGRect] {
-        guard imageWidth > 0, imageHeight > 0, maxStrips > 0 else { return [] }
-        let fullW = CGFloat(imageWidth)
-        let fullH = CGFloat(imageHeight)
-
-        let anchorBoxes: [CGRect] = observations.compactMap { obs in
-            guard KMRedactionRules.isPhoneAnchorText(obs.text),
-                  !obs.boundingBox.isNull,
-                  !obs.boundingBox.isEmpty,
-                  !obs.boundingBox.isInfinite else {
-                return nil
-            }
-            return obs.boundingBox
-        }
-        guard !anchorBoxes.isEmpty else { return [] }
-
-        let sorted = anchorBoxes.sorted { $0.midY > $1.midY }
-        var lineBands: [(minY: CGFloat, maxY: CGFloat)] = []
-        for box in sorted {
-            let boxMinY: CGFloat = box.minY * fullH
-            let boxMaxY: CGFloat = box.maxY * fullH
-            let boxH: CGFloat = max(8.0, boxMaxY - boxMinY)
-            if var last = lineBands.last {
-                let lastH: CGFloat = max(8.0, last.maxY - last.minY)
-                let lastMid: CGFloat = 0.5 * (last.minY + last.maxY)
-                let boxMid: CGFloat = 0.5 * (boxMinY + boxMaxY)
-                let overlap: CGFloat = min(last.maxY, boxMaxY) - max(last.minY, boxMinY)
-                let minBandH: CGFloat = min(lastH, boxH)
-                let maxBandH: CGFloat = max(lastH, boxH)
-                let hasVerticalOverlap = overlap >= 0.25 * minBandH
-                let isMidlineClose = abs(boxMid - lastMid) <= 0.6 * maxBandH
-                if hasVerticalOverlap || isMidlineClose {
-                    last.minY = min(last.minY, boxMinY)
-                    last.maxY = max(last.maxY, boxMaxY)
-                    lineBands[lineBands.count - 1] = last
-                    continue
-                }
-            }
-            lineBands.append((minY: boxMinY, maxY: boxMaxY))
-        }
-
-        // Convert bottom-origin line bands to padded top-origin CGImage crop rects (full image width).
-        var strips: [CGRect] = []
-        for band in lineBands.prefix(maxStrips) {
-            let lineH: CGFloat = max(8.0, band.maxY - band.minY)
-            let padY: CGFloat = max(12.0, 1.15 * lineH)
-            let rawMinY: CGFloat = floor(band.minY - padY)
-            let rawMaxY: CGFloat = ceil(band.maxY + padY)
-            let stripMinY = max(0, Int(rawMinY))
-            let stripMaxY = min(imageHeight, Int(rawMaxY))
-            let stripH = stripMaxY - stripMinY
-            guard stripH >= 4 else { continue }
-            let cropRect = CGRect(
-                x: 0,
-                y: CGFloat(imageHeight - stripMaxY),
-                width: fullW,
-                height: CGFloat(stripH)
-            )
-            if let last = strips.last, last.intersects(cropRect) {
-                strips[strips.count - 1] = last.union(cropRect)
-            } else {
-                strips.append(cropRect)
-            }
-        }
-        return strips
-    }
-
     private static func mapReOCRObservations(
         _ observations: [KMOCRLineObservation],
         cropRect: CGRect,
@@ -2267,129 +2195,6 @@ public enum KMVisionRedactor {
             ))
         }
         return mapped
-    }
-
-    /// Merges newly recovered phone regions from phone-anchor second-pass OCR into `base`.
-    /// Only phone-related rules are merged so adjacent non-phone items in the crop strip stay untouched,
-    /// and a region is skipped only if an existing region already covers >= 95% of its area.
-    private static func mergePhoneAnchorRegions(
-        base: KMRedactionDetection,
-        extra: KMRedactionDetection
-    ) -> KMRedactionDetection {
-        var regions = base.regions
-        var regionObservationLines = base.regionObservationLines
-        var lines = base.lines
-        var regionRules = base.regionRules
-        var regionTexts = base.regionTexts
-        var addedRegions: [CGRect] = []
-
-        let syncObservationLines = base.regionObservationLines.count == base.regions.count
-            && extra.regionObservationLines.count == extra.regions.count
-        let syncRules = base.regionRules.count == base.regions.count
-            && extra.regionRules.count == extra.regions.count
-        let syncTexts = base.regionTexts.count == base.regions.count
-            && extra.regionTexts.count == extra.regions.count
-        let phoneRules: Set<KMRedactionRule> = [.phone, .labelInline, .labelSameLine]
-
-        for index in extra.regions.indices {
-            // Keep second-pass phone OCR strictly scoped to phone rules to preserve kept fields on neighboring lines.
-            guard extra.regionRules.indices.contains(index),
-                  phoneRules.contains(extra.regionRules[index]) else {
-                continue
-            }
-            let candidate = extra.regions[index]
-            let candArea: CGFloat = candidate.width * candidate.height
-            guard candArea > 0 else { continue }
-            let alreadyCovered = regions.contains { existing in
-                if existing.contains(candidate) { return true }
-                let inter = existing.intersection(candidate)
-                guard !inter.isNull, !inter.isEmpty else { return false }
-                return (inter.width * inter.height) / candArea >= 0.95
-            }
-            if alreadyCovered { continue }
-
-            regions.append(candidate)
-            addedRegions.append(candidate)
-            let observationLine = extra.regionObservationLines.indices.contains(index)
-                ? extra.regionObservationLines[index]
-                : candidate
-            if syncObservationLines {
-                regionObservationLines.append(observationLine)
-            }
-            lines.append(observationLine)
-            if syncRules {
-                regionRules.append(extra.regionRules[index])
-            }
-            if syncTexts {
-                regionTexts.append(extra.regionTexts[index])
-            }
-        }
-
-        guard !addedRegions.isEmpty else { return base }
-        // Preserve neighboring protected boxes against 1px grazing overlap; only drop boxes substantially covered by the phone mask.
-        let protectedRegions = base.protectedRegions.filter { rect in
-            let rectArea: CGFloat = rect.width * rect.height
-            guard rectArea > 0 else { return false }
-            return !addedRegions.contains { added in
-                let inter = added.intersection(rect)
-                guard !inter.isNull, !inter.isEmpty else { return false }
-                return (inter.width * inter.height) / rectArea >= 0.50
-            }
-        }
-        return KMRedactionDetection(
-            regions: regions,
-            regionObservationLines: regionObservationLines,
-            lines: lines,
-            protectedRegions: protectedRegions,
-            unmaskedDigitCandidates: base.unmaskedDigitCandidates,
-            medianCharHeight: base.medianCharHeight,
-            lineTexts: base.lineTexts,
-            regionRules: regionRules,
-            regionTexts: regionTexts
-        )
-    }
-
-    private static func runPhoneAnchorSecondPass(
-        on image: CGImage,
-        ocrLines: [KMOCRLineObservation],
-        base: KMRedactionDetection,
-        imageSize: CGSize,
-        linearBarcodes: [CGRect],
-        recognizeText: (CGImage) async throws -> [KMOCRLineObservation]
-    ) async throws -> KMRedactionDetection {
-        let phoneStrips = phoneAnchorStripCropRects(
-            from: ocrLines,
-            imageWidth: image.width,
-            imageHeight: image.height
-        )
-        var phoneReOCRObservations: [KMOCRLineObservation] = []
-        for stripRect in phoneStrips {
-            try Task.checkCancellation()
-            guard let cropped = image.cropping(to: stripRect),
-                  cropped.width > 0, cropped.height > 0 else { continue }
-            let stripObservations: [KMOCRLineObservation]
-            do {
-                stripObservations = try await recognizeText(cropped)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                continue
-            }
-            let mapped = mapReOCRObservations(
-                stripObservations,
-                cropRect: stripRect,
-                imageWidth: image.width,
-                imageHeight: image.height
-            )
-            phoneReOCRObservations.append(contentsOf: mapped)
-        }
-        guard !phoneReOCRObservations.isEmpty else { return base }
-        let phoneDetected = KMRedactionRules.detectRegions(
-            in: phoneReOCRObservations,
-            imageSize: imageSize,
-            linearBarcodes: linearBarcodes
-        )
-        return mergePhoneAnchorRegions(base: base, extra: phoneDetected)
     }
 
     static func detect(
@@ -2434,18 +2239,6 @@ public enum KMVisionRedactor {
             linearBarcodes: linearBarcodes
         )
         var detected = primary
-
-        if allowRedetection {
-            // Second-pass OCR on phone-anchor strips (TEL/FAX/area-code lines) to recover truncated or misread digits.
-            detected = try await runPhoneAnchorSecondPass(
-                on: image,
-                ocrLines: ocrLines,
-                base: detected,
-                imageSize: imageSize,
-                linearBarcodes: linearBarcodes,
-                recognizeText: recognizeText
-            )
-        }
 
         if allowRedetection, let raster = redetectionRaster {
             let coveredBoxes = ocrLines.map(\.boundingBox) + zip(regions, regionRules).compactMap { rect, rule in
