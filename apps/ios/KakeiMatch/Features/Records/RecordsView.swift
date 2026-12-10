@@ -126,7 +126,12 @@ struct RecordsView: View {
             if model.loaded && model.days.isEmpty && (model.filter != .all || model.pending.isEmpty) {
                 Text(model.filter == .all ? "まだ記録がありません。" : "この種類の記録はありません。")
                     .font(KMTypography.text).foregroundStyle(KMColor.muted)
-                    .padding(.vertical, KMSpacing.space6).accessibilityIdentifier("records.empty")
+                    .padding(.top, KMSpacing.space6).accessibilityIdentifier("records.empty")
+                if model.filter == .all {
+                    Text("下の＋から記録を追加できます。")
+                        .font(KMTypography.text).foregroundStyle(KMColor.muted)
+                        .padding(.bottom, KMSpacing.space6).accessibilityIdentifier("records.emptyHint")
+                }
             }
         }
     }
