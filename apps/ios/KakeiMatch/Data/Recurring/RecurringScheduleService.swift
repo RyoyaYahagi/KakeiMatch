@@ -8,6 +8,18 @@ struct KMRecurringCatchUpPlan: Equatable, Sendable {
     var totalAmountYen: Decimal
 }
 
+/// Outcome of the automatic due-date run. Failures are returned instead of swallowed so a broken
+/// schedule (closed account, hidden category) cannot stop generating without the user noticing.
+struct KMRecurringRunResult: Equatable, Sendable {
+    struct Failure: Equatable, Sendable {
+        var scheduleId: String
+        var name: String
+        var message: String
+    }
+    var changed = false
+    var failures: [Failure] = []
+}
+
 /// Calendar-date recurrence and catch-up planning. Persistence, locking, and
 /// native ledger writes remain the caller's responsibility.
 enum KMRecurringScheduleService {

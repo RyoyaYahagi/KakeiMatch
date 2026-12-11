@@ -442,16 +442,19 @@ import Foundation
     func saveRecurringForCatchUp(_ value: KMRecurringTransaction, at timestamp: Date) async throws { try await access(true) { try await $0.saveRecurringForCatchUp(value, at: timestamp) } }
     func recurringGenerations(scheduleId: String) async throws -> [KMRecurringGeneration] { try await access { try await $0.recurringGenerations(scheduleId: scheduleId) } }
     func undoRecurringGeneration(id: String, dates: [KMDate]? = nil, at timestamp: Date) async throws { try await access(true) { try await $0.undoRecurringGeneration(id: id, dates: dates, at: timestamp) } }
-    func runRecurring(through: KMDate, at timestamp: Date) async throws {
+    @discardableResult
+    func runRecurring(through: KMDate, at timestamp: Date) async throws -> KMRecurringRunResult {
         try await serialized {
             let profileId = try profile().current
             let (db, base, revision) = try cachedSnapshot(profileId: profileId)
             let working = base.operationCopy()
             // Avoid rewriting every collection in SQLite when opening the recurring screen produces no due rows or nextDate change.
-            guard try await working.runRecurringApplyingChanges(through: through, at: timestamp) else { return }
+            let result = try await working.runRecurringCollectingFailures(through: through, at: timestamp)
+            guard result.changed else { return result }
             let next = try db.save(working, expectedRevision: revision, ifActive: { try self.profile().current == profileId })
             working.imageValues = [:]
             cachedProfileId = profileId; cachedDatabase = db; cachedStore = working; cachedRevision = next
+            return result
         }
     }
     func deleteRecurring(id: String) async throws { try await access(true) { try await $0.deleteRecurring(id: id) } }
