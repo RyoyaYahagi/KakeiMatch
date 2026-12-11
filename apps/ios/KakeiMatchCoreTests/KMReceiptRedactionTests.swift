@@ -128,7 +128,6 @@ struct KMReceiptRedactionTests {
             ("会員番号:1234567 ポイント 50", ["1234567"], ["ポイント 50"]),
             ("会員番号:1234 5678", ["1234 5678"], []),
             ("口座番号:1234567 普通", ["1234567"], ["普通"]),
-            ("有効期限:08/29 VISA", ["08/29"], ["VISA"]),
             ("カード番号:4111 1111 1111 1111", ["4111 1111 1111 1111"], []),
             ("会員番号 1234 5678", ["1234 5678"], []),
             ("Member ID:12345 6789", ["12345 6789"], []),
@@ -148,6 +147,18 @@ struct KMReceiptRedactionTests {
                 }
             }
         }
+
+        let expiryWithBrand = "有効期限:08/29 VISA"
+        let expiryRanges = KMRedactionRules.ranges(in: expiryWithBrand, confidence: 0.98, afterLabel: false)
+        let expiryMasked = Self.maskedOffsets(expiryRanges, in: expiryWithBrand)
+        #expect(Self.offsets(of: "08/29", in: expiryWithBrand).allSatisfy(expiryMasked.contains), "ranges leaks 08/29 in \(expiryWithBrand)")
+        #expect(Self.offsets(of: "VISA", in: expiryWithBrand).allSatisfy { !expiryMasked.contains($0) }, "ranges masks VISA in \(expiryWithBrand)")
+
+        // T2 行全体マスク（isLabelLineContextOrSymbolToken）により、カードブランド語 VISA を含む行全体が黒塗りされる。
+        let expiryDetected = Self.detectedOffsets(in: expiryWithBrand)
+        #expect(Self.offsets(of: expiryWithBrand, in: expiryWithBrand).allSatisfy(expiryDetected.contains), "detectRegions leaks full line in \(expiryWithBrand)")
+        #expect(Self.offsets(of: "08/29", in: expiryWithBrand).allSatisfy(expiryDetected.contains), "detectRegions leaks 08/29 in \(expiryWithBrand)")
+        #expect(Self.offsets(of: "VISA", in: expiryWithBrand).allSatisfy(expiryDetected.contains), "detectRegions leaks VISA in \(expiryWithBrand)")
     }
 
     /// A column break ends the value: the digits in the next column are not part of it.
