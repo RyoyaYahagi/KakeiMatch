@@ -1,0 +1,139 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import KakeiMatchCore
+
+/// The footer band (Issue #548, trial T1): from the first total line with an amount, everything after it is hidden as one band,
+/// and only a tax line, a registration number and a date that the lines above did not show are given back.
+/// The receipts below are made up; they only share the shape of real ones.
+struct KMFooterBandTests {
+    private static let lineHeight: CGFloat = 0.03
+    private static let charWidth: CGFloat = 0.02
+
+    /// One OCR observation per line, from the top, ten percent of the image apart. A box is as wide as its characters, so a
+    /// character offset maps to an x position.
+    private static func detect(_ texts: [String]) -> (detection: KMRedactionDetection, ys: [CGFloat]) {
+        var ys: [CGFloat] = []
+        let observations = texts.enumerated().map { index, text -> KMOCRLineObservation in
+            let y = 0.9 - CGFloat(index) * 0.1
+            ys.append(y)
+            return KMOCRLineObservation(
+                text: text,
+                confidence: 0.98,
+                boundingBox: CGRect(x: 0.02, y: y, width: CGFloat(text.count) * charWidth, height: lineHeight)
+            )
+        }
+        let detection = KMRedactionRules.detectRegions(in: observations, imageSize: CGSize(width: 1000, height: 1000))
+        return (detection, ys)
+    }
+
+    /// The regions the band made on the line at `y`.
+    private static func bandRegions(_ result: (detection: KMRedactionDetection, ys: [CGFloat]), line: Int) -> [CGRect] {
+        let y = result.ys[line]
+        return zip(result.detection.regions, result.detection.regionRules).compactMap { rect, rule in
+            rule == .footerBand && rect.midY >= y && rect.midY <= y + lineHeight ? rect : nil
+        }
+    }
+
+    @Test
+    func hidesEveryLineAfterTheTotalAndKeepsTheTotalAndTheItems() {
+        let result = Self.detect([
+            "Synthetic Market",
+            "牛乳 ¥198",
+            "合計 ¥198",
+            "お預り ¥1,000",
+            "お釣 ¥802",
+            "レジ 0012 担当 03",
+        ])
+        for line in 0...2 { #expect(Self.bandRegions(result, line: line).isEmpty, "line \(line) is above the band") }
+        for line in 3...5 { #expect(!Self.bandRegions(result, line: line).isEmpty, "line \(line) is in the band") }
+    }
+
+    @Test
+    func aPaymentWordBeforeTheTotalStartsTheBandThere() {
+        let result = Self.detect([
+            "会員様ご来店ありがとうございます",
+            "牛乳 ¥198",
+            "ポイント利用 100pt",
+            "合計 ¥98",
+            "お預り ¥500",
+        ])
+        #expect(Self.bandRegions(result, line: 0).isEmpty, "a header word without a digit does not start the band")
+        #expect(Self.bandRegions(result, line: 1).isEmpty)
+        #expect(!Self.bandRegions(result, line: 2).isEmpty, "the payment line is the start of the band")
+        #expect(Self.bandRegions(result, line: 3).isEmpty, "the total stays readable")
+        #expect(!Self.bandRegions(result, line: 4).isEmpty)
+    }
+
+    @Test
+    func givesBackTheTaxLineTheRegistrationNumberAndTheDate() {
+        let result = Self.detect([
+            "Synthetic Market",
+            "牛乳 ¥198",
+            "合計 ¥198",
+            "(内消費税等 ¥18)",
+            "登録番号 T1234567890123",
+            "2026/12/01 12:34",
+            "レジ 0012",
+        ])
+        #expect(Self.bandRegions(result, line: 3).isEmpty, "the tax line is given back")
+        #expect(Self.bandRegions(result, line: 4).isEmpty, "the registration number is given back")
+        #expect(!Self.bandRegions(result, line: 6).isEmpty)
+
+        // The date is given back and the time beside it is not: the band starts after the 10 characters of the date.
+        let beside = Self.bandRegions(result, line: 5)
+        #expect(!beside.isEmpty)
+        let dateEnd = 0.02 + 10 * Self.charWidth
+        #expect(beside.allSatisfy { $0.minX >= dateEnd - 0.001 }, "the band covers the date")
+    }
+
+    @Test
+    func keepsHiddenATaxLineWithAnotherNumberOnIt() {
+        let result = Self.detect([
+            "Synthetic Market",
+            "合計 ¥198",
+            "消費税 ¥18 ※5123",
+            "登録番号 T1234567890123 5123",
+        ])
+        #expect(!Self.bandRegions(result, line: 2).isEmpty)
+        #expect(!Self.bandRegions(result, line: 3).isEmpty)
+    }
+
+    @Test
+    func givesBackNothingTheLinesAboveAlreadyShowed() {
+        let result = Self.detect([
+            "登録番号 T1234567890123",
+            "2026/12/01 10:00",
+            "牛乳 ¥198",
+            "合計 ¥198",
+            "(内消費税等 ¥18)",
+            "登録番号 T9876543210987",
+            "2026/12/02",
+        ])
+        #expect(Self.bandRegions(result, line: 0).isEmpty)
+        #expect(Self.bandRegions(result, line: 1).isEmpty)
+        #expect(Self.bandRegions(result, line: 4).isEmpty, "no tax line above: this one is given back")
+        #expect(!Self.bandRegions(result, line: 5).isEmpty, "the registration number was read at the top")
+        #expect(!Self.bandRegions(result, line: 6).isEmpty, "the date was read at the top")
+    }
+
+    /// Without a total line with an amount there is no band, and the detection is the one without it.
+    @Test(arguments: [
+        ["牛乳 ¥198", "お預り ¥1,000", "レジ 0012"],
+        ["牛乳 ¥198", "合計", "お預り ¥1,000"],
+        ["牛乳 ¥198", "合計点数 3", "お預り ¥1,000"],
+        ["牛乳 ¥198", "合計 3点", "お預り ¥1,000"],
+        ["牛乳 ¥198", "小計 ¥198", "お預り ¥1,000"],
+        ["牛乳 ¥198", "SUB TOTAL ¥198", "お預り ¥1,000"],
+        ["牛乳 ¥198", "合計 4 901234 567890 12", "お預り ¥1,000"],
+    ])
+    func fallsBackWithoutATotalLine(_ texts: [String]) {
+        let result = Self.detect(texts)
+        #expect(!result.detection.regionRules.contains(.footerBand), "\(texts)")
+    }
+
+    @Test
+    func recordsItsOwnRule() {
+        #expect(KMRedactionRule.footerBand.rawValue == "footer_band")
+    }
+}
