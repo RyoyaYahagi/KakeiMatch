@@ -692,6 +692,7 @@ enum KMRedactionRules {
             var restoresDate = !above.contains { idx in visualLines[idx].tokens.contains { isDateToken($0) } }
             for lineIdx in (paymentStart ?? (total + 1))..<visualLines.count where !keptLines.contains(lineIdx) {
                 let line = visualLines[lineIdx]
+                if footerTotalOnlyLine(line.fullNormalizedText) { continue }
                 if restoresTax && footerTaxLine(line.fullNormalizedText) { continue }
                 let registrationTokens = restoresRegistration ? footerRegistrationTokens(in: line, keptRanges: allObsRegRanges) : []
                 if !registrationTokens.isEmpty { restoresRegistration = false }
@@ -846,6 +847,27 @@ enum KMRedactionRules {
             }
         }
         return kept
+    }
+
+    /// A total or sub-total word, with the words that qualify it ("税込合計", "お買上合計"). A count ("合計点数") leaves its own word
+    /// behind and so is not a total line.
+    private static let footerTotalWordRegex = footerRegex(
+        #"(?i)(?:(?:お?買上げ?|お買い上げ|総|税込|税抜|税別|外税|内税)\s*)?(?:合\s*計|小\s*計)|お?買上計|(?:GRAND\s*)?(?<![A-Z])(?:SUB\s*)?TOTAL(?![A-Z])"#
+    )
+    /// What may stand beside a total word and its amount: the qualifier in brackets, a colon, a mark after the amount.
+    private static let footerTotalFillerRegex = footerRegex(#"税込|税抜|税別|[\s()（）:：・※＊*]"#)
+    /// An amount of a total line: money, or a bare number of up to seven digits that no digit, comma or dot runs on from. A longer
+    /// run is a barcode or a card number and is not an amount.
+    private static let footerTotalAmountRegex = footerRegex(footerMoneySource + #"|(?<![\d,.\-])\d{1,7}(?![\d,.])"#)
+
+    /// A line whose whole content is a total word and one amount, and nothing else. Unlike the line that opens the band, a bare
+    /// number is an amount here, since the word beside it says what it is. A line with a second number of any kind is not one.
+    private static func footerTotalOnlyLine(_ text: String) -> Bool {
+        guard footerMatches(footerTotalWordRegex, text) else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        guard footerTotalAmountRegex.numberOfMatches(in: text, range: range) == 1 else { return false }
+        let rest = footerRemoving(footerTotalFillerRegex, from: footerRemoving(footerTotalWordRegex, from: footerRemoving(footerTotalAmountRegex, from: text)))
+        return rest.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     /// A payment, point or member line needs a digit: a header's "ポイントカードをお持ちの方" is not one.
