@@ -396,10 +396,27 @@ enum KMRedactionRules {
             if registrationLabels.contains(where: { fullText.contains($0) || compactText.contains($0) }) {
                 return true
             }
+            // Protect clean T+13-digit registration numbers even when split across observations or sharing a line with a sensitive label.
+            if !matches(registrationPattern, in: fullText).isEmpty
+                || !matches(registrationPattern, in: compactText).isEmpty {
+                return true
+            }
+            // Protect two-line registration numbers ("登録番号" on the line above, 13 digits with optional broken T below).
+            if lineIdx > 0 {
+                let prevText = visualLines[lineIdx - 1].fullNormalizedText
+                let prevCompact = prevText.filter { !$0.isWhitespace }
+                if registrationLabels.contains(where: { prevText.contains($0) || prevCompact.contains($0) }),
+                   !matches(labelledRegistrationPattern, in: fullText).isEmpty
+                       || !matches(labelledRegistrationPattern, in: compactText).isEmpty {
+                    return true
+                }
+            }
             if footerTotalKeyword(fullText)
                 || footerMatches(footerSubtotalRegex, fullText)
                 || footerMatches(footerSubtotalRegex, compactText)
                 || footerTaxLine(fullText)
+                || footerMatches(labelLineProtectedTaxRegex, fullText)
+                || footerMatches(labelLineProtectedTaxRegex, compactText)
                 || footerMatches(labelLineProtectedTenderRegex, fullText)
                 || footerMatches(labelLineProtectedTenderRegex, compactText) {
                 return true
@@ -447,14 +464,14 @@ enum KMRedactionRules {
             let lineRect = targetLine.tokens.reduce(CGRect.null) { $0.union($1.rect) }
             guard !lineRect.isNull else { return }
             let maxTokenHeight = targetLine.tokens.map(\.rect.height).max() ?? 0
-            if maxTokenHeight > 0 && lineRect.height > 1.5 * maxTokenHeight {
+            if maxTokenHeight > 0 && lineRect.height > 1.3 * maxTokenHeight {
                 // Skewed wide lines would inflate a single axis-aligned bounding box vertically into adjacent lines
                 // (e.g. covering a registration number above or below); mask contiguous column spans separately.
                 var spanStart = 0
                 for idx in 1..<targetLine.tokens.count {
                     let gapPx = (targetLine.tokens[idx].rect.minX - targetLine.tokens[idx - 1].rect.maxX) * width
                     let charH = max(targetLine.tokens[idx - 1].rect.height, targetLine.tokens[idx].rect.height) * height
-                    if gapPx > 2.5 * charH {
+                    if gapPx > 1.5 * charH {
                         let spanIndices = Array(spanStart..<idx)
                         let spanRect = spanIndices.reduce(CGRect.null) { $0.union(targetLine.tokens[$1].rect) }
                         maskRect(targetLineIdx, spanRect, observationLine: obsUnion(for: targetLineIdx, tokenIndices: spanIndices), rule: rule)
@@ -638,17 +655,92 @@ enum KMRedactionRules {
             }
         }
 
+        func maskAdjacentCardFourDigitBlock(lineIdx: Int, spanFirst: Int, spanLast: Int, spanDigits: Int) {
+            guard (10...15).contains(spanDigits) else { return }
+            let tokens = visualLines[lineIdx].tokens
+
+            func maskFourDigitSlice(_ tokenIdx: Int, lowerOffset: Int, upperOffset: Int) {
+                let tok = tokens[tokenIdx]
+                let obs = observations[tok.obsIndex]
+                let range = offsetRange(lowerOffset, upperOffset, of: tok, owner: obs.text)
+                guard !(allObsRegRanges[tok.obsIndex] ?? []).contains(where: { overlaps($0, range) }),
+                      !(allObsProtectedRanges[tok.obsIndex] ?? []).contains(where: { overlaps($0, range) }) else {
+                    return
+                }
+                let rect = obs.boxForRange(range) ?? characterBox(lowerOffset, upperOffset, of: tok)
+                maskRect(lineIdx, rect, observationLine: obs.boundingBox, rule: .cardFormat)
+                if lowerOffset == 0 && upperOffset == tok.rawText.count {
+                    maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
+                } else {
+                    maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
+                    for (lo, hi) in [(0, lowerOffset), (upperOffset, tok.rawText.count)] where lo < hi {
+                        let remRange = offsetRange(lo, hi, of: tok, owner: obs.text)
+                        partialRemainders.append(obs.boxForRange(remRange) ?? characterBox(lo, hi, of: tok))
+                    }
+                }
+            }
+
+            if spanFirst > 0 {
+                let prevIdx = spanFirst - 1
+                if !maskedTokenIndices.contains(TokenID(line: lineIdx, token: prevIdx)) {
+                    let prevTok = tokens[prevIdx]
+                    let anchorTok = tokens[spanFirst]
+                    let gapPx = (anchorTok.rect.minX - prevTok.rect.maxX) * width
+                    let charH = max(prevTok.rect.height, anchorTok.rect.height) * height
+                    if gapPx <= 3.5 * charH {
+                        let norm = prevTok.normalizedText
+                        if is4DigitBlock(norm) {
+                            maskFourDigitSlice(prevIdx, lowerOffset: 0, upperOffset: prevTok.rawText.count)
+                        } else if norm.count > 4,
+                                  norm.count == prevTok.rawText.count,
+                                  let suffixStart = norm.index(norm.endIndex, offsetBy: -4, limitedBy: norm.startIndex) {
+                            let prefixChar = norm[norm.index(before: suffixStart)]
+                            let suffix = String(norm[suffixStart...])
+                            if !prefixChar.isNumber && is4DigitBlock(suffix) {
+                                maskFourDigitSlice(prevIdx, lowerOffset: norm.count - 4, upperOffset: norm.count)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if spanLast + 1 < tokens.count {
+                let nextIdx = spanLast + 1
+                if !maskedTokenIndices.contains(TokenID(line: lineIdx, token: nextIdx)) {
+                    let nextTok = tokens[nextIdx]
+                    let anchorTok = tokens[spanLast]
+                    let gapPx = (nextTok.rect.minX - anchorTok.rect.maxX) * width
+                    let charH = max(anchorTok.rect.height, nextTok.rect.height) * height
+                    if gapPx <= 3.5 * charH {
+                        let norm = nextTok.normalizedText
+                        if is4DigitBlock(norm) {
+                            maskFourDigitSlice(nextIdx, lowerOffset: 0, upperOffset: nextTok.rawText.count)
+                        } else if norm.count > 4,
+                                  norm.count == nextTok.rawText.count,
+                                  !norm.contains("¥"), !norm.contains("￥"), !norm.contains("円"),
+                                  let prefixEnd = norm.index(norm.startIndex, offsetBy: 4, limitedBy: norm.endIndex) {
+                            let nextChar = norm[prefixEnd]
+                            let prefix = String(norm[..<prefixEnd])
+                            if !nextChar.isNumber && is4DigitBlock(prefix) {
+                                maskFourDigitSlice(nextIdx, lowerOffset: 0, upperOffset: 4)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Priority 1B: Card-format PAN across tokens/columns on the same line, and 2-line split PAN
         for lineIdx in visualLines.indices {
             let tokens = visualLines[lineIdx].tokens
-            for span in cardFormatSpans(in: tokens, imageWidth: width, imageHeight: height) {
+            for span in cardFormatSpans(in: tokens, imageWidth: width, imageHeight: height, allowWideMergedGap: true) {
                 // A card-format run inside a registration number is that number, not a PAN.
                 let isRegistration = span.allSatisfy { tIdx in
                     (allObsRegRanges[tokens[tIdx].obsIndex] ?? []).contains(where: { overlaps($0, tokens[tIdx].rawRange) })
                 }
                 if isRegistration { continue }
                 // Merged 2-token spans (e.g. OCR-merged 8+8 or 12+4) must not absorb protected ranges such as dates or prices.
-                let nonHyphenCount = span.filter { !isHyphenToken(tokens[$0].normalizedText) }.count
+                let nonHyphenCount = span.filter { !isCardSeparatorToken(tokens[$0].normalizedText) }.count
                 if nonHyphenCount < 3,
                    span.contains(where: { tIdx in
                        (allObsProtectedRanges[tokens[tIdx].obsIndex] ?? []).contains(where: { overlaps($0, tokens[tIdx].rawRange) })
@@ -660,6 +752,13 @@ enum KMRedactionRules {
                     maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span), rule: .cardFormat)
                 }
                 for tIdx in span { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
+                let spanDigits = span.reduce(0) { acc, tIdx in
+                    let t = tokens[tIdx].normalizedText
+                    return acc + (isCardSeparatorToken(t) ? 0 : t.filter { $0 != "-" }.count)
+                }
+                if let first = span.first, let last = span.last {
+                    maskAdjacentCardFourDigitBlock(lineIdx: lineIdx, spanFirst: first, spanLast: last, spanDigits: spanDigits)
+                }
             }
             if lineIdx + 1 < visualLines.count {
                 let nextLine = visualLines[lineIdx + 1]
@@ -764,7 +863,7 @@ enum KMRedactionRules {
             let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
 
             // Not skipped on an item line, for the same reason as in `ranges`.
-            let groupRuns = spacedDigitGroupRuns(in: line.tokens) { tIdx in
+            let groupRuns = spacedDigitGroupRuns(in: line.tokens, imageSize: CGSize(width: width, height: height)) { tIdx in
                 let token = line.tokens[tIdx]
                 return !maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx))
                     && !(allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
@@ -787,6 +886,9 @@ enum KMRedactionRules {
                     let isProtected = (allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, cover) })
                     if part.digits.count >= 12 {
                         maskDigits(lineIdx, tIdx, part, rule: .digitsGe12)
+                        if (12...15).contains(part.digits.count) {
+                            maskAdjacentCardFourDigitBlock(lineIdx: lineIdx, spanFirst: tIdx, spanLast: tIdx, spanDigits: part.digits.count)
+                        }
                         continue
                     }
 
@@ -966,6 +1068,8 @@ enum KMRedactionRules {
     private static let footerSubtotalRegex = footerRegex(#"(?i)小計|SUB\s*TOTAL"#)
     /// Tender and change keywords that must stay readable even when a sensitive label sits on the same line.
     private static let labelLineProtectedTenderRegex = footerRegex(#"(?i)お預り|お預かり|預り金|お釣|おつり|(?<![A-Z])CHANGE(?![A-Z])"#)
+    /// Tax breakdown keywords that must stay readable even when a sensitive label shares the same visual line.
+    private static let labelLineProtectedTaxRegex = footerRegex(#"(?i)外税|内税|消費税|対象計|対象額|軽減税率|(?:\d{1,2}%対象)"#)
     /// Money in the shapes the protected patterns know. A bare digit run is not money here: a barcode's digits beside "合計" would pass.
     private static let footerMoneySource = #"[¥￥\\]\s*-?\d[\d,]*|-?\d[\d,]*\s*円|\d{1,3}(?:,\d{3})+"#
     private static let footerMoneyRegex = footerRegex(footerMoneySource)
@@ -1361,7 +1465,8 @@ enum KMRedactionRules {
     }
 
     private static func digitGroupLength(of token: Token) -> Int? {
-        let text = applyLookalikesIfNumericHeavy(token.normalizedText)
+        let trimmed = token.normalizedText.trimmingCharacters(in: CharacterSet(charactersIn: ":：#()[]【】「」・.,"))
+        let text = applyLookalikesIfNumericHeavy(trimmed)
         guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
         return text.count
     }
@@ -1374,7 +1479,11 @@ enum KMRedactionRules {
     }
 
     /// Only a whole run counts: a part of a longer run of groups belongs to some other number, and masking it would cut that number.
-    private static func spacedDigitGroupRuns(in tokens: [Token], isEligible: (Int) -> Bool) -> [Range<Int>] {
+    private static func spacedDigitGroupRuns(
+        in tokens: [Token],
+        imageSize: CGSize? = nil,
+        isEligible: (Int) -> Bool
+    ) -> [Range<Int>] {
         var runs: [Range<Int>] = []
         var start = 0
         while start < tokens.count {
@@ -1385,9 +1494,15 @@ enum KMRedactionRules {
             var lengths = [first]
             var end = start + 1
             while end < tokens.count,
-                  !tokens[end].isColumnBreakBefore,
                   isEligible(end),
                   let length = digitGroupLength(of: tokens[end]) {
+                if let size = imageSize {
+                    let gapPx = (tokens[end].rect.minX - tokens[end - 1].rect.maxX) * size.width
+                    let charH = max(tokens[end - 1].rect.height, tokens[end].rect.height) * size.height
+                    if gapPx > 2.5 * charH { break }
+                } else if tokens[end].isColumnBreakBefore {
+                    break
+                }
                 lengths.append(length)
                 end += 1
             }
@@ -1762,12 +1877,22 @@ enum KMRedactionRules {
         return text.unicodeScalars.count == 1 && hyphenLookalikes.contains(text.unicodeScalars.first!.value)
     }
 
+    private static func isCardSeparatorToken(_ text: String) -> Bool {
+        if isHyphenToken(text) { return true }
+        return text.count == 1 && "・·./_:：".contains(text)
+    }
+
     private static func isMergedCardBlockCandidate(_ text: String) -> Bool {
         let core = text.filter { $0 != "-" }
         return (2...12).contains(core.count) && core.allSatisfy { $0.isASCII && ($0.isNumber || lookalikeMap[$0] != nil) }
     }
 
-    private static func cardFormatSpans(in tokens: [Token], imageWidth: CGFloat, imageHeight: CGFloat) -> [[Int]] {
+    private static func cardFormatSpans(
+        in tokens: [Token],
+        imageWidth: CGFloat,
+        imageHeight: CGFloat,
+        allowWideMergedGap: Bool = false
+    ) -> [[Int]] {
         var spans: [[Int]] = []
         var i = 0
         while i < tokens.count {
@@ -1775,7 +1900,7 @@ enum KMRedactionRules {
             var j = i
             while j < tokens.count {
                 let t = tokens[j].normalizedText
-                if isHyphenToken(t) {
+                if isCardSeparatorToken(t) {
                     j += 1
                     continue
                 }
@@ -1806,7 +1931,7 @@ enum KMRedactionRules {
                     let substituted = applyLookalikesIfNumericHeavy(combined)
                     let digits = substituted.compactMap(\.wholeNumberValue)
                     if (12...19).contains(digits.count) && digits.count == combined.count {
-                        // Include intervening standalone hyphen tokens so they do not enter protectedRegions and clamp padding.
+                        // Include intervening standalone separator tokens so they do not enter protectedRegions and clamp padding.
                         let fullSpan = Array(sub.first!...sub.last!)
                         spans.append(fullSpan)
                         i = (sub.last ?? i) + 1
@@ -1820,9 +1945,18 @@ enum KMRedactionRules {
             var mergedIndices: [Int] = []
             var k = i
             while k < tokens.count {
-                if !mergedIndices.isEmpty && tokens[k].isColumnBreakBefore { break }
+                if !mergedIndices.isEmpty {
+                    if allowWideMergedGap {
+                        let prevTok = tokens[mergedIndices.last!]
+                        let gapPx = (tokens[k].rect.minX - prevTok.rect.maxX) * imageWidth
+                        let charH = max(prevTok.rect.height, tokens[k].rect.height) * imageHeight
+                        if gapPx > 3.0 * charH { break }
+                    } else if tokens[k].isColumnBreakBefore {
+                        break
+                    }
+                }
                 let t = tokens[k].normalizedText
-                if isHyphenToken(t) {
+                if isCardSeparatorToken(t) {
                     k += 1
                     continue
                 }

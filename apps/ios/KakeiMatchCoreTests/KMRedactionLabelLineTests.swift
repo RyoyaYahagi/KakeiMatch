@@ -320,4 +320,47 @@ struct KMRedactionLabelLineTests {
 
         #expect(detection.regions.isEmpty)
     }
+
+    @Test
+    func protectsBareRegistrationNumberOnSensitiveLabelLine() {
+        let label = Self.obs("取引番号", x: 0.05, width: 0.14)
+        let value = Self.obs("12345", x: 0.21, width: 0.10)
+        let reg = Self.obs("T1234567890123", x: 0.50, width: 0.35)
+
+        let detection = Self.detect([label, value, reg])
+
+        #expect(Self.anyCovers(detection.regions, value.boundingBox))
+        #expect(detection.regions.allSatisfy { !$0.intersects(reg.boundingBox) })
+    }
+
+    @Test
+    func protectsTwoLineRegistrationNumberFromLabelBelowWholeLineMask() {
+        let regLabel = Self.obs("登録番号", x: 0.05, width: 0.14, y: 0.60)
+        let sensitiveLabel = Self.obs("承認番号", x: 0.40, width: 0.14, y: 0.60)
+        let regDigits = Self.obs("71234567890123", x: 0.05, width: 0.35, y: 0.55)
+
+        let detection = Self.detect([regLabel, sensitiveLabel, regDigits])
+
+        #expect(detection.regions.allSatisfy { !$0.intersects(regDigits.boundingBox) })
+    }
+
+    @Test
+    func masksAdjacentFourDigitBlocksWithPrefixSuffixOrWideGapOnCardPan() {
+        let head = Self.obs("No.4111", x: 0.05, width: 0.14, y: 0.70)
+        let tail12 = Self.obs("2222 3333 4444", x: 0.21, width: 0.36, y: 0.70)
+
+        let merged12 = Self.obs("411122223333", x: 0.05, width: 0.30, y: 0.50)
+        let wideTail4 = Self.obs("4444", x: 0.41, width: 0.10, y: 0.50) // gap 0.06 = 2.0 * lineHeight
+
+        let head12 = Self.obs("4111 2222 3333", x: 0.05, width: 0.36, y: 0.30)
+        let suffixedTail4 = Self.obs("4444)", x: 0.44, width: 0.11, y: 0.30)
+
+        let detection = Self.detect([head, tail12, merged12, wideTail4, head12, suffixedTail4])
+
+        #expect(Self.anyCovers(detection.regions, tail12.boundingBox))
+        #expect(detection.regions.contains { $0.intersects(head.boundingBox) })
+        #expect(Self.anyCovers(detection.regions, merged12.boundingBox.union(wideTail4.boundingBox)))
+        #expect(Self.anyCovers(detection.regions, head12.boundingBox))
+        #expect(detection.regions.contains { $0.intersects(suffixedTail4.boundingBox) })
+    }
 }
