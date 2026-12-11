@@ -446,8 +446,28 @@ enum KMRedactionRules {
             let allIndices = Array(targetLine.tokens.indices)
             let lineRect = targetLine.tokens.reduce(CGRect.null) { $0.union($1.rect) }
             guard !lineRect.isNull else { return }
-            let obsLine = obsUnion(for: targetLineIdx, tokenIndices: allIndices)
-            maskRect(targetLineIdx, lineRect, observationLine: obsLine, rule: rule)
+            let maxTokenHeight = targetLine.tokens.map(\.rect.height).max() ?? 0
+            if maxTokenHeight > 0 && lineRect.height > 1.5 * maxTokenHeight {
+                // Skewed wide lines would inflate a single axis-aligned bounding box vertically into adjacent lines
+                // (e.g. covering a registration number above or below); mask contiguous column spans separately.
+                var spanStart = 0
+                for idx in 1..<targetLine.tokens.count {
+                    let gapPx = (targetLine.tokens[idx].rect.minX - targetLine.tokens[idx - 1].rect.maxX) * width
+                    let charH = max(targetLine.tokens[idx - 1].rect.height, targetLine.tokens[idx].rect.height) * height
+                    if gapPx > 2.5 * charH {
+                        let spanIndices = Array(spanStart..<idx)
+                        let spanRect = spanIndices.reduce(CGRect.null) { $0.union(targetLine.tokens[$1].rect) }
+                        maskRect(targetLineIdx, spanRect, observationLine: obsUnion(for: targetLineIdx, tokenIndices: spanIndices), rule: rule)
+                        spanStart = idx
+                    }
+                }
+                let tailIndices = Array(spanStart..<targetLine.tokens.count)
+                let tailRect = tailIndices.reduce(CGRect.null) { $0.union(targetLine.tokens[$1].rect) }
+                maskRect(targetLineIdx, tailRect, observationLine: obsUnion(for: targetLineIdx, tokenIndices: tailIndices), rule: rule)
+            } else {
+                let obsLine = obsUnion(for: targetLineIdx, tokenIndices: allIndices)
+                maskRect(targetLineIdx, lineRect, observationLine: obsLine, rule: rule)
+            }
             for idx in allIndices {
                 maskedTokenIndices.insert(TokenID(line: targetLineIdx, token: idx))
             }
