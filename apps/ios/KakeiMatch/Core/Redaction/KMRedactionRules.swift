@@ -74,6 +74,7 @@ public enum KMRedactionRule: String, CaseIterable, Sendable {
     case barcode = "barcode"
     case barcodeDigits = "barcode_digits"
     case maskedPanInkPrefix = "masked_pan_ink_prefix"
+    case footerBand = "footer_band"
 }
 
 enum KMRedactionRules {
@@ -660,6 +661,53 @@ enum KMRedactionRules {
             }
         }
 
+        // Footer band: from the first total line with an amount, everything after it is hidden, except what the receipt needs
+        // and what a rule can tell from a number worth hiding. A receipt with no such total line keeps the detection above as it is.
+        if let total = visualLines.firstIndex(where: { footerTotalLine($0.fullNormalizedText) }) {
+            let paymentStart = (0..<total).first { footerPaymentLine(visualLines[$0].fullNormalizedText) }
+            let above = 0..<(paymentStart ?? total)
+            // Only what the lines above did not show is given back: a registration number or a date read at the top is the one.
+            func isRegistration(_ lineIdx: Int) -> Bool {
+                let line = visualLines[lineIdx]
+                let tokenIsKept = line.tokens.contains { token in
+                    (allObsRegRanges[token.obsIndex] ?? []).contains { overlaps($0, token.rawRange) }
+                }
+                return tokenIsKept || footerRegistrationLine(line.fullNormalizedText)
+            }
+            func hasDate(_ lineIdx: Int) -> Bool {
+                visualLines[lineIdx].tokens.contains { footerDateToken($0, in: observations[$0.obsIndex]) }
+            }
+            let restoresTax = !above.contains { footerTaxLine(visualLines[$0].fullNormalizedText) }
+            var restoresRegistration = !above.contains { isRegistration($0) }
+            var restoresDate = !above.contains { hasDate($0) }
+            for lineIdx in (paymentStart ?? (total + 1))..<visualLines.count where lineIdx != total {
+                let line = visualLines[lineIdx]
+                let text = line.fullNormalizedText
+                if restoresTax && footerTaxLine(text) { continue }
+                if restoresRegistration && footerRegistrationLine(text) {
+                    restoresRegistration = false
+                    continue
+                }
+                var run: [Int] = []
+                func maskRun() {
+                    defer { run = [] }
+                    let rect = run.reduce(CGRect.null) { $0.union(line.tokens[$1].rect) }
+                    guard !rect.isNull else { return }
+                    maskRect(lineIdx, rect, observationLine: obsUnion(for: lineIdx, tokenIndices: run), rule: .footerBand)
+                    for tIdx in run { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
+                }
+                for (tIdx, token) in line.tokens.enumerated() {
+                    if restoresDate && footerDateToken(token, in: observations[token.obsIndex]) {
+                        maskRun()
+                        continue
+                    }
+                    run.append(tIdx)
+                }
+                maskRun()
+                if restoresDate && hasDate(lineIdx) { restoresDate = false }
+            }
+        }
+
         // Collect protected regions (unmasked tokens) and 4-6 digit candidates for unrecognized masked-PAN prefix check
         var protectedRegions: [CGRect] = []
         var unmaskedDigitCandidates: [KMUnmaskedDigitCandidate] = []
@@ -709,6 +757,65 @@ enum KMRedactionRules {
             regionRules: regionRules,
             regionTexts: regionTexts
         )
+    }
+
+    // MARK: - Footer band
+
+    /// A total line's keyword. Sub-totals and counts ("合計点数") are not the total.
+    private static let footerTotalPattern = #"(?i)(?<![A-Z])(?<!SUB )(?<!SUB)TOTAL(?![A-Z])|合計(?!点|数|個)|買上計"#
+    /// Money in the shapes the protected patterns know. A bare digit run is not money here: a barcode's digits beside "合計" would pass.
+    private static let footerMoneyPattern = #"[¥￥\\]\s*-?\d|-?\d[\d,]*\s*円|\d{1,3}(?:,\d{3})+"#
+    /// A payment, point or member word that opens a line.
+    private static let footerPaymentPattern = #"(?i)^[^\p{L}\p{N}]*(?:お預り|お預かり|預り金|クレジット|カード|ポイント|会員|お客様番号|お支払|支払|電子マネー|(?:CREDIT|CARD|POINT)(?![A-Z]))"#
+    private static let footerTaxWordPattern = #"消費税等?|税率|税込|税抜|非課税|課税|免税|外税|内税|税額|対象計|対象額|対象|標準|軽減"#
+
+    private static func footerTotalLine(_ text: String) -> Bool {
+        let compact = text.filter { !$0.isWhitespace }
+        let hasKeyword = [text, compact].contains { $0.range(of: footerTotalPattern, options: .regularExpression) != nil }
+        return hasKeyword && text.range(of: footerMoneyPattern, options: .regularExpression) != nil
+    }
+
+    /// A payment, point or member line before the total. It needs a digit: a header's "会員様ご来店ありがとうございます" is not one.
+    private static func footerPaymentLine(_ text: String) -> Bool {
+        let compact = text.filter { !$0.isWhitespace }
+        return text.range(of: #"\d"#, options: .regularExpression) != nil
+            && [text, compact].contains { $0.range(of: footerPaymentPattern, options: .regularExpression) != nil }
+    }
+
+    /// A tax breakdown line whose whole content is tax words, rates and amounts. Any other number on the line keeps it hidden.
+    private static func footerTaxLine(_ text: String) -> Bool {
+        guard text.range(of: "税|対象", options: .regularExpression) != nil else { return false }
+        var rest = text
+        for pattern in [footerMoneyPattern, #"\d{1,2}(?:\.\d+)?\s*%"#, footerTaxWordPattern, #"[\s()（）※＊*:：・内外計額率軽標税]"#] {
+            rest = rest.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        return rest.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// A line that is a registration number and nothing else, apart from its label.
+    private static func footerRegistrationLine(_ text: String) -> Bool {
+        let bare = text
+            .replacingOccurrences(of: #"適格請求書発行事業者|適格請求書|登録番号|番号|[()（）:：#]"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return bare.range(of: #"^T[ -]?\d(?:[ -]?\d){12}$"#, options: .regularExpression) != nil
+    }
+
+    /// The full dates in `text`, found with the first two date patterns of `dateTimeSources` (the times are not dates).
+    private static func footerDateSpans(in text: String) -> [NSRange] {
+        let whole = NSRange(text.startIndex..., in: text)
+        return dateTimeSources.prefix(2).flatMap { source -> [NSRange] in
+            guard let expression = try? NSRegularExpression(pattern: source.pattern) else { return [] }
+            return expression.matches(in: text, range: whole)
+                .filter { groupsInRange($0, source.checks, in: text) }
+                .map(\.range)
+        }
+    }
+
+    private static func footerDateToken(_ token: Token, in observation: KMOCRLineObservation) -> Bool {
+        let norm = normalized(observation.text)
+        guard norm.utf16.count == observation.text.utf16.count else { return false }
+        let range = NSRange(token.rawRange, in: observation.text)
+        return footerDateSpans(in: norm).contains { $0.location <= range.location && range.location + range.length <= $0.location + $0.length }
     }
 
     // MARK: - Helpers
