@@ -266,4 +266,58 @@ struct KMRedactionLabelLineTests {
         #expect(Self.anyCovers(detection.regions, fullLabelLine))
         #expect(detection.regions.allSatisfy { !$0.intersects(total.boundingBox) })
     }
+
+    @Test(arguments: [
+        ("カード", "番号", "****", "3435"),
+        ("会員", "番号", "0099", "1174"),
+    ])
+    func masksWholeLineForOCRSplitJapaneseLabels(
+        _ labelPart1: String,
+        _ labelPart2: String,
+        _ val1: String,
+        _ val2: String
+    ) {
+        let l1 = Self.obs(labelPart1, x: 0.05, width: 0.08)
+        let l2 = Self.obs(labelPart2, x: 0.14, width: 0.08)
+        let b1 = Self.obs(val1, x: 0.30, width: 0.10)
+        let b2 = Self.obs(val2, x: 0.46, width: 0.10)
+
+        let detection = Self.detect([l1, l2, b1, b2])
+        let lineBox = l1.boundingBox.union(b2.boundingBox)
+
+        #expect(Self.anyCovers(detection.regions, lineBox))
+        #expect(detection.protectedRegions.isEmpty)
+    }
+
+    @Test
+    func masksWholeLineForXMaskedInlineAndMultiplicationMaskedPan() {
+        let inlineX = Self.obs("カード番号:XXXX 1234", x: 0.05, width: 0.55)
+        let mulMask = Self.obs("カード番号 ×××× 1234", x: 0.05, width: 0.55, y: 0.40)
+
+        let detection = Self.detect([inlineX, mulMask])
+
+        #expect(Self.anyCovers(detection.regions, inlineX.boundingBox))
+        #expect(Self.anyCovers(detection.regions, mulMask.boundingBox))
+        #expect(detection.protectedRegions.isEmpty)
+    }
+
+    @Test
+    func masksWholeLineWithCardBrandContextAndMemPrefix() {
+        let branded = Self.obs("VISA カード番号 **** **** 1234 一括", x: 0.05, width: 0.75)
+        let memCode = Self.obs("MEM-0146-75", x: 0.05, width: 0.30, y: 0.40)
+
+        let detection = Self.detect([branded, memCode])
+
+        #expect(Self.anyCovers(detection.regions, branded.boundingBox))
+        #expect(Self.anyCovers(detection.regions, memCode.boundingBox))
+        #expect(detection.protectedRegions.isEmpty)
+    }
+
+    @Test
+    func keepsUnicodeHyphenRegistrationNumberProtected() {
+        let reg = Self.obs("T\u{2010}1234567890123", x: 0.05, width: 0.35)
+        let detection = Self.detect([reg])
+
+        #expect(detection.regions.isEmpty)
+    }
 }

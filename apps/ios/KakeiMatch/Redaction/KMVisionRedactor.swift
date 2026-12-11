@@ -2074,8 +2074,12 @@ public enum KMVisionRedactor {
 
         for index in combined.regions.indices {
             let candidate = combined.regions[index]
+            let candidateArea = max(1e-9, candidate.width * candidate.height)
             let coveredByPrimary = primary.regions.contains {
-                $0.contains(candidate) || intersectionOverUnion($0, candidate) > 0.8
+                if $0.contains(candidate) { return true }
+                guard intersectionOverUnion($0, candidate) > 0.8 else { return false }
+                let inter = $0.intersection(candidate)
+                return !inter.isNull && (inter.width * inter.height) / candidateArea > 0.95
             }
             if coveredByPrimary { continue }
 
