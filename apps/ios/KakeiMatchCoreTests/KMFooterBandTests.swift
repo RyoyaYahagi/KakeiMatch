@@ -316,6 +316,6 @@ struct KMFooterBandTests {
     @Test(arguments: ["1234-12-31", "123/12/31", "2026/12-01"])
     func hidesWhatOnlyLooksLikeADate(_ text: String) {
         let result = Self.detect(["Synthetic Market", "合計 ¥198", text])
-        #expect(!Self.bandRegions(result, line: 2).isEmpty, text)
+        #expect(!Self.bandRegions(result, line: 2).isEmpty, "\(text)")
     }
 }
