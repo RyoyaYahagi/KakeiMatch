@@ -101,15 +101,20 @@ enum KMRedactionRules {
         let labelTokenEnd: Int
         let inlineRemainderCount: Int
         let isExpiry: Bool
+        let isExplicitLabelLineTarget: Bool
         let labelRect: CGRect
     }
 
     // No phone labels (TEL, FAX, 電話, フリーダイヤル...): phone numbers are not masked, because a store's number is public and
     // hiding it protects next to nothing (the owner's decision, 2026-12-10).
-    private static let singleTokenSensitiveLabelPattern = #"(?:会員(?:番号|No\.?|ID)|お客様(?:番号|No\.?|ID)|顧客(?:番号|No\.?|ID)|承認(?:番号|No\.?)|レシート(?:番号|No\.?)|端末(?:番号|No\.?|ID)|取引(?:番号|No\.?)|伝票(?:番号|No\.?)|口座(?:番号|No\.?)|カード番号|下4桁|郵便番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])Card\s*(?:No\.?|Number|ID))"#
-    private static let singleTokenExpiryLabelPattern = #"(?:有効期限|(?<![A-Z])EXP\.?(?![A-Z])|(?<![A-Z])VALID\s*THRU(?![A-Z])|期限)"#
+    private static let singleTokenSensitiveLabelPattern = #"(?:会員\s*(?:番号|No\.?|№|ID)|お客様\s*(?:番号|No\.?|№|ID)|顧客\s*(?:番号|No\.?|№|ID)|承認\s*(?:番号|No\.?|№)|レシート\s*(?:番号|No\.?|№)|端末\s*(?:番号|No\.?|№|ID)|取引\s*(?:番号|No\.?|№)|伝票\s*(?:番号|No\.?|№)|口座\s*(?:番号|No\.?|№)|[カ力]ード\s*(?:番号|No\.?|№|ID)|下\s*4\s*桁|郵便\s*番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])Card\s*(?:No\.?|Number|ID)|(?<![A-Z])MEM(?=[-：:#\s]*\d))"#
+    private static let singleTokenExpiryLabelPattern = #"(?:有効\s*期限|(?<![A-Z])EXP\.?(?![A-Z])|(?<![A-Z])VALID\s*THRU(?![A-Z])|期限)"#
+    // Bare "期限" and "EXP" appear on non-sensitive lines (e.g. expiry of goods), so whole-line promotion requires explicit wording.
+    private static let explicitExpiryLabelPattern = #"(?:有効\s*期限|(?<![A-Z])VALID\s*THRU(?![A-Z]))"#
+    private static let explicitLabelLineBodyPattern = "(?:" + singleTokenSensitiveLabelPattern + "|" + explicitExpiryLabelPattern + ")"
     private static let anyLabelBodyPattern = "(?:" + singleTokenSensitiveLabelPattern + "|" + singleTokenExpiryLabelPattern + ")"
-    private static let labelSeparator = #"[\h:：#-]*"#
+    private static let labelSeparator = #"[\h:：#\-=＝】\]）)」』〕]*"#
+    private static let labelLeadingDecor = #"[【\[（「『〔・■◆●○◎※*＊\-]*"#
     private static let labelOnlyPattern = "^(?:.*\\s)?" + anyLabelBodyPattern + labelSeparator + "$"
 
     private static let excludedHonorifics: Set<String> = [
@@ -160,10 +165,10 @@ enum KMRedactionRules {
         #"\d{1,2}時\d{1,2}分"#,
         #"[¥￥\\]\s*-?\d[\d,]*"#,
         #"-?\d[\d,]*\s*円"#,
-        #"\d{1,3}(?:,\d{3})+"#,
+        #"(?<!\d)\d{1,3}(?:,\d{3})+(?!\d)"#,
         #"@\d[\d,]*"#,
         #"▲\d[\d,]*"#,
-        #"(?i)(?:×\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:個|点|本|枚|缶|袋|箱|巻|kg|g|ml|l|ea|qty|rolls|inch|cm|mm|m)\b)"#,
+        #"(?i)(?:(?<!×)×\s*\d+(?:\.\d+)?|(?<!\d)\d{1,3}(?:\.\d+)?\s*(?:個|点|本|枚|缶|袋|箱|巻|kg|g|ml|l|ea|qty|rolls|inch|cm|mm|m)\b|\d+(?:\.\d+)?\s+(?:個|点|本|枚|缶|袋|箱|巻|kg|g|ml|l|ea|qty|rolls|inch|cm|mm|m)\b)"#,
     ]
 
     private static let footerKeywordPattern = #"(?i)(?:合計|小計|お買上計|お買上合計|買上計|お買上点数|合計点数|お預り|お預かり|お釣|おつり|クレジット|外税|内税|消費税|対象計|対象額|(?<![A-Z])(?:SUB\s*TOTAL|TOTAL|CREDIT|CHANGE)(?![A-Z]))"#
@@ -361,14 +366,210 @@ enum KMRedactionRules {
             }
         }
 
+        // Registration exceptions and protected ranges per observation, shared by label-line promotion and the rules below.
+        var allObsRegRanges: [Int: [Range<String.Index>]] = [:]
+        var allObsProtectedRanges: [Int: [Range<String.Index>]] = [:]
+        for lineIdx in visualLines.indices {
+            let line = visualLines[lineIdx]
+            // The observations of a line in reading order, each judged with the text read before it on the line.
+            // If the line immediately above carried a registration label without a number of its own, carry that label context down.
+            var preceding = ""
+            if lineIdx > 0 {
+                let prevText = visualLines[lineIdx - 1].fullNormalizedText
+                let prevCompact = prevText.filter { !$0.isWhitespace }
+                if registrationLabels.contains(where: { prevText.contains($0) || prevCompact.contains($0) }),
+                   matches(labelledRegistrationPattern, in: prevText).isEmpty,
+                   matches(labelledRegistrationPattern, in: prevCompact).isEmpty {
+                    preceding = "登録番号"
+                }
+            }
+            var seenObservations = Set<Int>()
+            for token in line.tokens where !seenObservations.contains(token.obsIndex) {
+                let obsIdx = token.obsIndex
+                seenObservations.insert(obsIdx)
+                let obs = observations[obsIdx]
+                let norm = normalized(obs.text)
+                guard norm.utf16.count == obs.text.utf16.count else { continue }
+                if allObsRegRanges[obsIdx] == nil {
+                    allObsRegRanges[obsIdx] = registrationRanges(in: norm, preceding: preceding).compactMap { Range($0, in: obs.text) }
+                    allObsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
+                }
+                preceding = preceding.isEmpty ? norm : preceding + " " + norm
+            }
+        }
+
+        // Whole-line masking must not swallow receipt fields that stay readable (registration numbers, dates, prices, totals, taxes).
+        func lineHasProtectedContent(at lineIdx: Int) -> Bool {
+            let line = visualLines[lineIdx]
+            let fullText = line.fullNormalizedText
+            let compactText = fullText.filter { !$0.isWhitespace }
+            if registrationLabels.contains(where: { fullText.contains($0) || compactText.contains($0) }) {
+                return true
+            }
+            // Protect clean T+13-digit registration numbers even when split across observations or sharing a line with a sensitive label.
+            if !matches(registrationPattern, in: fullText).isEmpty
+                || !matches(registrationPattern, in: compactText).isEmpty {
+                return true
+            }
+            // Protect two-line registration numbers ("登録番号" on the line above, 13 digits with optional broken T below).
+            if lineIdx > 0 {
+                let prevText = visualLines[lineIdx - 1].fullNormalizedText
+                let prevCompact = prevText.filter { !$0.isWhitespace }
+                if registrationLabels.contains(where: { prevText.contains($0) || prevCompact.contains($0) }),
+                   !matches(labelledRegistrationPattern, in: fullText).isEmpty
+                       || !matches(labelledRegistrationPattern, in: compactText).isEmpty {
+                    return true
+                }
+            }
+            if footerTotalKeyword(fullText)
+                || footerMatches(footerSubtotalRegex, fullText)
+                || footerMatches(footerSubtotalRegex, compactText)
+                || footerTaxLine(fullText)
+                || footerMatches(labelLineProtectedTaxRegex, fullText)
+                || footerMatches(labelLineProtectedTaxRegex, compactText)
+                || footerMatches(labelLineProtectedTenderRegex, fullText)
+                || footerMatches(labelLineProtectedTenderRegex, compactText) {
+                return true
+            }
+            for tok in line.tokens {
+                if (allObsRegRanges[tok.obsIndex] ?? []).contains(where: { overlaps($0, tok.rawRange) }) {
+                    return true
+                }
+                if (allObsProtectedRanges[tok.obsIndex] ?? []).contains(where: { overlaps($0, tok.rawRange) }) {
+                    return true
+                }
+                let text = tok.normalizedText
+                if isDateLike(text) || text.contains("¥") || text.contains("￥") || text.contains("\\") || text.contains("円") {
+                    return true
+                }
+            }
+            return false
+        }
+
+        // Extreme horizontal gaps after a value mark a separate receipt column that must not be absorbed into the label line.
+        func hasExtremeColumnGap(in tokens: [Token], from startIdx: Int) -> Bool {
+            guard startIdx + 1 < tokens.count else { return false }
+            for idx in (startIdx + 1)..<tokens.count {
+                let gapPx = (tokens[idx].rect.minX - tokens[idx - 1].rect.maxX) * width
+                let charHeightPx = max(tokens[idx - 1].rect.height, tokens[idx].rect.height) * height
+                if gapPx > 6.0 * charHeightPx {
+                    return true
+                }
+            }
+            return false
+        }
+
+        func canMaskWholeAdjacentValueLine(at targetLineIdx: Int) -> Bool {
+            let targetLine = visualLines[targetLineIdx]
+            guard !targetLine.tokens.isEmpty, !lineHasProtectedContent(at: targetLineIdx) else { return false }
+            guard targetLine.tokens.allSatisfy({ tok in
+                isLabelLineValueToken(tok.normalizedText) || isLabelAnnotationOrSymbolRemainder(tok.normalizedText)
+            }) else { return false }
+            return !hasExtremeColumnGap(in: targetLine.tokens, from: 0)
+        }
+
+        func maskWholeLine(_ targetLineIdx: Int, rule: KMRedactionRule) {
+            let targetLine = visualLines[targetLineIdx]
+            let allIndices = Array(targetLine.tokens.indices)
+            let lineRect = targetLine.tokens.reduce(CGRect.null) { $0.union($1.rect) }
+            guard !lineRect.isNull else { return }
+            let maxTokenHeight = targetLine.tokens.map(\.rect.height).max() ?? 0
+            if maxTokenHeight > 0 && lineRect.height > 1.3 * maxTokenHeight {
+                // Skewed wide lines would inflate a single axis-aligned bounding box vertically into adjacent lines
+                // (e.g. covering a registration number above or below); mask contiguous column spans separately.
+                var spanStart = 0
+                for idx in 1..<targetLine.tokens.count {
+                    let gapPx = (targetLine.tokens[idx].rect.minX - targetLine.tokens[idx - 1].rect.maxX) * width
+                    let charH = max(targetLine.tokens[idx - 1].rect.height, targetLine.tokens[idx].rect.height) * height
+                    if gapPx > 1.5 * charH {
+                        let spanIndices = Array(spanStart..<idx)
+                        let spanRect = spanIndices.reduce(CGRect.null) { $0.union(targetLine.tokens[$1].rect) }
+                        maskRect(targetLineIdx, spanRect, observationLine: obsUnion(for: targetLineIdx, tokenIndices: spanIndices), rule: rule)
+                        spanStart = idx
+                    }
+                }
+                let tailIndices = Array(spanStart..<targetLine.tokens.count)
+                let tailRect = tailIndices.reduce(CGRect.null) { $0.union(targetLine.tokens[$1].rect) }
+                maskRect(targetLineIdx, tailRect, observationLine: obsUnion(for: targetLineIdx, tokenIndices: tailIndices), rule: rule)
+            } else {
+                let obsLine = obsUnion(for: targetLineIdx, tokenIndices: allIndices)
+                maskRect(targetLineIdx, lineRect, observationLine: obsLine, rule: rule)
+            }
+            for idx in allIndices {
+                maskedTokenIndices.insert(TokenID(line: targetLineIdx, token: idx))
+            }
+        }
+
         // Priority 1A: Positional label binding (same-line right -> below -> above fallback)
         var lineLabels: [[LabelMatch]] = Array(repeating: [], count: visualLines.count)
         for lineIdx in visualLines.indices {
             let line = visualLines[lineIdx]
             let labels = findLabels(in: line)
             lineLabels[lineIdx] = labels
+            let lineProtected = lineHasProtectedContent(at: lineIdx)
 
-            for lm in labels {
+            func inlineRemainderState(for lm: LabelMatch) -> (isValidValue: Bool, isAnnotationOrSymbol: Bool)? {
+                guard lm.inlineRemainderCount > 0 else { return (false, false) }
+                let tok = line.tokens[lm.labelTokenEnd]
+                let obs = observations[tok.obsIndex]
+                guard let inlineRange = suffixRange(of: tok.rawRange, in: obs.text, count: lm.inlineRemainderCount) else {
+                    return nil
+                }
+                let inlineNorm = normalized(String(obs.text[inlineRange]))
+                let isValid = isValidLabelValue(inlineNorm, isExpiry: lm.isExpiry)
+                    || (lm.isExplicitLabelLineTarget && isLabelLineValueToken(inlineNorm))
+                return (
+                    isValid,
+                    isLabelAnnotationOrSymbolRemainder(inlineNorm)
+                )
+            }
+
+            var otherExplicitLabelTokensByIndex: [Int: Set<Int>] = [:]
+            if labels.count > 1 {
+                for (i, candidate) in labels.enumerated() where candidate.isExplicitLabelLineTarget {
+                    guard let state = inlineRemainderState(for: candidate),
+                          candidate.inlineRemainderCount == 0 || state.isValidValue || state.isAnnotationOrSymbol else {
+                        continue
+                    }
+                    otherExplicitLabelTokensByIndex[i] = Set(candidate.labelTokenStart...candidate.labelTokenEnd)
+                }
+            }
+
+            for (labelPos, lm) in labels.enumerated() {
+                if !lineProtected && lm.isExplicitLabelLineTarget,
+                   let inlineState = inlineRemainderState(for: lm),
+                   lm.inlineRemainderCount == 0 || inlineState.isValidValue || inlineState.isAnnotationOrSymbol {
+                    let leftAcceptable = line.tokens[0..<lm.labelTokenStart].allSatisfy { tok in
+                        isLabelLineContextOrSymbolToken(tok.normalizedText)
+                    }
+                    if leftAcceptable {
+                        var otherLabelTokenIndices = Set<Int>()
+                        for (otherPos, indices) in otherExplicitLabelTokensByIndex where otherPos != labelPos {
+                            otherLabelTokenIndices.formUnion(indices)
+                        }
+                        var firstRightValueIdx: Int?
+                        var rightTokensAcceptable = true
+                        for idx in (lm.labelTokenEnd + 1)..<line.tokens.count {
+                            if otherLabelTokenIndices.contains(idx) { continue }
+                            let text = line.tokens[idx].normalizedText
+                            if isLabelLineValueToken(text) {
+                                if firstRightValueIdx == nil { firstRightValueIdx = idx }
+                            } else if !isLabelLineContextOrSymbolToken(text) {
+                                rightTokensAcceptable = false
+                                break
+                            }
+                        }
+                        let hasInlineValue = inlineState.isValidValue
+                        // Standalone label rows must fall through to below/above binding instead of masking only the label.
+                        if rightTokensAcceptable,
+                           let firstValueIdx = hasInlineValue ? lm.labelTokenEnd : firstRightValueIdx,
+                           !hasExtremeColumnGap(in: line.tokens, from: firstValueIdx) {
+                            maskWholeLine(lineIdx, rule: hasInlineValue ? .labelInline : .labelSameLine)
+                            break
+                        }
+                    }
+                }
+
                 if lm.inlineRemainderCount > 0 {
                     let tok = line.tokens[lm.labelTokenEnd]
                     let obs = observations[tok.obsIndex]
@@ -417,12 +618,27 @@ enum KMRedactionRules {
                 if lineIdx + 1 < visualLines.count {
                     let below = visualLines[lineIdx + 1]
                     let verticalGap = line.minY - below.maxY
-                    if verticalGap <= 1.6 * max(line.height, below.height),
-                       let belowIdx = overlappingFirstValueTokenIndex(in: below, labelRect: lm.labelRect, isExpiry: lm.isExpiry) {
-                        for idx in belowIdx...valueEnd(in: below.tokens, after: belowIdx, isExpiry: lm.isExpiry) {
-                            maskToken(lineIdx + 1, idx, rule: .labelBelow)
+                    if verticalGap <= 1.6 * max(line.height, below.height) {
+                        if let belowIdx = overlappingFirstValueTokenIndex(
+                            in: below,
+                            labelRect: lm.labelRect,
+                            isExpiry: lm.isExpiry,
+                            allowMaskOnly: lm.isExplicitLabelLineTarget
+                        ) {
+                            if lm.isExplicitLabelLineTarget && canMaskWholeAdjacentValueLine(at: lineIdx + 1) {
+                                maskWholeLine(lineIdx + 1, rule: .labelBelow)
+                            } else {
+                                for idx in belowIdx...valueEnd(in: below.tokens, after: belowIdx, isExpiry: lm.isExpiry) {
+                                    maskToken(lineIdx + 1, idx, rule: .labelBelow)
+                                }
+                            }
+                            continue
+                        } else if lm.isExplicitLabelLineTarget,
+                                  canMaskWholeAdjacentValueLine(at: lineIdx + 1),
+                                  below.tokens.contains(where: { isLabelLineValueToken($0.normalizedText) && $0.normalizedText.count >= 4 }) {
+                            maskWholeLine(lineIdx + 1, rule: .labelBelow)
+                            continue
                         }
-                        continue
                     }
                 }
 
@@ -431,48 +647,116 @@ enum KMRedactionRules {
                     let above = visualLines[lineIdx - 1]
                     let verticalGap = above.minY - line.maxY
                     if verticalGap <= 1.6 * max(line.height, above.height),
-                       let aboveIdx = overlappingFirstValueTokenIndex(in: above, labelRect: lm.labelRect, isExpiry: lm.isExpiry) {
-                        for idx in aboveIdx...valueEnd(in: above.tokens, after: aboveIdx, isExpiry: lm.isExpiry) {
-                            maskToken(lineIdx - 1, idx, rule: .labelAbove)
+                       let aboveIdx = overlappingFirstValueTokenIndex(
+                           in: above,
+                           labelRect: lm.labelRect,
+                           isExpiry: lm.isExpiry,
+                           allowMaskOnly: lm.isExplicitLabelLineTarget
+                       ) {
+                        if lm.isExplicitLabelLineTarget && canMaskWholeAdjacentValueLine(at: lineIdx - 1) {
+                            maskWholeLine(lineIdx - 1, rule: .labelAbove)
+                        } else {
+                            for idx in aboveIdx...valueEnd(in: above.tokens, after: aboveIdx, isExpiry: lm.isExpiry) {
+                                maskToken(lineIdx - 1, idx, rule: .labelAbove)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Registration exceptions and protected ranges per observation, shared by the card-format and digit rules below.
-        var allObsRegRanges: [Int: [Range<String.Index>]] = [:]
-        var allObsProtectedRanges: [Int: [Range<String.Index>]] = [:]
-        for lineIdx in visualLines.indices {
-            let line = visualLines[lineIdx]
-            // The observations of a line in reading order, each judged with the text read before it on the line.
-            var preceding = ""
-            var seenObservations = Set<Int>()
-            for token in line.tokens where !seenObservations.contains(token.obsIndex) {
-                let obsIdx = token.obsIndex
-                seenObservations.insert(obsIdx)
-                let obs = observations[obsIdx]
-                let norm = normalized(obs.text)
-                guard norm.utf16.count == obs.text.utf16.count else { continue }
-                if allObsRegRanges[obsIdx] == nil {
-                    allObsRegRanges[obsIdx] = registrationRanges(in: norm, preceding: preceding).compactMap { Range($0, in: obs.text) }
-                    allObsProtectedRanges[obsIdx] = protectedPatterns.flatMap { matches($0, in: norm) }.compactMap { Range($0, in: obs.text) }
+        func maskAdjacentCardFourDigitBlock(lineIdx: Int, spanFirst: Int, spanLast: Int, spanDigits: Int) {
+            guard (10...15).contains(spanDigits) else { return }
+            let tokens = visualLines[lineIdx].tokens
+
+            func maskFourDigitSlice(_ tokenIdx: Int, lowerOffset: Int, upperOffset: Int) {
+                let tok = tokens[tokenIdx]
+                let obs = observations[tok.obsIndex]
+                let range = offsetRange(lowerOffset, upperOffset, of: tok, owner: obs.text)
+                guard !(allObsRegRanges[tok.obsIndex] ?? []).contains(where: { overlaps($0, range) }),
+                      !(allObsProtectedRanges[tok.obsIndex] ?? []).contains(where: { overlaps($0, range) }) else {
+                    return
                 }
-                preceding = preceding.isEmpty ? norm : preceding + " " + norm
+                let rect = obs.boxForRange(range) ?? characterBox(lowerOffset, upperOffset, of: tok)
+                maskRect(lineIdx, rect, observationLine: obs.boundingBox, rule: .cardFormat)
+                if lowerOffset == 0 && upperOffset == tok.rawText.count {
+                    maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
+                } else {
+                    maskedTokenIndices.insert(TokenID(line: lineIdx, token: tokenIdx))
+                    for (lo, hi) in [(0, lowerOffset), (upperOffset, tok.rawText.count)] where lo < hi {
+                        let remRange = offsetRange(lo, hi, of: tok, owner: obs.text)
+                        partialRemainders.append(obs.boxForRange(remRange) ?? characterBox(lo, hi, of: tok))
+                    }
+                }
+            }
+
+            if spanFirst > 0 {
+                var prevIdx = spanFirst - 1
+                if prevIdx > 0 && isCardSeparatorToken(tokens[prevIdx].normalizedText) {
+                    prevIdx -= 1
+                }
+                if !maskedTokenIndices.contains(TokenID(line: lineIdx, token: prevIdx)) {
+                    let prevTok = tokens[prevIdx]
+                    let anchorTok = tokens[spanFirst]
+                    let gapPx = (anchorTok.rect.minX - prevTok.rect.maxX) * width
+                    let charH = max(prevTok.rect.height, anchorTok.rect.height) * height
+                    if gapPx <= 2.2 * charH {
+                        let norm = prevTok.normalizedText
+                        if is4DigitBlock(norm) {
+                            maskFourDigitSlice(prevIdx, lowerOffset: 0, upperOffset: prevTok.rawText.count)
+                        } else if norm.count > 4,
+                                  norm.count == prevTok.rawText.count,
+                                  let suffixStart = norm.index(norm.endIndex, offsetBy: -4, limitedBy: norm.startIndex) {
+                            let prefixChar = norm[norm.index(before: suffixStart)]
+                            let suffix = String(norm[suffixStart...])
+                            if !prefixChar.isNumber && is4DigitBlock(suffix) {
+                                maskFourDigitSlice(prevIdx, lowerOffset: norm.count - 4, upperOffset: norm.count)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if spanLast + 1 < tokens.count {
+                var nextIdx = spanLast + 1
+                if nextIdx + 1 < tokens.count && isCardSeparatorToken(tokens[nextIdx].normalizedText) {
+                    nextIdx += 1
+                }
+                if !maskedTokenIndices.contains(TokenID(line: lineIdx, token: nextIdx)) {
+                    let nextTok = tokens[nextIdx]
+                    let anchorTok = tokens[spanLast]
+                    let gapPx = (nextTok.rect.minX - anchorTok.rect.maxX) * width
+                    let charH = max(anchorTok.rect.height, nextTok.rect.height) * height
+                    if gapPx <= 2.2 * charH {
+                        let norm = nextTok.normalizedText
+                        if is4DigitBlock(norm) {
+                            maskFourDigitSlice(nextIdx, lowerOffset: 0, upperOffset: nextTok.rawText.count)
+                        } else if norm.count > 4,
+                                  norm.count == nextTok.rawText.count,
+                                  !norm.contains("¥"), !norm.contains("￥"), !norm.contains("円"),
+                                  let prefixEnd = norm.index(norm.startIndex, offsetBy: 4, limitedBy: norm.endIndex) {
+                            let nextChar = norm[prefixEnd]
+                            let prefix = String(norm[..<prefixEnd])
+                            if !nextChar.isNumber && is4DigitBlock(prefix) {
+                                maskFourDigitSlice(nextIdx, lowerOffset: 0, upperOffset: 4)
+                            }
+                        }
+                    }
+                }
             }
         }
 
         // Priority 1B: Card-format PAN across tokens/columns on the same line, and 2-line split PAN
         for lineIdx in visualLines.indices {
             let tokens = visualLines[lineIdx].tokens
-            for span in cardFormatSpans(in: tokens, imageWidth: width, imageHeight: height) {
+            for span in cardFormatSpans(in: tokens, imageWidth: width, imageHeight: height, allowWideMergedGap: true) {
                 // A card-format run inside a registration number is that number, not a PAN.
                 let isRegistration = span.allSatisfy { tIdx in
                     (allObsRegRanges[tokens[tIdx].obsIndex] ?? []).contains(where: { overlaps($0, tokens[tIdx].rawRange) })
                 }
                 if isRegistration { continue }
                 // Merged 2-token spans (e.g. OCR-merged 8+8 or 12+4) must not absorb protected ranges such as dates or prices.
-                let nonHyphenCount = span.filter { !isHyphenToken(tokens[$0].normalizedText) }.count
+                let nonHyphenCount = span.filter { !isCardSeparatorToken(tokens[$0].normalizedText) }.count
                 if nonHyphenCount < 3,
                    span.contains(where: { tIdx in
                        (allObsProtectedRanges[tokens[tIdx].obsIndex] ?? []).contains(where: { overlaps($0, tokens[tIdx].rawRange) })
@@ -484,6 +768,13 @@ enum KMRedactionRules {
                     maskRect(lineIdx, unionRect, observationLine: obsUnion(for: lineIdx, tokenIndices: span), rule: .cardFormat)
                 }
                 for tIdx in span { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
+                let spanDigits = span.reduce(0) { acc, tIdx in
+                    let t = tokens[tIdx].normalizedText
+                    return acc + (isCardSeparatorToken(t) ? 0 : t.filter { $0 != "-" }.count)
+                }
+                if let first = span.first, let last = span.last {
+                    maskAdjacentCardFourDigitBlock(lineIdx: lineIdx, spanFirst: first, spanLast: last, spanDigits: spanDigits)
+                }
             }
             if lineIdx + 1 < visualLines.count {
                 let nextLine = visualLines[lineIdx + 1]
@@ -588,7 +879,7 @@ enum KMRedactionRules {
             let rightmostPriceIdx = isItem ? rightmostPriceTokenIndex(in: line) : nil
 
             // Not skipped on an item line, for the same reason as in `ranges`.
-            let groupRuns = spacedDigitGroupRuns(in: line.tokens) { tIdx in
+            let groupRuns = spacedDigitGroupRuns(in: line.tokens, imageSize: CGSize(width: width, height: height)) { tIdx in
                 let token = line.tokens[tIdx]
                 return !maskedTokenIndices.contains(TokenID(line: lineIdx, token: tIdx))
                     && !(allObsRegRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, token.rawRange) })
@@ -611,6 +902,9 @@ enum KMRedactionRules {
                     let isProtected = (allObsProtectedRanges[token.obsIndex] ?? []).contains(where: { overlaps($0, cover) })
                     if part.digits.count >= 12 {
                         maskDigits(lineIdx, tIdx, part, rule: .digitsGe12)
+                        if (12...15).contains(part.digits.count) {
+                            maskAdjacentCardFourDigitBlock(lineIdx: lineIdx, spanFirst: tIdx, spanLast: tIdx, spanDigits: part.digits.count)
+                        }
                         continue
                     }
 
@@ -788,6 +1082,10 @@ enum KMRedactionRules {
     /// A total line's keyword. Sub-totals and counts ("合計点数") are not the total.
     private static let footerTotalRegex = footerRegex(#"(?i)(?<![A-Z])(?<!SUB )(?<!SUB)TOTAL(?![A-Z])|合計(?!点|数|個)|買上計"#)
     private static let footerSubtotalRegex = footerRegex(#"(?i)小計|SUB\s*TOTAL"#)
+    /// Tender and change keywords that must stay readable even when a sensitive label sits on the same line.
+    private static let labelLineProtectedTenderRegex = footerRegex(#"(?i)お預り|お預かり|預り金|お釣|おつり|(?<![A-Z])CHANGE(?![A-Z])"#)
+    /// Tax breakdown keywords that must stay readable even when a sensitive label shares the same visual line.
+    private static let labelLineProtectedTaxRegex = footerRegex(#"(?i)外税|内税|消費税|対象計|対象額|軽減税率|(?:\d{1,2}%対象)"#)
     /// Money in the shapes the protected patterns know. A bare digit run is not money here: a barcode's digits beside "合計" would pass.
     private static let footerMoneySource = #"[¥￥\\]\s*-?\d[\d,]*|-?\d[\d,]*\s*円|\d{1,3}(?:,\d{3})+"#
     private static let footerMoneyRegex = footerRegex(footerMoneySource)
@@ -1110,15 +1408,17 @@ enum KMRedactionRules {
         while i < tokens.count {
             // A label that is already complete in one word ("会員番号:1234") must not be joined with the next word: the join
             // would make the value look like a longer remainder and the whole label would be skipped. Only a label that
-            // itself spans two words ("Member ID", "Card No.") is matched on the pair.
-            if i + 1 < tokens.count && !tokens[i + 1].isColumnBreakBefore && matchLabelPrefix(tokens[i].normalizedText) == nil {
+            // itself spans two words ("Member ID", "Card No.", or OCR-split "カード 番号") is matched on the pair.
+            if i + 1 < tokens.count && matchLabelPrefix(tokens[i].normalizedText) == nil {
                 let pair = tokens[i].normalizedText + " " + tokens[i + 1].normalizedText
-                if let match = matchLabelPrefix(pair) {
+                if !tokens[i + 1].isColumnBreakBefore || pair.range(of: "^" + labelLeadingDecor + anyLabelBodyPattern + labelSeparator, options: [.regularExpression, .caseInsensitive]) != nil,
+                   let match = matchLabelPrefix(pair) {
                     result.append(LabelMatch(
                         labelTokenStart: i,
                         labelTokenEnd: i + 1,
                         inlineRemainderCount: match.remainderCount,
                         isExpiry: match.isExpiry,
+                        isExplicitLabelLineTarget: match.isExplicitLabelLineTarget,
                         labelRect: tokens[i].rect.union(tokens[i + 1].rect)
                     ))
                     i += 2
@@ -1131,6 +1431,7 @@ enum KMRedactionRules {
                     labelTokenEnd: i,
                     inlineRemainderCount: match.remainderCount,
                     isExpiry: match.isExpiry,
+                    isExplicitLabelLineTarget: match.isExplicitLabelLineTarget,
                     labelRect: tokens[i].rect
                 ))
             }
@@ -1139,8 +1440,8 @@ enum KMRedactionRules {
         return result
     }
 
-    private static func matchLabelPrefix(_ text: String) -> (isExpiry: Bool, remainderCount: Int)? {
-        let pattern = "^" + anyLabelBodyPattern + labelSeparator
+    private static func matchLabelPrefix(_ text: String) -> (isExpiry: Bool, isExplicitLabelLineTarget: Bool, remainderCount: Int)? {
+        let pattern = "^" + labelLeadingDecor + anyLabelBodyPattern + labelSeparator
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let range = Range(match.range, in: text) else {
@@ -1148,8 +1449,12 @@ enum KMRedactionRules {
         }
         let matchedPrefix = String(text[range])
         let isExpiry = matchedPrefix.range(of: singleTokenExpiryLabelPattern, options: [.regularExpression, .caseInsensitive]) != nil
+        let isExplicitLabelLineTarget = matchedPrefix.range(
+            of: "^" + labelLeadingDecor + explicitLabelLineBodyPattern,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
         let remainderCount = text.distance(from: range.upperBound, to: text.endIndex)
-        return (isExpiry, remainderCount)
+        return (isExpiry, isExplicitLabelLineTarget, remainderCount)
     }
 
     private static let digitGroupPattern = #"^\(?\d+(?:-\d+)*(?:\)(?:-\d+)*)?$"#
@@ -1176,7 +1481,8 @@ enum KMRedactionRules {
     }
 
     private static func digitGroupLength(of token: Token) -> Int? {
-        let text = applyLookalikesIfNumericHeavy(token.normalizedText)
+        let trimmed = token.normalizedText.trimmingCharacters(in: CharacterSet(charactersIn: ":：#()[]【】「」・.,"))
+        let text = applyLookalikesIfNumericHeavy(trimmed)
         guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
         return text.count
     }
@@ -1189,7 +1495,11 @@ enum KMRedactionRules {
     }
 
     /// Only a whole run counts: a part of a longer run of groups belongs to some other number, and masking it would cut that number.
-    private static func spacedDigitGroupRuns(in tokens: [Token], isEligible: (Int) -> Bool) -> [Range<Int>] {
+    private static func spacedDigitGroupRuns(
+        in tokens: [Token],
+        imageSize: CGSize? = nil,
+        isEligible: (Int) -> Bool
+    ) -> [Range<Int>] {
         var runs: [Range<Int>] = []
         var start = 0
         while start < tokens.count {
@@ -1200,9 +1510,15 @@ enum KMRedactionRules {
             var lengths = [first]
             var end = start + 1
             while end < tokens.count,
-                  !tokens[end].isColumnBreakBefore,
                   isEligible(end),
                   let length = digitGroupLength(of: tokens[end]) {
+                if let size = imageSize {
+                    let gapPx = (tokens[end].rect.minX - tokens[end - 1].rect.maxX) * size.width
+                    let charH = max(tokens[end - 1].rect.height, tokens[end].rect.height) * size.height
+                    if gapPx > 2.5 * charH { break }
+                } else if tokens[end].isColumnBreakBefore {
+                    break
+                }
                 lengths.append(length)
                 end += 1
             }
@@ -1230,11 +1546,23 @@ enum KMRedactionRules {
         return nil
     }
 
-    private static func overlappingFirstValueTokenIndex(in line: VisualLine, labelRect: CGRect, isExpiry: Bool) -> Int? {
+    private static func overlappingFirstValueTokenIndex(
+        in line: VisualLine,
+        labelRect: CGRect,
+        isExpiry: Bool,
+        allowMaskOnly: Bool = false
+    ) -> Int? {
         for (idx, tok) in line.tokens.enumerated() {
             let overlap = min(labelRect.maxX, tok.rect.maxX) - max(labelRect.minX, tok.rect.minX)
             if overlap > 0 || abs(tok.rect.minX - labelRect.minX) <= max(labelRect.width, 0.05) {
-                return isValidLabelValue(tok.normalizedText, isExpiry: isExpiry) ? idx : nil
+                let text = tok.normalizedText
+                if text.allSatisfy({ $0 == ":" || $0 == "#" || $0 == "-" || $0 == "・" }) {
+                    continue
+                }
+                if isValidLabelValue(text, isExpiry: isExpiry) || (allowMaskOnly && isLabelLineValueToken(text)) {
+                    return idx
+                }
+                return nil
             }
         }
         return nil
@@ -1249,6 +1577,27 @@ enum KMRedactionRules {
             return false
         }
         return text.contains(where: { $0.isNumber || $0 == "*" || $0 == "●" || $0 == "•" })
+    }
+
+    // Separate from isValidLabelValue so X/x-only PAN mask blocks qualify for whole-line masking without absorbing brand words like "VISA" or "AMEX".
+    private static func isLabelLineValueToken(_ text: String) -> Bool {
+        if text.isEmpty { return false }
+        if text.contains("¥") || text.contains("￥") || text.contains("\\") || text.hasSuffix("円") {
+            return false
+        }
+        if text.contains(where: { $0.isNumber || $0 == "*" || $0 == "＊" || $0 == "●" || $0 == "•" || $0 == "×" || $0 == "∗" || $0 == "※" || $0 == "○" || $0 == "◎" || $0 == "■" || $0 == "□" }) {
+            return true
+        }
+        return text.contains(where: { $0 == "X" || $0 == "x" })
+            && text.allSatisfy { $0 == "X" || $0 == "x" || $0 == "*" || $0 == "＊" || $0 == "●" || $0 == "•" || $0 == "×" || $0 == "∗" || $0 == "-" || $0 == "#" }
+    }
+
+    private static let labelLineContextWordPattern = #"(?i)^(?:visa|mastercard|master|jcb|amex|diners|discover|unionpay|銀聯|クレジット|ic|一括|分割|リボ)$"#
+
+    private static func isLabelLineContextOrSymbolToken(_ text: String) -> Bool {
+        if isLabelAnnotationOrSymbolRemainder(text) { return true }
+        let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: "()[]【】「」『』〔〕:：・-"))
+        return !trimmed.isEmpty && trimmed.range(of: labelLineContextWordPattern, options: .regularExpression) != nil
     }
 
     private static func isLabelAnnotationOrSymbolRemainder(_ text: String) -> Bool {
@@ -1274,12 +1623,10 @@ enum KMRedactionRules {
     }
 
     private static func isDateLike(_ text: String) -> Bool {
-        let patterns = [
-            #"^\d{2,4}[/.-]\d{1,2}[/.-]\d{1,2}$"#,
-            #"^\d{1,2}/\d{1,2}/\d{2,4}$"#,
-            #"^\d{2,4}年\d{1,2}月\d{1,2}日$"#,
-        ]
-        return patterns.contains { text.range(of: $0, options: .regularExpression) != nil }
+        let spans = dateTimeSpans(in: text)
+        return spans.contains { span in
+            span.lowerBound == text.startIndex && span.upperBound == text.endIndex
+        }
     }
 
     /// A match from `priorityOneRanges`, with the rule that found it.
@@ -1439,7 +1786,7 @@ enum KMRedactionRules {
                 if j + 1 < tokens.count && !tokens[j + 1].isColumnBreakBefore {
                     let next = applyLookalikesIfNumericHeavy(tokens[j + 1].normalizedText)
                     if (maskChars >= 4 || groupCount >= 2),
-                       next.range(of: #"^\d{4,6}$"#, options: .regularExpression) != nil {
+                       next.range(of: #"^-?\d{4,6}$"#, options: .regularExpression) != nil {
                         var startIdx = i
                         // Include a leading BIN prefix (e.g. "4111" in "4111 **** **** 1234") when directly adjacent.
                         if startIdx > 0,
@@ -1546,12 +1893,22 @@ enum KMRedactionRules {
         return text.unicodeScalars.count == 1 && hyphenLookalikes.contains(text.unicodeScalars.first!.value)
     }
 
+    private static func isCardSeparatorToken(_ text: String) -> Bool {
+        if isHyphenToken(text) { return true }
+        return text.count == 1 && "・·./_:：".contains(text)
+    }
+
     private static func isMergedCardBlockCandidate(_ text: String) -> Bool {
         let core = text.filter { $0 != "-" }
         return (2...12).contains(core.count) && core.allSatisfy { $0.isASCII && ($0.isNumber || lookalikeMap[$0] != nil) }
     }
 
-    private static func cardFormatSpans(in tokens: [Token], imageWidth: CGFloat, imageHeight: CGFloat) -> [[Int]] {
+    private static func cardFormatSpans(
+        in tokens: [Token],
+        imageWidth: CGFloat,
+        imageHeight: CGFloat,
+        allowWideMergedGap: Bool = false
+    ) -> [[Int]] {
         var spans: [[Int]] = []
         var i = 0
         while i < tokens.count {
@@ -1559,7 +1916,7 @@ enum KMRedactionRules {
             var j = i
             while j < tokens.count {
                 let t = tokens[j].normalizedText
-                if isHyphenToken(t) {
+                if isCardSeparatorToken(t) {
                     j += 1
                     continue
                 }
@@ -1590,7 +1947,7 @@ enum KMRedactionRules {
                     let substituted = applyLookalikesIfNumericHeavy(combined)
                     let digits = substituted.compactMap(\.wholeNumberValue)
                     if (12...19).contains(digits.count) && digits.count == combined.count {
-                        // Include intervening standalone hyphen tokens so they do not enter protectedRegions and clamp padding.
+                        // Include intervening standalone separator tokens so they do not enter protectedRegions and clamp padding.
                         let fullSpan = Array(sub.first!...sub.last!)
                         spans.append(fullSpan)
                         i = (sub.last ?? i) + 1
@@ -1604,9 +1961,18 @@ enum KMRedactionRules {
             var mergedIndices: [Int] = []
             var k = i
             while k < tokens.count {
-                if !mergedIndices.isEmpty && tokens[k].isColumnBreakBefore { break }
+                if !mergedIndices.isEmpty {
+                    if allowWideMergedGap {
+                        let prevTok = tokens[mergedIndices.last!]
+                        let gapPx = (tokens[k].rect.minX - prevTok.rect.maxX) * imageWidth
+                        let charH = max(prevTok.rect.height, tokens[k].rect.height) * imageHeight
+                        if gapPx > 2.2 * charH { break }
+                    } else if tokens[k].isColumnBreakBefore {
+                        break
+                    }
+                }
                 let t = tokens[k].normalizedText
-                if isHyphenToken(t) {
+                if isCardSeparatorToken(t) {
                     k += 1
                     continue
                 }
@@ -1796,7 +2162,7 @@ enum KMRedactionRules {
             let target = isSpace(index) ? index - 1 : index
             guard scalars.indices.contains(target) else { return false }
             let value = scalars[target].value
-            return isDigit(value) || value == 0x29 || value == 0xff09
+            return isDigit(value) || value == 0x29 || value == 0xff09 || value == 0x54 || value == 0x74
         }
         func isHyphenRight(_ index: Int) -> Bool {
             let target = isSpace(index) ? index + 1 : index
@@ -2021,7 +2387,8 @@ enum KMRedactionRules {
                 keep = true
             } else {
                 let number = Range(match, in: full).map { String(full[$0]) } ?? ""
-                let isClean = number.trimmingCharacters(in: CharacterSet(charactersIn: " -")).first == "T"
+                let firstChar = number.trimmingCharacters(in: CharacterSet(charactersIn: " -")).first
+                let isClean = firstChar == "T" || firstChar == "t"
                 keep = isClean && !lineHasSensitiveLabel
             }
             return keep ? NSRange(location: start - offset, length: match.length) : nil

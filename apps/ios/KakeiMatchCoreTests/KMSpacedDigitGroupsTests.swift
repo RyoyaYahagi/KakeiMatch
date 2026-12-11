@@ -93,6 +93,17 @@ struct KMSpacedDigitGroupsTests {
         #expect(detection.regions.isEmpty)
     }
 
+    /// Wide intra-number spaces on thermal receipts (between 1.35x and 2.5x char height) still belong to one number.
+    @Test
+    func masksWideSpacedGroupsWithinIntraNumberGap() {
+        let b1 = KMOCRLineObservation(text: "5123", confidence: 0.98, boundingBox: CGRect(x: 0.05, y: 0.5, width: 0.10, height: 0.04))
+        let b2 = KMOCRLineObservation(text: "4567", confidence: 0.98, boundingBox: CGRect(x: 0.222, y: 0.5, width: 0.10, height: 0.04)) // gap 0.072 = 1.8 * height
+        let b3 = KMOCRLineObservation(text: "89", confidence: 0.98, boundingBox: CGRect(x: 0.394, y: 0.5, width: 0.05, height: 0.04)) // gap 0.072 = 1.8 * height
+        let detection = KMRedactionRules.detectRegions(in: [b1, b2, b3], imageSize: CGSize(width: 1000, height: 1000))
+        #expect(detection.regionRules.map(\.rawValue) == ["digit_groups_8_11"])
+        #expect(detection.regions.contains { $0.minX <= 0.051 && $0.maxX >= 0.443 })
+    }
+
     /// The mask is recorded under its own rule identifier, so a report can tell it from the single-word digit rule.
     @Test
     func recordsItsOwnRule() {
