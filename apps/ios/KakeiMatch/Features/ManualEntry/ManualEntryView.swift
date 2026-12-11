@@ -44,7 +44,7 @@ struct KMEntryFormView: View {
 
                     if model.kind == .income, let onPayroll {
                         Button(action: onPayroll) {
-                            Label("AIで簡単入力", systemImage: "camera")
+                            Label("給与明細を撮影して入力", systemImage: "camera")
                                 .font(KMTypography.body(16, weight: .bold))
                                 .frame(minHeight: 44)
                         }

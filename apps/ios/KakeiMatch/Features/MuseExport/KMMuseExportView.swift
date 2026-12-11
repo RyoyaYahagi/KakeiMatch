@@ -46,6 +46,12 @@ struct KMMuseExportView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("museExport.readOnlyNotice")
 
+            Text(KMMuseExportPresentation.backupNotice)
+                .font(KMTypography.note)
+                .foregroundStyle(KMColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("museExport.backupNotice")
+
             periodSection
 
             Button {

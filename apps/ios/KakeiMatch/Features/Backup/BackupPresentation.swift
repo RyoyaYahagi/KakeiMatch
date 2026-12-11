@@ -31,6 +31,12 @@ enum KMBackupPresentation {
     static let restoreConfirm = "バックアップを新しい保存先へ復元し、成功後に切り替えますか？元の家計データは端末に残ります。"
     static let previousConfirm = "変更前のデータに戻しますか？現在のデータも端末に残ります。"
 
+    /// 復元後に実際に読み戻した件数だけを出す。定期の自動登録は手入力・取り込みと分けて数える。
+    static func restoreSummary(transactionCount: Int, scheduledCount: Int, receiptCount: Int) -> String {
+        let other = max(0, transactionCount - scheduledCount)
+        return "復元した内容：取引 \(transactionCount)件（手入力・取り込み \(other)件、定期の自動登録 \(scheduledCount)件）、レシート \(receiptCount)件。"
+    }
+
     static func lastExportText(_ date: Date?) -> String {
         guard let date else { return noExport }
         let formatter = DateFormatter()

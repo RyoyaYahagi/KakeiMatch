@@ -215,7 +215,14 @@ enum KMRecurringScheduleService {
     }
 
     static func importedId(scheduleId: String, date: KMDate) -> String {
-        "kakeimatch:schedule:\(scheduleId):\(date.rawValue)"
+        "\(importedIdPrefix)\(scheduleId):\(date.rawValue)"
+    }
+
+    static let importedIdPrefix = "kakeimatch:schedule:"
+
+    /// 記録一覧で手入力と区別するための判定。定期登録が作った取引だけがこの接頭辞を持つ。
+    static func isScheduleGenerated(importedId: String?) -> Bool {
+        importedId?.hasPrefix(importedIdPrefix) == true
     }
 
     static func batches(_ dates: [KMDate]) -> [[KMDate]] {

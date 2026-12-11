@@ -157,4 +157,11 @@ struct RecurringScheduleServiceTests {
         }
         #expect(KMRecurringScheduleService.nextOccurrence(input: input(.yearly, start: "2024-02-29"), onOrAfter: date("9997-01-01")) == nil)
     }
+
+    @Test func scheduleGeneratedIdIsRecognizedOnlyForOwnImportedIds() {
+        let generated = KMRecurringScheduleService.importedId(scheduleId: "s1", date: date("2026-10-01"))
+        #expect(KMRecurringScheduleService.isScheduleGenerated(importedId: generated))
+        #expect(!KMRecurringScheduleService.isScheduleGenerated(importedId: "manual:abc"))
+        #expect(!KMRecurringScheduleService.isScheduleGenerated(importedId: nil))
+    }
 }

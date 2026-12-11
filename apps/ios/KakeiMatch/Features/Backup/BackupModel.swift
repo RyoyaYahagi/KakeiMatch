@@ -16,6 +16,8 @@ final class KMBackupModel {
     private(set) var importStatus: String?
     private(set) var previousStatus: String?
     private(set) var reconciledImportImpact: KMReconciledImportImpact?
+    /// nil when counts could not be read back; the restore itself still succeeded then.
+    private(set) var restoreSummary: String?
 
     init(noticeStore: KMReconciledImportNoticeStore = KMReconciledImportNoticeStore()) {
         self.noticeStore = noticeStore
@@ -84,6 +86,7 @@ final class KMBackupModel {
         }
         isWorking = true
         importStatus = nil
+        restoreSummary = nil
         defer { isWorking = false }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -94,6 +97,7 @@ final class KMBackupModel {
             noticeStore.clear()
             reconciledImportImpact = await store.detectReconciledImportImpact()
             importStatus = KMBackupPresentation.restored
+            restoreSummary = await summarizeRestored(store)
             return true
         } catch {
             importStatus = KMBackupPresentation.restoreFailure(error)
@@ -123,6 +127,15 @@ final class KMBackupModel {
             previousStatus = KMBackupPresentation.previousFailure(error)
             return false
         }
+    }
+
+    /// Counts the profile that is now active. A transfer is stored as two rows, so only its outflow side counts.
+    private func summarizeRestored(_ store: KMSQLiteStore) async -> String? {
+        guard let rows = try? await store.transactions(matching: .init(limit: nil)),
+              let receipts = try? await store.receipts() else { return nil }
+        let records = rows.filter { $0.kind != .transfer || $0.amountYen < 0 }
+        let scheduled = records.filter { KMRecurringScheduleService.isScheduleGenerated(importedId: $0.importedId) }.count
+        return KMBackupPresentation.restoreSummary(transactionCount: records.count, scheduledCount: scheduled, receiptCount: receipts.count)
     }
 
     private func hasPreviousProfile(_ repositories: KMRepositories) -> Bool {

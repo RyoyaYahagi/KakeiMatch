@@ -81,6 +81,9 @@ struct KMBackupView: View {
             if let status = model.importStatus {
                 statusText(status, isFailure: status != KMBackupPresentation.restored, id: "backup.restoreStatus")
             }
+            if let summary = model.restoreSummary {
+                statusText(summary, isFailure: false, id: "backup.restoreSummary")
+            }
 
             aboutSection
                 .alert("確認", isPresented: $showsPreviousConfirm) {

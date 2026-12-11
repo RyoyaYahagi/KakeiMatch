@@ -25,6 +25,7 @@ struct AppShell: View {
     @State private var networkMonitor = KMNetworkMonitor()
     @State private var recordedInitialDiagnostic = false
     @State private var aiConsent = KMNativeAIConsent.shared
+    @State private var aiUsage = KMNativeAuthModel()
 
     var body: some View {
         ZStack {
@@ -208,11 +209,17 @@ struct AppShell: View {
                     entryInitialValues = nil
                     tab = .settings
                     showsChooser = false
+                }, aiQuota: aiUsage.usage.flatMap {
+                    KMNativeAuthPresentation.chooserQuota(plan: $0.plan.rawValue, period: $0.period.rawValue, remaining: $0.remaining)
                 })
             }
             .presentationBackground(.clear)
         }
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
+        // 開くたびに取り直す。取得できなければ usage が nil になり、残回数は出ない。
+        .onChange(of: showsChooser) { _, shown in
+            if shown { Task { await aiUsage.refresh() } }
+        }
         .onChange(of: tab) { _, newTab in
             let target = Self.diagnosticTarget(for: newTab)
             KMContactDiagnosticRecorder.shared.recordAction(target.action, screen: target.screen)

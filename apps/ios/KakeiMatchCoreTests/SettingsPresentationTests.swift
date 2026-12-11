@@ -5,9 +5,9 @@ import Testing
 struct SettingsPresentationTests {
     /// The Muse export row exists only in the personal builds (KM_PERSONAL); the submitted Release build has none.
 #if KM_PERSONAL
-    private static let dataRowTitles = ["バックアップと復元", "AIアシスタント向けの書き出し", "原本の整理・全削除"]
+    private static let dataRowTitles = ["バックアップと復元", "AIアシスタント向けの書き出し"]
 #else
-    private static let dataRowTitles = ["バックアップと復元", "原本の整理・全削除"]
+    private static let dataRowTitles = ["バックアップと復元"]
 #endif
 
     @Test func settingRowsKeepPWAOrderAndExcludeAccountAndContactUI() throws {
@@ -51,7 +51,8 @@ struct SettingsPresentationTests {
         #expect(analyticsSection.rows[1].value == "記録中")
         #expect(analyticsSection.footer == "端末内だけに保存します。自動では送りません。")
 #endif
-        #expect(sections[1].rows[Self.dataRowTitles.count - 1].isDestructive)
+        // 全削除・原本整理は未実装のため、動かない入口を出さない。
+        #expect(!sections.flatMap(\.rows).contains { $0.isDestructive || $0.id == "settings.cleanup" || $0.title.contains("全削除") })
         let aiSection = try #require(sections.first { $0.title == "写真の読み取り" })
         #expect(aiSection.rows[0].destination == .ai)
         #expect(aiSection.rows[0].value == nil)
@@ -100,10 +101,10 @@ struct SettingsPresentationTests {
         let sections = KMSettingsPresentation.sections(theme: .system)
         let ids = sections[1].rows.map(\.id)
 #if KM_PERSONAL
-        #expect(ids == ["settings.backup", "settings.museExport", "settings.cleanup"])
+        #expect(ids == ["settings.backup", "settings.museExport"])
         #expect(sections.contains { $0.title == "分析用データ" })
 #else
-        #expect(ids == ["settings.backup", "settings.cleanup"])
+        #expect(ids == ["settings.backup"])
         #expect(!ids.contains("settings.museExport"))
         #expect(!sections.contains { $0.title == "分析用データ" })
 #endif

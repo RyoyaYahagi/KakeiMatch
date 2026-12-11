@@ -39,4 +39,11 @@ struct BackupPresentationTests {
             userInfo: [NSLocalizedDescriptionKey: "復元した記録の読み戻しに失敗しました。"])
         #expect(KMBackupPresentation.restoreFailure(domainError) == "復元した記録の読み戻しに失敗しました。")
     }
+
+    @Test func restoreSummarySeparatesScheduledFromOtherRecords() {
+        #expect(KMBackupPresentation.restoreSummary(transactionCount: 12, scheduledCount: 3, receiptCount: 4)
+            == "復元した内容：取引 12件（手入力・取り込み 9件、定期の自動登録 3件）、レシート 4件。")
+        #expect(KMBackupPresentation.restoreSummary(transactionCount: 0, scheduledCount: 0, receiptCount: 0)
+            == "復元した内容：取引 0件（手入力・取り込み 0件、定期の自動登録 0件）、レシート 0件。")
+    }
 }
