@@ -297,22 +297,19 @@ struct KMFooterBandTests {
     // MARK: - A line of a total word and one amount
 
     /// A total word and its amount, and nothing else on the line, is given back even when it is not the total that opened the band:
-    /// a sub-total, a second total, an amount Vision read without a yen mark.
-    @Test(arguments: ["小計 ¥198", "SUB TOTAL ¥198", "合計 198", "お買上合計 1980", "合 計 1,980", "税込合計 (税込) 1980円", "TOTAL: 1,980"])
+    /// a second total, an amount Vision read without a yen mark.
+    @Test(arguments: ["合計 198", "お買上合計 1980", "合 計 1,980", "税込合計 (税込) 1980円", "TOTAL: 1,980"])
     func givesBackALineOfATotalWordAndOneAmount(_ text: String) {
         let result = Self.detect(["牛乳 ¥198", "合計 ¥198", "お預り ¥500", text])
         #expect(Self.bandRegions(result, line: 3).isEmpty, "\(text)")
         #expect(!Self.bandRegions(result, line: 2).isEmpty, "the payment line stays hidden")
     }
 
-    /// A sub-total between a payment line and the total is in the band, and is given back all the same.
-    @Test
-    func givesBackASubTotalInsideTheLinesOfAPayment() {
-        let result = Self.detect(["牛乳 ¥198", "ポイント利用 100pt", "小計 ¥198", "合計 ¥98", "お預り ¥500"])
-        #expect(!Self.bandRegions(result, line: 1).isEmpty)
-        #expect(Self.bandRegions(result, line: 2).isEmpty)
-        #expect(Self.bandRegions(result, line: 3).isEmpty)
-        #expect(!Self.bandRegions(result, line: 4).isEmpty)
+    /// A sub-total is not a total word here: it is hidden, before the total or after it.
+    @Test(arguments: ["小計 ¥198", "小計 198", "SUB TOTAL 198", "SUBTOTAL 1,980"])
+    func hidesASubTotalLine(_ text: String) {
+        let result = Self.detect(["牛乳 ¥198", "合計 ¥198", "お預り ¥500", text])
+        #expect(!Self.bandRegions(result, line: 3).isEmpty, "\(text)")
     }
 
     /// Any other number on the line, a count or a long digit run or a second amount, keeps the line hidden. (A line with a total

@@ -849,10 +849,10 @@ enum KMRedactionRules {
         return kept
     }
 
-    /// A total or sub-total word, with the words that qualify it ("税込合計", "お買上合計"). A count ("合計点数") leaves its own word
-    /// behind and so is not a total line.
+    /// A total word, with the words that qualify it ("税込合計", "お買上合計"). A count ("合計点数") leaves its own word
+    /// behind and so is not a total line. A sub-total is not one: it stays in the band, as the band's start counts it.
     private static let footerTotalWordRegex = footerRegex(
-        #"(?i)(?:(?:お?買上げ?|お買い上げ|総|税込|税抜|税別|外税|内税)\s*)?(?:合\s*計|小\s*計)|お?買上計|(?:GRAND\s*)?(?<![A-Z])(?:SUB\s*)?TOTAL(?![A-Z])"#
+        #"(?i)(?:(?:お?買上げ?|お買い上げ|総|税込|税抜|税別|外税|内税)\s*)?合\s*計|お?買上計|(?:GRAND\s*)?(?<![A-Z])(?<!SUB )(?<!SUB)TOTAL(?![A-Z])"#
     )
     /// What may stand beside a total word and its amount: the qualifier in brackets, a colon, a mark after the amount.
     private static let footerTotalFillerRegex = footerRegex(#"税込|税抜|税別|[\s()（）:：・※＊*]"#)
