@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 @testable import KakeiMatchCore
 
@@ -12,7 +13,7 @@ struct KMFooterBandTests {
 
     /// One OCR observation per line, from the top, ten percent of the image apart. A box is as wide as its characters, so a
     /// character offset maps to an x position.
-    private static func detect(_ texts: [String]) -> (detection: KMRedactionDetection, ys: [CGFloat]) {
+    private static func detect(_ texts: [String], footerBand: Bool = true) -> (detection: KMRedactionDetection, ys: [CGFloat]) {
         var ys: [CGFloat] = []
         let observations = texts.enumerated().map { index, text -> KMOCRLineObservation in
             let y = 0.9 - CGFloat(index) * 0.1
@@ -23,7 +24,7 @@ struct KMFooterBandTests {
                 boundingBox: CGRect(x: 0.02, y: y, width: CGFloat(text.count) * charWidth, height: lineHeight)
             )
         }
-        let detection = KMRedactionRules.detectRegions(in: observations, imageSize: CGSize(width: 1000, height: 1000))
+        let detection = KMRedactionRules.detectRegions(in: observations, imageSize: CGSize(width: 1000, height: 1000), footerBand: footerBand)
         return (detection, ys)
     }
 
@@ -135,5 +136,83 @@ struct KMFooterBandTests {
     @Test
     func recordsItsOwnRule() {
         #expect(KMRedactionRule.footerBand.rawValue == "footer_band")
+    }
+
+    /// 税抜合計 and then 税込合計: the second is the amount charged, so it is no part of the band.
+    @Test
+    func keepsEveryTotalLine() {
+        let result = Self.detect(["牛乳 ¥198", "税抜合計 ¥180", "外税 ¥18", "税込合計 ¥198", "お預り ¥500"])
+        for line in 0...3 { #expect(Self.bandRegions(result, line: line).isEmpty, "line \(line) is a total or its tax") }
+        #expect(!Self.bandRegions(result, line: 4).isEmpty)
+    }
+
+    /// Vision may read the amount under its "合計" word as a line of its own.
+    @Test
+    func keepsATotalWhoseAmountIsOnTheLineBelow() {
+        let result = Self.detect(["牛乳 ¥198", "合計", "¥198", "お預り ¥500"])
+        for line in 0...2 { #expect(Self.bandRegions(result, line: line).isEmpty, "line \(line) is the total") }
+        #expect(!Self.bandRegions(result, line: 3).isEmpty)
+    }
+
+    /// A company name beside the number is hidden; the number and its label are given back.
+    @Test
+    func givesBackTheRegistrationNumberBesideACompanyName() {
+        let result = Self.detect(["Synthetic Market", "合計 ¥198", "株式会社ABC 登録番号 T1234567890123"])
+        let beside = Self.bandRegions(result, line: 2)
+        #expect(!beside.isEmpty)
+        let nameEnd = 0.02 + 7 * Self.charWidth
+        #expect(beside.allSatisfy { $0.maxX <= nameEnd + 0.001 }, "the band covers the number")
+    }
+
+    @Test
+    func hidesTheWholeLineOfARegistrationNumberWithAnotherNumber() {
+        let result = Self.detect(["Synthetic Market", "合計 ¥198", "株式会社ABC 登録番号 T1234567890123 5123"])
+        #expect(Self.bandRegions(result, line: 2).contains { $0.maxX > 0.6 })
+    }
+
+    @Test
+    func givesBackADateWrittenRightAgainstItsTime() {
+        let result = Self.detect(["Synthetic Market", "合計 ¥198", "2026-12-0118:02"])
+        #expect(Self.bandRegions(result, line: 2).isEmpty)
+    }
+
+    /// The pass that reads a masked image makes no band: what the band hid is not read again, and what it finds there is a leak
+    /// only by the other rules.
+    @Test
+    func makesNoBandWhenItIsOff() {
+        let result = Self.detect(["牛乳 ¥198", "合計 ¥198", "お預り ¥500", "レジ 0012"], footerBand: false)
+        #expect(!result.detection.regionRules.contains(.footerBand))
+    }
+
+    /// The text a masked image still reads is short after the band, and that is not a photo too poor to read.
+    @Test
+    func aBandDoesNotMakeTheMaskedImageUnreadable() async throws {
+        let data = try Self.whiteJPEG()
+        let region = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1)
+        for (rule, stops) in [(KMRedactionRule.footerBand, false), (KMRedactionRule.email, true)] {
+            var calls = 0
+            let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+                calls += 1
+                if calls == 1 {
+                    return .init(regions: [region], lines: [region], text: ["Synthetic Market 2026/11/24"],
+                                 readable: true, regionObservationLines: [region], regionRules: [rule])
+                }
+                return .init(regions: [], lines: [], text: ["Synthetic"], readable: false)
+            }
+            #expect((outcome.diagnostics.stopReason == .unreadable) == stops, "\(rule)")
+            #expect((outcome.result == nil) == stops, "\(rule)")
+        }
+    }
+
+    private static func whiteJPEG() throws -> Data {
+        let context = try #require(CGContext(data: nil, width: 600, height: 400, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 600, height: 400))
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 }
