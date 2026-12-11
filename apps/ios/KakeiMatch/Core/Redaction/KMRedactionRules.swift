@@ -372,7 +372,17 @@ enum KMRedactionRules {
         for lineIdx in visualLines.indices {
             let line = visualLines[lineIdx]
             // The observations of a line in reading order, each judged with the text read before it on the line.
+            // If the line immediately above carried a registration label without a number of its own, carry that label context down.
             var preceding = ""
+            if lineIdx > 0 {
+                let prevText = visualLines[lineIdx - 1].fullNormalizedText
+                let prevCompact = prevText.filter { !$0.isWhitespace }
+                if registrationLabels.contains(where: { prevText.contains($0) || prevCompact.contains($0) }),
+                   matches(labelledRegistrationPattern, in: prevText).isEmpty,
+                   matches(labelledRegistrationPattern, in: prevCompact).isEmpty {
+                    preceding = "登録番号"
+                }
+            }
             var seenObservations = Set<Int>()
             for token in line.tokens where !seenObservations.contains(token.obsIndex) {
                 let obsIdx = token.obsIndex
@@ -681,13 +691,16 @@ enum KMRedactionRules {
             }
 
             if spanFirst > 0 {
-                let prevIdx = spanFirst - 1
+                var prevIdx = spanFirst - 1
+                if prevIdx > 0 && isCardSeparatorToken(tokens[prevIdx].normalizedText) {
+                    prevIdx -= 1
+                }
                 if !maskedTokenIndices.contains(TokenID(line: lineIdx, token: prevIdx)) {
                     let prevTok = tokens[prevIdx]
                     let anchorTok = tokens[spanFirst]
                     let gapPx = (anchorTok.rect.minX - prevTok.rect.maxX) * width
                     let charH = max(prevTok.rect.height, anchorTok.rect.height) * height
-                    if gapPx <= 3.5 * charH {
+                    if gapPx <= 2.2 * charH {
                         let norm = prevTok.normalizedText
                         if is4DigitBlock(norm) {
                             maskFourDigitSlice(prevIdx, lowerOffset: 0, upperOffset: prevTok.rawText.count)
@@ -705,13 +718,16 @@ enum KMRedactionRules {
             }
 
             if spanLast + 1 < tokens.count {
-                let nextIdx = spanLast + 1
+                var nextIdx = spanLast + 1
+                if nextIdx + 1 < tokens.count && isCardSeparatorToken(tokens[nextIdx].normalizedText) {
+                    nextIdx += 1
+                }
                 if !maskedTokenIndices.contains(TokenID(line: lineIdx, token: nextIdx)) {
                     let nextTok = tokens[nextIdx]
                     let anchorTok = tokens[spanLast]
                     let gapPx = (nextTok.rect.minX - anchorTok.rect.maxX) * width
                     let charH = max(anchorTok.rect.height, nextTok.rect.height) * height
-                    if gapPx <= 3.5 * charH {
+                    if gapPx <= 2.2 * charH {
                         let norm = nextTok.normalizedText
                         if is4DigitBlock(norm) {
                             maskFourDigitSlice(nextIdx, lowerOffset: 0, upperOffset: nextTok.rawText.count)
@@ -1950,7 +1966,7 @@ enum KMRedactionRules {
                         let prevTok = tokens[mergedIndices.last!]
                         let gapPx = (tokens[k].rect.minX - prevTok.rect.maxX) * imageWidth
                         let charH = max(prevTok.rect.height, tokens[k].rect.height) * imageHeight
-                        if gapPx > 3.0 * charH { break }
+                        if gapPx > 2.2 * charH { break }
                     } else if tokens[k].isColumnBreakBefore {
                         break
                     }
@@ -2356,7 +2372,6 @@ enum KMRedactionRules {
         let full = prefix + norm
         let offset = prefix.utf16.count
         let sensitiveMatches = matches(anyLabelBodyPattern, in: full)
-        let lineHasSensitiveLabel = !sensitiveMatches.isEmpty
         let sensitiveEnds = sensitiveMatches.map { $0.location + $0.length }
         let registrationEnds = registrationLabelEnds(in: full)
         return matches(labelledRegistrationPattern, in: full).compactMap { match -> NSRange? in
@@ -2364,16 +2379,25 @@ enum KMRedactionRules {
             let start = match.location
             let nearestRegistration = registrationEnds.filter { $0 <= start }.max()
             let nearestSensitive = sensitiveEnds.filter { $0 <= start }.max()
+            let number = Range(match, in: full).map { String(full[$0]) } ?? ""
+            let firstChar = number.trimmingCharacters(in: CharacterSet(charactersIn: " -")).first
+            let isClean = firstChar == "T" || firstChar == "t"
             let keep: Bool
             if let sensitive = nearestSensitive, sensitive > (nearestRegistration ?? -1) {
-                keep = false
+                if isClean,
+                   let betweenRange = Range(NSRange(location: sensitive, length: start - sensitive), in: full) {
+                    // Only suppress a clean T+13-digit registration number when the sensitive label directly governs it
+                    // (nothing but label separators/whitespace in between, e.g. "会員番号: T1234567890123").
+                    let between = String(full[betweenRange])
+                    let directlyGoverned = between.range(of: "^" + labelSeparator + "$", options: .regularExpression) != nil
+                    keep = !directlyGoverned
+                } else {
+                    keep = false
+                }
             } else if nearestRegistration != nil {
                 keep = true
             } else {
-                let number = Range(match, in: full).map { String(full[$0]) } ?? ""
-                let firstChar = number.trimmingCharacters(in: CharacterSet(charactersIn: " -")).first
-                let isClean = firstChar == "T" || firstChar == "t"
-                keep = isClean && !lineHasSensitiveLabel
+                keep = isClean
             }
             return keep ? NSRange(location: start - offset, length: match.length) : nil
         }
