@@ -251,11 +251,11 @@ struct KMRedactionLabelLineTests {
     @Test
     func masksWholeLineForSensitiveLabelAboveTotalLine() {
         // 合計行より上に印字されたラベル行の末尾数字が商品明細価格と誤認されないことを担保する。
-        let label = Self.obs("会員No.", x: 0.05, y: 0.70, width: 0.12)
-        let b1 = Self.obs("1234", x: 0.20, y: 0.70, width: 0.08)
-        let b2 = Self.obs("5678", x: 0.34, y: 0.70, width: 0.08)
-        let b3 = Self.obs("90", x: 0.48, y: 0.70, width: 0.04)
-        let total = Self.obs("合計 ¥1,500", x: 0.05, y: 0.30, width: 0.45)
+        let label = Self.obs("会員No.", x: 0.05, width: 0.12, y: 0.70)
+        let b1 = Self.obs("1234", x: 0.20, width: 0.08, y: 0.70)
+        let b2 = Self.obs("5678", x: 0.34, width: 0.08, y: 0.70)
+        let b3 = Self.obs("90", x: 0.48, width: 0.04, y: 0.70)
+        let total = Self.obs("合計 ¥1,500", x: 0.05, width: 0.45, y: 0.30)
 
         let detection = Self.detect([label, b1, b2, b3, total])
         let fullLabelLine = label.boundingBox
@@ -263,7 +263,7 @@ struct KMRedactionLabelLineTests {
             .union(b2.boundingBox)
             .union(b3.boundingBox)
 
-        #expect(Self.anyCovers(fullLabelLine, in: detection.regions))
+        #expect(Self.anyCovers(detection.regions, fullLabelLine))
         #expect(detection.regions.allSatisfy { !$0.intersects(total.boundingBox) })
     }
 }
