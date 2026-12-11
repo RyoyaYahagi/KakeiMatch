@@ -763,8 +763,9 @@ enum KMRedactionRules {
 
     /// A total line's keyword. Sub-totals and counts ("合計点数") are not the total.
     private static let footerTotalPattern = #"(?i)(?<![A-Z])(?<!SUB )(?<!SUB)TOTAL(?![A-Z])|合計(?!点|数|個)|買上計"#
-    /// Money in the shapes the protected patterns know. A bare digit run is not money here: a barcode's digits beside "合計" would pass.
-    private static let footerMoneyPattern = #"[¥￥\\]\s*-?\d|-?\d[\d,]*\s*円|\d{1,3}(?:,\d{3})+"#
+    /// Money in the shapes the protected patterns know, matched whole: the tax-line check removes it and expects nothing of it left.
+    /// A bare digit run is not money here: a barcode's digits beside "合計" would pass.
+    private static let footerMoneyPattern = #"[¥￥\\]\s*-?\d[\d,]*|-?\d[\d,]*\s*円|\d{1,3}(?:,\d{3})+"#
     /// A payment, point or member word that opens a line.
     private static let footerPaymentPattern = #"(?i)^[^\p{L}\p{N}]*(?:お預り|お預かり|預り金|クレジット|カード|ポイント|会員|お客様番号|お支払|支払|電子マネー|(?:CREDIT|CARD|POINT)(?![A-Z]))"#
     private static let footerTaxWordPattern = #"消費税等?|税率|税込|税抜|非課税|課税|免税|外税|内税|税額|対象計|対象額|対象|標準|軽減"#
