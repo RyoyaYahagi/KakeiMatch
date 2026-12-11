@@ -294,6 +294,59 @@ struct KMFooterBandTests {
         #expect(beside.allSatisfy { $0.minX >= 0.02 + 10 * Self.charWidth + Self.charWidth - 0.001 }, "the band covers the date")
     }
 
+    // MARK: - A line of a total word and one amount
+
+    /// A total word and its amount, and nothing else on the line, is given back even when it is not the total that opened the band:
+    /// a second total, an amount Vision read without a yen mark.
+    @Test(arguments: ["合計 198", "お買上合計 1980", "合 計 1,980", "税込合計 (税込) 1980円", "TOTAL: 1,980"])
+    func givesBackALineOfATotalWordAndOneAmount(_ text: String) {
+        let result = Self.detect(["牛乳 ¥198", "合計 ¥198", "お預り ¥500", text])
+        #expect(Self.bandRegions(result, line: 3).isEmpty, "\(text)")
+        #expect(!Self.bandRegions(result, line: 2).isEmpty, "the payment line stays hidden")
+    }
+
+    /// A sub-total is not a total word here: it is hidden, before the total or after it.
+    @Test(arguments: ["小計 ¥198", "小計 198", "SUB TOTAL 198", "SUBTOTAL 1,980"])
+    func hidesASubTotalLine(_ text: String) {
+        let result = Self.detect(["牛乳 ¥198", "合計 ¥198", "お預り ¥500", text])
+        #expect(!Self.bandRegions(result, line: 3).isEmpty, "\(text)")
+    }
+
+    /// Any other number on the line, a count or a long digit run or a second amount, keeps the line hidden. (A line with a total
+    /// word and money is a total line that opens or joins the band already, whatever else is on it; these have no money in them.)
+    @Test(arguments: [
+        "合計 198 5123",
+        "合計 4901234567890",
+        "合計 1234567890",
+        "小計 ¥198 ¥200",
+        "合計 12:34",
+        "合計 3点 198",
+        "合計点数 3",
+        "合計 3 198",
+        "小計 198 合計 198",
+        "合計 198 カード 4321",
+        "合計 1234-5678",
+        "合計 198.00",
+    ])
+    func hidesATotalLineWithAnotherNumber(_ text: String) {
+        let result = Self.detect(["牛乳 ¥198", "合計 ¥198", "お預り ¥500", text])
+        #expect(!Self.bandRegions(result, line: 3).isEmpty, "\(text)")
+    }
+
+    /// An amount with no total word is not a total line.
+    @Test(arguments: ["¥198", "198", "お預り ¥500", "お釣 802", "レジ 12"])
+    func hidesAnAmountWithNoTotalWord(_ text: String) {
+        let result = Self.detect(["牛乳 ¥198", "合計 ¥198", "お預り ¥500", text])
+        #expect(!Self.bandRegions(result, line: 3).isEmpty, "\(text)")
+    }
+
+    /// The first total line of a receipt with an amount read without a yen mark still makes no band: only the money shapes open one.
+    @Test
+    func aBareAmountDoesNotOpenABand() {
+        let result = Self.detect(["牛乳 ¥198", "合計 198", "お預り 500"])
+        #expect(!result.detection.regionRules.contains(.footerBand))
+    }
+
     // MARK: - What is not given back
 
     /// A tax line above shows tax already: the one in the footer is not given back.
