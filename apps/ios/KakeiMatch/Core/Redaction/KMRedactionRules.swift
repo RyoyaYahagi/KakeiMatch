@@ -2372,6 +2372,7 @@ enum KMRedactionRules {
         let full = prefix + norm
         let offset = prefix.utf16.count
         let sensitiveMatches = matches(anyLabelBodyPattern, in: full)
+        let lineHasSensitiveLabel = !sensitiveMatches.isEmpty
         let sensitiveEnds = sensitiveMatches.map { $0.location + $0.length }
         let registrationEnds = registrationLabelEnds(in: full)
         return matches(labelledRegistrationPattern, in: full).compactMap { match -> NSRange? in
@@ -2379,25 +2380,16 @@ enum KMRedactionRules {
             let start = match.location
             let nearestRegistration = registrationEnds.filter { $0 <= start }.max()
             let nearestSensitive = sensitiveEnds.filter { $0 <= start }.max()
-            let number = Range(match, in: full).map { String(full[$0]) } ?? ""
-            let firstChar = number.trimmingCharacters(in: CharacterSet(charactersIn: " -")).first
-            let isClean = firstChar == "T" || firstChar == "t"
             let keep: Bool
             if let sensitive = nearestSensitive, sensitive > (nearestRegistration ?? -1) {
-                if isClean,
-                   let betweenRange = Range(NSRange(location: sensitive, length: start - sensitive), in: full) {
-                    // Only suppress a clean T+13-digit registration number when the sensitive label directly governs it
-                    // (nothing but label separators/whitespace in between, e.g. "会員番号: T1234567890123").
-                    let between = String(full[betweenRange])
-                    let directlyGoverned = between.range(of: "^" + labelSeparator + "$", options: .regularExpression) != nil
-                    keep = !directlyGoverned
-                } else {
-                    keep = false
-                }
+                keep = false
             } else if nearestRegistration != nil {
                 keep = true
             } else {
-                keep = isClean
+                let number = Range(match, in: full).map { String(full[$0]) } ?? ""
+                let firstChar = number.trimmingCharacters(in: CharacterSet(charactersIn: " -")).first
+                let isClean = firstChar == "T" || firstChar == "t"
+                keep = isClean && !lineHasSensitiveLabel
             }
             return keep ? NSRange(location: start - offset, length: match.length) : nil
         }

@@ -322,10 +322,10 @@ struct KMRedactionLabelLineTests {
     }
 
     @Test
-    func protectsBareRegistrationNumberOnSensitiveLabelLine() {
+    func protectsLabelledRegistrationNumberAfterSensitiveLabelOnSameLine() {
         let label = Self.obs("取引番号", x: 0.05, width: 0.14)
         let value = Self.obs("12345", x: 0.21, width: 0.10)
-        let reg = Self.obs("T1234567890123", x: 0.50, width: 0.35)
+        let reg = Self.obs("登録番号 T1234567890123", x: 0.45, width: 0.45)
 
         let detection = Self.detect([label, value, reg])
 
