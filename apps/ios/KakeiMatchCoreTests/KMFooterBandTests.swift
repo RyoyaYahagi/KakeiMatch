@@ -14,15 +14,26 @@ struct KMFooterBandTests {
     /// One OCR observation per line, from the top, ten percent of the image apart. A box is as wide as its characters, so a
     /// character offset maps to an x position.
     private static func detect(_ texts: [String], footerBand: Bool = true) -> (detection: KMRedactionDetection, ys: [CGFloat]) {
+        detect(columns: texts.map { [$0] }, footerBand: footerBand)
+    }
+
+    /// Like `detect`, with the observations of a line side by side, one character apart, as Vision cuts a printed line.
+    private static func detect(columns rows: [[String]], footerBand: Bool = true) -> (detection: KMRedactionDetection, ys: [CGFloat]) {
         var ys: [CGFloat] = []
-        let observations = texts.enumerated().map { index, text -> KMOCRLineObservation in
+        var observations: [KMOCRLineObservation] = []
+        for (index, row) in rows.enumerated() {
             let y = 0.9 - CGFloat(index) * 0.1
             ys.append(y)
-            return KMOCRLineObservation(
-                text: text,
-                confidence: 0.98,
-                boundingBox: CGRect(x: 0.02, y: y, width: CGFloat(text.count) * charWidth, height: lineHeight)
-            )
+            var x: CGFloat = 0.02
+            for text in row {
+                let width = CGFloat(text.count) * charWidth
+                observations.append(KMOCRLineObservation(
+                    text: text,
+                    confidence: 0.98,
+                    boundingBox: CGRect(x: x, y: y, width: width, height: lineHeight)
+                ))
+                x += width + charWidth
+            }
         }
         let detection = KMRedactionRules.detectRegions(in: observations, imageSize: CGSize(width: 1000, height: 1000), footerBand: footerBand)
         return (detection, ys)
@@ -204,6 +215,23 @@ struct KMFooterBandTests {
         }
     }
 
+    /// A pass that reads nothing at all is still unreadable, band or not.
+    @Test
+    func aBandDoesNotExcuseAPassThatReadsNothing() async throws {
+        let data = try Self.whiteJPEG()
+        let region = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1)
+        var calls = 0
+        let outcome = try await KMVisionRedactor.redactWithDiagnostics(data) { _ in
+            calls += 1
+            if calls == 1 {
+                return .init(regions: [region], lines: [region], text: ["Synthetic Market 2026/11/24"],
+                             readable: true, regionObservationLines: [region], regionRules: [.footerBand])
+            }
+            return .init(regions: [], lines: [], text: [], readable: false)
+        }
+        #expect(outcome.diagnostics.stopReason == .unreadable)
+    }
+
     private static func whiteJPEG() throws -> Data {
         let context = try #require(CGContext(data: nil, width: 600, height: 400, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
@@ -214,5 +242,80 @@ struct KMFooterBandTests {
         CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
         try #require(CGImageDestinationFinalize(destination))
         return data as Data
+    }
+
+    // MARK: - Where the band starts
+
+    /// A payment word further up than the lines right above the total may be a header or goods: the items stay readable.
+    @Test
+    func aPaymentWordAwayFromTheTotalDoesNotStartTheBand() {
+        let result = Self.detect(["ポイント5倍 1,000円以上", "牛乳 ¥198", "パン ¥120", "合計 ¥318", "お預り ¥500"])
+        for line in 0...3 { #expect(Self.bandRegions(result, line: line).isEmpty, "line \(line) is above the total") }
+        #expect(!Self.bandRegions(result, line: 4).isEmpty)
+    }
+
+    @Test
+    func aSubtotalLineBetweenThePaymentLineAndTheTotalIsInTheBand() {
+        let result = Self.detect(["牛乳 ¥198", "ポイント利用 100pt", "小計 ¥98", "合計 ¥98"])
+        #expect(Self.bandRegions(result, line: 0).isEmpty)
+        #expect(!Self.bandRegions(result, line: 1).isEmpty)
+        #expect(!Self.bandRegions(result, line: 2).isEmpty)
+        #expect(Self.bandRegions(result, line: 3).isEmpty)
+    }
+
+    /// A bare "カード" or "会員" opens goods and greetings as well, so a line with it and a number does not start a band.
+    @Test
+    func aWordThatAlsoNamesGoodsDoesNotStartTheBand() {
+        let result = Self.detect(["SDカード ¥1,980", "会員 5倍 ¥100", "合計 ¥2,080", "お預り ¥3,000"])
+        for line in 0...2 { #expect(Self.bandRegions(result, line: line).isEmpty, "line \(line)") }
+    }
+
+    // MARK: - What is given back
+
+    @Test
+    func givesBackARegistrationNumberJoinedToItsLabel() {
+        for text in ["登録番号:T1234567890123", "登録番号 (T1234567890123)", "登録番号 I1234567890123"] {
+            let result = Self.detect(["Synthetic Market", "合計 ¥198", text])
+            #expect(Self.bandRegions(result, line: 2).isEmpty, "\(text)")
+        }
+    }
+
+    @Test
+    func givesBackARegistrationNumberCutIntoTwoObservations() {
+        let result = Self.detect(columns: [["Synthetic Market"], ["合計 ¥198"], ["登録番号", "T1234567890123"]])
+        #expect(Self.bandRegions(result, line: 2).isEmpty)
+    }
+
+    @Test
+    func givesBackADateCutAwayFromItsTime() {
+        let result = Self.detect(columns: [["Synthetic Market"], ["合計 ¥198"], ["2026/12/01", "12:34"]])
+        let beside = Self.bandRegions(result, line: 2)
+        #expect(!beside.isEmpty)
+        #expect(beside.allSatisfy { $0.minX >= 0.02 + 10 * Self.charWidth + Self.charWidth - 0.001 }, "the band covers the date")
+    }
+
+    // MARK: - What is not given back
+
+    /// A tax line above shows tax already: the one in the footer is not given back.
+    @Test
+    func hidesATaxLineWhenTheLinesAboveHaveOne() {
+        let result = Self.detect(["(内消費税等 ¥18)", "牛乳 ¥198", "合計 ¥198", "(内消費税等 ¥18)", "お預り ¥500"])
+        #expect(Self.bandRegions(result, line: 0).isEmpty)
+        #expect(!Self.bandRegions(result, line: 3).isEmpty)
+    }
+
+    /// A tax word and no amount is not a tax line.
+    @Test
+    func hidesATaxWordWithNoAmount() {
+        let result = Self.detect(["牛乳 ¥198", "合計 ¥198", "対象", "対象 ****"])
+        #expect(!Self.bandRegions(result, line: 2).isEmpty)
+        #expect(!Self.bandRegions(result, line: 3).isEmpty)
+    }
+
+    /// Not a date: a year of three or four digits outside 19xx and 20xx, and separators that differ.
+    @Test(arguments: ["1234-12-31", "123/12/31", "2026/12-01"])
+    func hidesWhatOnlyLooksLikeADate(_ text: String) {
+        let result = Self.detect(["Synthetic Market", "合計 ¥198", text])
+        #expect(!Self.bandRegions(result, line: 2).isEmpty, text)
     }
 }
