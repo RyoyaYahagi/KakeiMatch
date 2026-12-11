@@ -151,6 +151,15 @@ public enum KMVisionRedactor {
             self.ocrConfidences = ocrConfidences
         }
 
+        /// Whether a footer band is among the masks, which hides part of the text on purpose.
+        var hidesFooterBand: Bool { regionRules.contains(.footerBand) }
+
+        /// Whether a pass over the masked image read enough. With a footer band hiding text, any letter or digit read is enough:
+        /// the photo was judged readable on the original.
+        func readableAfterMasking(bandHidesText: Bool) -> Bool {
+            readable || (bandHidesText && text.contains { $0.contains { $0.isLetter || $0.isNumber } })
+        }
+
         /// The rule set that made region `index`; empty when the detector gave no rule for it.
         func attribution(at index: Int) -> Set<KMRedactionRule> {
             regionRules.indices.contains(index) ? Set([regionRules[index]]) : Set<KMRedactionRule>()
@@ -257,9 +266,9 @@ public enum KMVisionRedactor {
             ocrPasses = 1
             let initial = try await detect(original, true)
             initialOCRConfidences = initial.ocrConfidences
-            // The footer band hides most of what is below the total, on purpose. What the later passes read of the masked image is then
-            // short, and that says nothing of the photo: readability was judged on the original, and the band is made on it alone.
-            let bandHidesText = initial.regionRules.contains(.footerBand)
+            // The band hides most of what is below the total, on purpose, so a later pass reads little of the masked image.
+            // Readability was judged on the original; here a pass only has to read something.
+            let bandHidesText = initial.hidesFooterBand
             guard initial.readable else {
                 let preview = previewJPEG(for: original, preparedData: data)
                 return DiagnosticOutcome(
@@ -311,7 +320,7 @@ public enum KMVisionRedactor {
             attemptMasks = masks
             ocrPasses = 2
             let pass1 = droppingCompleteDateTimes(try await detect(rendered1, false))
-            if !pass1.readable && !bandHidesText {
+            if !pass1.readableAfterMasking(bandHidesText: bandHidesText) {
                 let preview = try? encodeCleanJPEG(rendered1, width: rendered1.width, height: rendered1.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
                     result: nil,
@@ -341,7 +350,7 @@ public enum KMVisionRedactor {
             attemptMasks = masks
             ocrPasses = 3
             let pass2 = droppingCompleteDateTimes(try await detect(rendered2, false))
-            if !pass2.readable && !bandHidesText {
+            if !pass2.readableAfterMasking(bandHidesText: bandHidesText) {
                 let preview = try? encodeCleanJPEG(rendered2, width: rendered2.width, height: rendered2.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
                     result: nil,
@@ -383,7 +392,7 @@ public enum KMVisionRedactor {
             attemptMasks = masks
             ocrPasses = 4
             let pass3 = droppingCompleteDateTimes(try await detect(rendered3, false))
-            if !pass3.readable && !bandHidesText {
+            if !pass3.readableAfterMasking(bandHidesText: bandHidesText) {
                 let preview = try? encodeCleanJPEG(rendered3, width: rendered3.width, height: rendered3.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
                     result: nil,
@@ -2282,7 +2291,9 @@ public enum KMVisionRedactor {
                     in: ocrLines + novel,
                     imageSize: imageSize,
                     linearBarcodes: linearBarcodes,
-                    footerBand: allowRedetection
+                    // The merge only adds regions, and a band made on the lines with the re-read ones in could move the total
+                    // and mask over what the first detection keeps readable.
+                    footerBand: false
                 )
                 detected = mergeAdditiveTextRegions(primary: detected, combined: combined)
             }
