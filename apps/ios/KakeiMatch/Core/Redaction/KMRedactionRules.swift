@@ -107,7 +107,7 @@ enum KMRedactionRules {
 
     // No phone labels (TEL, FAX, 電話, フリーダイヤル...): phone numbers are not masked, because a store's number is public and
     // hiding it protects next to nothing (the owner's decision, 2026-12-10).
-    private static let singleTokenSensitiveLabelPattern = #"(?:会員\s*(?:番号|No\.?|№|ID)|お客様\s*(?:番号|No\.?|№|ID)|顧客\s*(?:番号|No\.?|№|ID)|承認\s*(?:番号|No\.?|№)|レシート\s*(?:番号|No\.?|№)|端末\s*(?:番号|No\.?|№|ID)|取引\s*(?:番号|No\.?|№)|伝票\s*(?:番号|No\.?|№)|口座\s*(?:番号|No\.?|№)|[カ力]ード\s*(?:番号|No\.?|№|ID)|下\s*4\s*桁|郵便\s*番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])Card\s*(?:No\.?|Number|ID)|(?<![A-Z])MEM(?=[-:\u{FF1A}#\s]*\d))"#
+    private static let singleTokenSensitiveLabelPattern = #"(?:会員\s*(?:番号|No\.?|№|ID)|お客様\s*(?:番号|No\.?|№|ID)|顧客\s*(?:番号|No\.?|№|ID)|承認\s*(?:番号|No\.?|№)|レシート\s*(?:番号|No\.?|№)|端末\s*(?:番号|No\.?|№|ID)|取引\s*(?:番号|No\.?|№)|伝票\s*(?:番号|No\.?|№)|口座\s*(?:番号|No\.?|№)|[カ力]ード\s*(?:番号|No\.?|№|ID)|下\s*4\s*桁|郵便\s*番号|(?<![A-Z])Member\s*(?:ID|No\.?)|(?<![A-Z])Card\s*(?:No\.?|Number|ID)|(?<![A-Z])MEM(?=[-：:#\s]*\d))"#
     private static let singleTokenExpiryLabelPattern = #"(?:有効\s*期限|(?<![A-Z])EXP\.?(?![A-Z])|(?<![A-Z])VALID\s*THRU(?![A-Z])|期限)"#
     // Bare "期限" and "EXP" appear on non-sensitive lines (e.g. expiry of goods), so whole-line promotion requires explicit wording.
     private static let explicitExpiryLabelPattern = #"(?:有効\s*期限|(?<![A-Z])VALID\s*THRU(?![A-Z]))"#
