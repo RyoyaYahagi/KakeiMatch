@@ -315,20 +315,21 @@ struct KMFooterBandTests {
         #expect(!Self.bandRegions(result, line: 4).isEmpty)
     }
 
-    /// Any other number on the line, a count or a long digit run or a second amount, keeps the line hidden.
+    /// Any other number on the line, a count or a long digit run or a second amount, keeps the line hidden. (A line with a total
+    /// word and money is a total line that opens or joins the band already, whatever else is on it; these have no money in them.)
     @Test(arguments: [
-        "合計 ¥198 5123",
+        "合計 198 5123",
         "合計 4901234567890",
         "合計 1234567890",
         "小計 ¥198 ¥200",
         "合計 12:34",
-        "合計 3点 ¥198",
+        "合計 3点 198",
         "合計点数 3",
-        "合計 3 ¥198",
-        "小計 ¥198 合計 ¥198",
-        "合計 ¥198 カード 4321",
+        "合計 3 198",
+        "小計 198 合計 198",
+        "合計 198 カード 4321",
         "合計 1234-5678",
-        "合計 1,980.00",
+        "合計 198.00",
     ])
     func hidesATotalLineWithAnotherNumber(_ text: String) {
         let result = Self.detect(["牛乳 ¥198", "合計 ¥198", "お預り ¥500", text])
