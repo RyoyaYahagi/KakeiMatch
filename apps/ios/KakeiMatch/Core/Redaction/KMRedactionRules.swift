@@ -278,7 +278,8 @@ enum KMRedactionRules {
     static func detectRegions(
         in observations: [KMOCRLineObservation],
         imageSize: CGSize,
-        linearBarcodes: [CGRect] = []
+        linearBarcodes: [CGRect] = [],
+        footerBand: Bool = true
     ) -> KMRedactionDetection {
         let width = max(1, imageSize.width)
         let height = max(1, imageSize.height)
@@ -663,7 +664,20 @@ enum KMRedactionRules {
 
         // Footer band: from the first total line with an amount, everything after it is hidden, except what the receipt needs
         // and what a rule can tell from a number worth hiding. A receipt with no such total line keeps the detection above as it is.
-        if let total = visualLines.firstIndex(where: { footerTotalLine($0.fullNormalizedText) }) {
+        // Every total line stays, not only the first: a receipt may print 税抜合計 and then 税込合計, and the second is the one it charged.
+        // A total word with its amount alone on the line below stays with that amount.
+        var keptLines = Set<Int>()
+        for idx in visualLines.indices {
+            let text = visualLines[idx].fullNormalizedText
+            if footerTotalLine(text) {
+                keptLines.insert(idx)
+            } else if footerTotalKeyword(text), idx + 1 < visualLines.count,
+                      footerMoneyOnlyLine(visualLines[idx + 1].fullNormalizedText) {
+                keptLines.insert(idx)
+                keptLines.insert(idx + 1)
+            }
+        }
+        if footerBand, let total = keptLines.min() {
             let paymentStart = (0..<total).first { footerPaymentLine(visualLines[$0].fullNormalizedText) }
             let above = 0..<(paymentStart ?? total)
             // Only what the lines above did not show is given back: a registration number or a date read at the top is the one.
@@ -680,14 +694,12 @@ enum KMRedactionRules {
             let restoresTax = !above.contains { footerTaxLine(visualLines[$0].fullNormalizedText) }
             var restoresRegistration = !above.contains { isRegistration($0) }
             var restoresDate = !above.contains { hasDate($0) }
-            for lineIdx in (paymentStart ?? (total + 1))..<visualLines.count where lineIdx != total {
+            for lineIdx in (paymentStart ?? (total + 1))..<visualLines.count where !keptLines.contains(lineIdx) {
                 let line = visualLines[lineIdx]
                 let text = line.fullNormalizedText
                 if restoresTax && footerTaxLine(text) { continue }
-                if restoresRegistration && footerRegistrationLine(text) {
-                    restoresRegistration = false
-                    continue
-                }
+                let registrationTokens = restoresRegistration ? footerRegistrationTokens(in: line) : []
+                if !registrationTokens.isEmpty { restoresRegistration = false }
                 var run: [Int] = []
                 func maskRun() {
                     defer { run = [] }
@@ -697,7 +709,7 @@ enum KMRedactionRules {
                     for tIdx in run { maskedTokenIndices.insert(TokenID(line: lineIdx, token: tIdx)) }
                 }
                 for (tIdx, token) in line.tokens.enumerated() {
-                    if restoresDate && footerDateToken(token, in: observations[token.obsIndex]) {
+                    if registrationTokens.contains(tIdx) || (restoresDate && footerDateToken(token, in: observations[token.obsIndex])) {
                         maskRun()
                         continue
                     }
@@ -770,10 +782,18 @@ enum KMRedactionRules {
     private static let footerPaymentPattern = #"(?i)^[^\p{L}\p{N}]*(?:お預り|お預かり|預り金|クレジット|カード|ポイント|会員|お客様番号|お支払|支払|電子マネー|(?:CREDIT|CARD|POINT)(?![A-Z]))"#
     private static let footerTaxWordPattern = #"消費税等?|税率|税込|税抜|非課税|課税|免税|外税|内税|税額|対象計|対象額|対象|標準|軽減"#
 
-    private static func footerTotalLine(_ text: String) -> Bool {
+    private static func footerTotalKeyword(_ text: String) -> Bool {
         let compact = text.filter { !$0.isWhitespace }
-        let hasKeyword = [text, compact].contains { $0.range(of: footerTotalPattern, options: .regularExpression) != nil }
-        return hasKeyword && text.range(of: footerMoneyPattern, options: .regularExpression) != nil
+        return [text, compact].contains { $0.range(of: footerTotalPattern, options: .regularExpression) != nil }
+    }
+
+    private static func footerTotalLine(_ text: String) -> Bool {
+        footerTotalKeyword(text) && text.range(of: footerMoneyPattern, options: .regularExpression) != nil
+    }
+
+    /// An amount alone on a line: some receipts print it under its "合計" word, and Vision then reads two lines.
+    private static func footerMoneyOnlyLine(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespaces).range(of: "^(?:" + footerMoneyPattern + ")$", options: .regularExpression) != nil
     }
 
     /// A payment, point or member line before the total. It needs a digit: a header's "会員様ご来店ありがとうございます" is not one.
@@ -801,10 +821,23 @@ enum KMRedactionRules {
         return bare.range(of: #"^T[ -]?\d(?:[ -]?\d){12}$"#, options: .regularExpression) != nil
     }
 
-    /// The full dates in `text`, found with the first two date patterns of `dateTimeSources` (the times are not dates).
+    /// The tokens of a line to give back as its registration number: the number and its label, when no other number is on the line.
+    /// A company name beside them is not given back; a line with another digit run gives nothing back.
+    private static func footerRegistrationTokens(in line: VisualLine) -> Set<Int> {
+        let text = line.fullNormalizedText
+        guard let match = text.range(of: registrationPattern, options: .regularExpression) else { return [] }
+        let rest = text.replacingCharacters(in: match, with: " ")
+        guard rest.range(of: #"\d"#, options: .regularExpression) == nil else { return [] }
+        let numberOrLabel = #"^(?:[T\d-]+|(?:適格請求書発行事業者|適格請求書|登録番号|番号|[()（）:：#])+)$"#
+        return Set(line.tokens.indices.filter { line.tokens[$0].normalizedText.range(of: numberOrLabel, options: .regularExpression) != nil })
+    }
+
+    /// The patterns of `dateTimeSources` that read a date: the times alone (5 and 8) are not dates.
+    private static let footerDateSourceIndices = [0, 1, 2, 3, 4, 6, 7]
+
     private static func footerDateSpans(in text: String) -> [NSRange] {
         let whole = NSRange(text.startIndex..., in: text)
-        return dateTimeSources.prefix(2).flatMap { source -> [NSRange] in
+        return footerDateSourceIndices.map { dateTimeSources[$0] }.flatMap { source -> [NSRange] in
             guard let expression = try? NSRegularExpression(pattern: source.pattern) else { return [] }
             return expression.matches(in: text, range: whole)
                 .filter { groupsInRange($0, source.checks, in: text) }
@@ -816,7 +849,15 @@ enum KMRedactionRules {
         let norm = normalized(observation.text)
         guard norm.utf16.count == observation.text.utf16.count else { return false }
         let range = NSRange(token.rawRange, in: observation.text)
-        return footerDateSpans(in: norm).contains { $0.location <= range.location && range.location + range.length <= $0.location + $0.length }
+        let tokenEnd = range.location + range.length
+        return footerDateSpans(in: norm).contains { span in
+            let spanEnd = span.location + span.length
+            guard span.location <= range.location, range.location < spanEnd else { return false }
+            if tokenEnd <= spanEnd { return true }
+            // A time written right against the date ("2026-12-0118:02") is one word with it, and is no more sensitive than it.
+            let rest = (norm as NSString).substring(with: NSRange(location: spanEnd, length: tokenEnd - spanEnd))
+            return rest.range(of: #"^\d{1,2}:\d{2}(?::\d{2})?$"#, options: .regularExpression) != nil
+        }
     }
 
     // MARK: - Helpers

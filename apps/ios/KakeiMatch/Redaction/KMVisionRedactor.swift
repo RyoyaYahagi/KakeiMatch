@@ -257,6 +257,9 @@ public enum KMVisionRedactor {
             ocrPasses = 1
             let initial = try await detect(original, true)
             initialOCRConfidences = initial.ocrConfidences
+            // The footer band hides most of what is below the total, on purpose. What the later passes read of the masked image is then
+            // short, and that says nothing of the photo: readability was judged on the original, and the band is made on it alone.
+            let bandHidesText = initial.regionRules.contains(.footerBand)
             guard initial.readable else {
                 let preview = previewJPEG(for: original, preparedData: data)
                 return DiagnosticOutcome(
@@ -308,7 +311,7 @@ public enum KMVisionRedactor {
             attemptMasks = masks
             ocrPasses = 2
             let pass1 = droppingCompleteDateTimes(try await detect(rendered1, false))
-            if !pass1.readable {
+            if !pass1.readable && !bandHidesText {
                 let preview = try? encodeCleanJPEG(rendered1, width: rendered1.width, height: rendered1.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
                     result: nil,
@@ -338,7 +341,7 @@ public enum KMVisionRedactor {
             attemptMasks = masks
             ocrPasses = 3
             let pass2 = droppingCompleteDateTimes(try await detect(rendered2, false))
-            if !pass2.readable {
+            if !pass2.readable && !bandHidesText {
                 let preview = try? encodeCleanJPEG(rendered2, width: rendered2.width, height: rendered2.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
                     result: nil,
@@ -380,7 +383,7 @@ public enum KMVisionRedactor {
             attemptMasks = masks
             ocrPasses = 4
             let pass3 = droppingCompleteDateTimes(try await detect(rendered3, false))
-            if !pass3.readable {
+            if !pass3.readable && !bandHidesText {
                 let preview = try? encodeCleanJPEG(rendered3, width: rendered3.width, height: rendered3.height, quality: receiptJPEGQuality)
                 return DiagnosticOutcome(
                     result: nil,
@@ -2236,7 +2239,8 @@ public enum KMVisionRedactor {
         let primary = KMRedactionRules.detectRegions(
             in: ocrLines,
             imageSize: imageSize,
-            linearBarcodes: linearBarcodes
+            linearBarcodes: linearBarcodes,
+            footerBand: allowRedetection
         )
         var detected = primary
 
@@ -2277,7 +2281,8 @@ public enum KMVisionRedactor {
                 let combined = KMRedactionRules.detectRegions(
                     in: ocrLines + novel,
                     imageSize: imageSize,
-                    linearBarcodes: linearBarcodes
+                    linearBarcodes: linearBarcodes,
+                    footerBand: allowRedetection
                 )
                 detected = mergeAdditiveTextRegions(primary: detected, combined: combined)
             }
