@@ -239,7 +239,7 @@ struct AppShell: View {
             }
         }
         .sheet(isPresented: $relayCoordinator.isApprovalSheetPresented) {
-            KMRelayApprovalSheet(coordinator: relayCoordinator)
+            KMRelayApprovalSheet()
         }
         .sheet(isPresented: $relayCoordinator.isSetupWizardPresented) {
             NavigationStack {
