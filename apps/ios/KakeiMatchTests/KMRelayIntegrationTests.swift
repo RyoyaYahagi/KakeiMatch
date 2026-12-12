@@ -7,9 +7,10 @@ import Testing
 private final class InMemoryRelaySecrets: KMRelaySecretStorage, @unchecked Sendable {
     private var storage: [KMRelaySecretKey: String] = [:]
 
-    func read(_ key: KMRelaySecretKey) -> String? { storage[key] }
-    func save(_ value: String, for key: KMRelaySecretKey) throws { storage[key] = value }
-    func delete(_ key: KMRelaySecretKey) throws { storage.removeValue(forKey: key) }
+    func read(for key: KMRelaySecretKey) -> String? { storage[key] }
+    func save(_ value: String, for key: KMRelaySecretKey) { storage[key] = value }
+    func delete(for key: KMRelaySecretKey) { storage.removeValue(forKey: key) }
+    func deleteAll() { storage.removeAll() }
 }
 
 private final class MockRelayBiometric: KMRelayBiometricAuthenticating, @unchecked Sendable {
@@ -40,7 +41,14 @@ private final class MockRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sen
         enableConsent: Bool,
         authToken: String?
     ) async throws -> KMRelayPairingRedeemResponse {
-        KMRelayPairingRedeemResponse(ok: true, tokenId: "tid-1", authToken: "auth-1", consentEnabled: enableConsent)
+        KMRelayPairingRedeemResponse(
+            ok: true,
+            app: "kakeimatch",
+            tokenId: "tid-1",
+            relayUrl: baseURL.absoluteString,
+            redeemedAt: "2026-12-12T10:00:00Z",
+            consentEnabled: enableConsent
+        )
     }
 
     func syncPermissions(
@@ -133,8 +141,8 @@ struct KMRelayIntegrationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let repos = makeRepositories()
-        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
-        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
+        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, storageKey: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, storageKey: "trash.\(suite)")
         let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
 
         // K5: payeeName=nil and categoryId=nil allowed
@@ -178,8 +186,8 @@ struct KMRelayIntegrationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let repos = makeRepositories()
-        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
-        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
+        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, storageKey: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, storageKey: "trash.\(suite)")
         let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
 
         let transferEnv = makeEnvelope(
@@ -201,11 +209,11 @@ struct KMRelayIntegrationTests {
 
         let allTxs = try await repos.transactions.transactions(matching: KMTransactionQuery(limit: nil, includeIncomingTransfers: true))
         #expect(allTxs.count == 2)
-        let outRow = try #require(allTxs.first { $0.importedId == "idem-tr-1:out" })
-        let inRow = try #require(allTxs.first { $0.importedId == "idem-tr-1:in" })
+        let outRow = try #require(allTxs.first { $0.importedId == "\(KMRelayCommandApplier.cliImportedIdPrefix)idem-tr-1:out" })
+        let inRow = try #require(allTxs.first { $0.importedId == "\(KMRelayCommandApplier.cliImportedIdPrefix)idem-tr-1:in" })
         #expect(outRow.amountYen == -30000)
         #expect(inRow.amountYen == 30000)
-        #expect(outRow.transferId != nil && outRow.transferId == inRow.transferId)
+        #expect(outRow.transferId == inRow.id && inRow.transferId == outRow.id)
 
         // K6: excludedFromSpending=true on transfer is INVALID_ARGUMENT
         let badK6 = makeEnvelope(
@@ -232,8 +240,8 @@ struct KMRelayIntegrationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let repos = makeRepositories()
-        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
-        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
+        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, storageKey: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, storageKey: "trash.\(suite)")
         let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
 
         // Valid splits (sum matches amountYen, no top-level categoryId)
@@ -321,8 +329,8 @@ struct KMRelayIntegrationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let repos = makeRepositories()
-        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
-        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
+        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, storageKey: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, storageKey: "trash.\(suite)")
         let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
 
         let firstEnv = makeEnvelope(
@@ -362,7 +370,7 @@ struct KMRelayIntegrationTests {
         )
         let delRes = await applier.apply(delEnv)
         #expect(delRes.status == .applied)
-        #expect(trash.entries.count == 1)
+        #expect(trash.activeItems().count == 1)
 
         // C-12: Replaying idem-dup-1 with same payload after deletion still returns cached result without recreating
         let replayRes = await applier.apply(firstEnv)
@@ -383,10 +391,9 @@ struct KMRelayIntegrationTests {
         #expect(conflictRes.error?.code == .IDEMPOTENCY_CONFLICT)
 
         // Restore from 30-day trash
-        let trashEntryId = try #require(trash.entries.first?.id)
-        let restored = try await trash.restore(entryId: trashEntryId, repositories: repos)
-        #expect(restored == true)
-        #expect(trash.entries.isEmpty)
+        let trashEntryId = try #require(trash.activeItems().first?.id)
+        try await trash.restore(id: trashEntryId, into: repos.transactions)
+        #expect(trash.activeItems().isEmpty)
     }
 
     // MARK: - 5. Coordinator: Face ID Batch Approval, Kill Switch Batch Deny, Consent Revocation
@@ -407,9 +414,9 @@ struct KMRelayIntegrationTests {
 
         let api = MockRelayAPIClient()
         let bio = MockRelayBiometric()
-        let idem = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
-        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
-        let audit = KMRelayAuditLogStore(userDefaults: defaults, keyPrefix: "audit.\(suite)")
+        let idem = KMRelayIdempotencyStore(userDefaults: defaults, storageKey: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, storageKey: "trash.\(suite)")
+        let audit = KMRelayAuditLogStore(userDefaults: defaults, storageKey: "audit.\(suite)")
         let pusher = KMRelaySnapshotPusher(apiClient: api, permissionStore: perms, configStore: config)
         let coordinator = KMRelayApprovalCoordinator(
             apiClient: api,
@@ -440,8 +447,9 @@ struct KMRelayIntegrationTests {
         #expect(coordinator.pendingItems.count == 1)
 
         // Batch approve invokes Face ID once and applies command
-        let approved = await coordinator.approveBatch(commandIds: ["cmd-batch-1"], repositories: repos)
-        #expect(approved == true)
+        let approvedResults = await coordinator.approve(commandIds: ["cmd-batch-1"], repositories: repos)
+        #expect(approvedResults.count == 1)
+        #expect(approvedResults.first?.status == .applied)
         #expect(bio.callCount == 1)
         #expect(coordinator.pendingItems.isEmpty)
         #expect(api.submittedResults.last?.status == .applied)
@@ -454,7 +462,7 @@ struct KMRelayIntegrationTests {
             payload: pendingEnv.payload
         )
         api.pendingCommands = [makePendingItem(killEnv)]
-        await coordinator.activateKillSwitchAndDenyAllPending()
+        await coordinator.activateKillSwitch()
         #expect(perms.killSwitchEnabled == true)
         #expect(api.killSwitchCalls.last == true)
         #expect(api.submittedResults.contains { $0.commandId == "cmd-kill-1" && $0.status == .denied })
