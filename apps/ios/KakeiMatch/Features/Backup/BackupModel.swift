@@ -41,7 +41,7 @@ final class KMBackupModel {
         } catch {
             exportStatus = "保存状況を確認できません。\(error.localizedDescription)"
         }
-        reconciledImportImpact = await repositories.localStore?.detectReconciledImportImpact()
+        reconciledImportImpact = await repositories.backupStore?.detectReconciledImportImpact()
     }
 
     /// Generates the backup and returns its file, which the screen hands straight to the share
@@ -49,7 +49,7 @@ final class KMBackupModel {
     @discardableResult
     func export(_ repositories: KMRepositories?) async -> URL? {
         guard !isWorking else { return nil }
-        guard let repositories, let store = repositories.localStore else {
+        guard let repositories, let store = repositories.backupStore else {
             exportStatus = KMBackupPresentation.storeUnavailable
             return nil
         }
@@ -80,7 +80,7 @@ final class KMBackupModel {
     func restore(from url: URL, repositories: KMRepositories?, confirmed: Bool) async -> Bool {
         guard confirmed else { return false }
         guard !isWorking else { return false }
-        guard let repositories, let store = repositories.localStore else {
+        guard let repositories, let store = repositories.backupStore else {
             importStatus = KMBackupPresentation.storeUnavailable
             return false
         }
@@ -108,7 +108,7 @@ final class KMBackupModel {
     @discardableResult
     func restorePrevious(_ repositories: KMRepositories?) async -> Bool {
         guard !isWorking else { return false }
-        guard let repositories, let store = repositories.localStore else {
+        guard let repositories, let store = repositories.backupStore else {
             previousStatus = KMBackupPresentation.storeUnavailable
             return false
         }
@@ -139,6 +139,6 @@ final class KMBackupModel {
     }
 
     private func hasPreviousProfile(_ repositories: KMRepositories) -> Bool {
-        repositories.localStore?.hasPreviousProfile ?? false
+        repositories.backupStore?.hasPreviousProfile ?? false
     }
 }
