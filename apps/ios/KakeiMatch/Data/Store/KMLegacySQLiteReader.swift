@@ -353,3 +353,90 @@ struct KMLegacySnapshot: Sendable {
         }
     }
 }
+
+
+/// Live snapshot of `active.json` captured at migration start and re-checked immediately before cutover.
+enum KMLegacyActivePointerSnapshot: Equatable, Sendable {
+    case absent
+    case present(
+        byteCount: Int,
+        sha256: String,
+        currentProfileId: UUID,
+        previousProfileId: UUID?
+    )
+}
+
+/// Live source fingerprint combining `active.json` and SQLite `control.revision`.
+struct KMLegacySourceFingerprint: Equatable, Sendable {
+    var activePointer: KMLegacyActivePointerSnapshot
+    var controlRevision: Int?
+}
+
+extension KMLegacySQLiteReader {
+    /// Reads `control.revision` directly from a SQLite file without modifying it.
+    /// Uses SQLite's read-only connection so uncheckpointed WAL commits are visible,
+    /// while harmless WAL checkpoints do not alter the logical revision.
+    static func readControlRevision(from sqliteURL: URL) throws -> Int {
+        guard FileManager.default.fileExists(atPath: sqliteURL.path) else {
+            throw KMMigrationError(
+                code: .legacyFileMissing,
+                message: "移行元の household.sqlite が見つかりません。"
+            )
+        }
+        let sql: KMSQLite
+        do {
+            sql = try KMSQLite(url: sqliteURL, readOnly: true)
+        } catch {
+            throw KMMigrationError(
+                code: .legacyReadFailed,
+                message: "移行元SQLiteを読み取り専用で開けません。"
+            )
+        }
+        guard let revision = try? sql.rows("SELECT revision FROM control WHERE id=1").first?.int("revision"),
+              revision >= 0 else {
+            throw KMMigrationError(
+                code: .legacyReadFailed,
+                message: "移行元SQLiteの control.revision を読み取れません。"
+            )
+        }
+        return revision
+    }
+
+    static func captureLiveSourceFingerprint(baseDirectory: URL) throws -> KMLegacySourceFingerprint {
+        let fm = FileManager.default
+        let activePointerURL = baseDirectory.appendingPathComponent("active.json")
+        guard fm.fileExists(atPath: activePointerURL.path) else {
+            return KMLegacySourceFingerprint(activePointer: .absent, controlRevision: nil)
+        }
+
+        let rawData: Data
+        let pointer: KMSQLiteStore.ProfilePointer
+        do {
+            rawData = try Data(contentsOf: activePointerURL)
+            pointer = try KMJSON.decoder().decode(KMSQLiteStore.ProfilePointer.self, from: rawData)
+        } catch {
+            throw KMMigrationError(
+                code: .activePointerMissing,
+                message: "移行元の active.json を読み取れません。"
+            )
+        }
+
+        let sha256 = KMMigrationVerifier.sha256Hex(rawData)
+        let pointerSnapshot = KMLegacyActivePointerSnapshot.present(
+            byteCount: rawData.count,
+            sha256: sha256,
+            currentProfileId: pointer.current,
+            previousProfileId: pointer.previous
+        )
+
+        let liveSQLiteURL = baseDirectory
+            .appendingPathComponent(pointer.current.uuidString, isDirectory: true)
+            .appendingPathComponent("household.sqlite")
+        let revision = try readControlRevision(from: liveSQLiteURL)
+
+        return KMLegacySourceFingerprint(
+            activePointer: pointerSnapshot,
+            controlRevision: revision
+        )
+    }
+}

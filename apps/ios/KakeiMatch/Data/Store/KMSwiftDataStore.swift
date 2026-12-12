@@ -3,23 +3,27 @@ import Foundation
 import SwiftData
 
 /// SwiftData-backed household repository store conforming to `KMHouseholdBackupStore`.
-/// Separates synced household data (`household-sync.store`) from device-local data (`household-local.store`,
-/// always `cloudKitDatabase: .none`), and routes all `ModelConfiguration` creation exclusively through `KMCloudKitGate`.
+/// Uses a single multi-configuration `ModelContainer` separating synced household data (`household-sync.store`)
+/// from device-local data (`household-local.store`, always `cloudKitDatabase: .none`), routes all
+/// `ModelConfiguration` creation exclusively through `KMCloudKitGate`, and persists via diff-based upsert
+/// inside a single atomic `ModelContext` transaction.
 @MainActor final class KMSwiftDataStore: KMHouseholdBackupStore {
     let baseDirectory: URL
-    private let cloudKitPolicy: KMCloudKitPolicy
+    private var cloudKitPolicy: KMCloudKitPolicy
     private let queue = KMSerialQueue()
 
     private(set) var storageState: KMStorageState
     private(set) var syncCloudKitDecision: KMCloudKitDatabaseDecision
 
     private var activeStoreId: UUID
-    private var syncContainer: ModelContainer
-    private var localContainer: ModelContainer
+    private var container: ModelContainer
     private var cachedStore: KMInMemoryStore?
     private var cachedRevision: Int?
     private var cachedReconciledSourceIds: (storeId: UUID, sourceIds: KMReconciledSourceIds?)?
     private var cachedReconciledImpact: (storeId: UUID, revision: Int, impact: KMReconciledImportImpact?)?
+
+    /// Internal failure-injection hook invoked inside `withTransactionContext` immediately before `context.save()`.
+    var beforeCommitSaveForTesting: (@MainActor () throws -> Void)?
 
     init(baseDirectory: URL, cloudKitPolicy: KMCloudKitPolicy = .disabled) throws {
         self.baseDirectory = baseDirectory
@@ -29,41 +33,108 @@ import SwiftData
               let storeId = state.swiftDataStoreId else {
             throw KMDataError.notFound("有効なSwiftData家計簿がありません。")
         }
-        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: storeId)
-        guard FileManager.default.fileExists(atPath: storeDir.path) else {
-            throw KMDataError.notFound("SwiftData家計簿ディレクトリが見つかりません。")
+        guard KMSwiftDataMigrator.hasCompleteSwiftDataStore(baseDirectory: baseDirectory, storeId: storeId) else {
+            throw KMMigrationError(
+                code: .migratedStoreMissing,
+                message: "SwiftData家計簿ディレクトリまたはストアファイルが見つかりません。"
+            )
         }
-
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: storeId)
         let decision = KMCloudKitGate.resolve(role: .householdSync, state: state, policy: cloudKitPolicy)
-        let syncConfig = KMCloudKitGate.makeSyncConfiguration(
+        let container = try Self.makeContainer(
             storeDirectory: storeDir,
             role: .householdSync,
             state: state,
             policy: cloudKitPolicy
         )
-        let localConfig = KMCloudKitGate.makeLocalConfiguration(storeDirectory: storeDir)
-        let syncContainer = try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
-        let localContainer = try ModelContainer(for: KMSwiftDataSchema.localSchema, configurations: [localConfig])
 
         self.storageState = state
         self.syncCloudKitDecision = decision
         self.activeStoreId = storeId
-        self.syncContainer = syncContainer
-        self.localContainer = localContainer
+        self.container = container
 
-        let snapshot = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext)
+        let readContext = ModelContext(container)
+        let snapshot = try Self.readSnapshot(in: readContext)
         self.cachedStore = snapshot.toInMemoryStore()
         self.cachedRevision = snapshot.revision
     }
 
     var hasPreviousProfile: Bool {
-        (try? KMStorageState.load(from: baseDirectory)?.previousSwiftDataStoreId) != nil
+        guard let state = try? KMStorageState.load(from: baseDirectory) else { return false }
+        if let prevId = state.previousSwiftDataStoreId,
+           KMSwiftDataMigrator.hasCompleteSwiftDataStore(baseDirectory: baseDirectory, storeId: prevId) {
+            return true
+        }
+        return legacyPreviousSQLiteURL(for: state) != nil
     }
 
-    // MARK: - Staging & Disk Reopen Helpers (Requirement ③)
+    /// Fallback for stores migrated before `previous` migration was added:
+    /// resolves `active.json`'s `previous` SQLite file if `previousSwiftDataStoreId` is still nil.
+    private func legacyPreviousSQLiteURL(for state: KMStorageState) -> (id: UUID, sqliteURL: URL)? {
+        guard state.previousSwiftDataStoreId == nil else { return nil }
+        let candidateId: UUID? = state.legacyPreviousProfileId ?? {
+            let activeURL = baseDirectory.appendingPathComponent("active.json")
+            guard let data = try? Data(contentsOf: activeURL),
+                  let pointer = try? KMJSON.decoder().decode(KMSQLiteStore.ProfilePointer.self, from: data),
+                  let prev = pointer.previous,
+                  prev != pointer.current else { return nil }
+            return prev
+        }()
+        guard let prevId = candidateId else { return nil }
+        let sqliteURL = baseDirectory
+            .appendingPathComponent(prevId.uuidString, isDirectory: true)
+            .appendingPathComponent("household.sqlite")
+        guard FileManager.default.fileExists(atPath: sqliteURL.path) else { return nil }
+        return (prevId, sqliteURL)
+    }
+
+    // MARK: - Container & Transaction Helpers
+
+    private static func makeContainer(
+        storeDirectory: URL,
+        role: KMCloudKitStoreRole,
+        state: KMStorageState,
+        policy: KMCloudKitPolicy
+    ) throws -> ModelContainer {
+        let syncConfig = KMCloudKitGate.makeSyncConfiguration(
+            storeDirectory: storeDirectory,
+            role: role,
+            state: state,
+            policy: policy
+        )
+        let localConfig = KMCloudKitGate.makeLocalConfiguration(storeDirectory: storeDirectory)
+        return try ModelContainer(
+            for: KMSwiftDataSchema.combinedSchema,
+            configurations: [syncConfig, localConfig]
+        )
+    }
+
+    private static func withTransactionContext<T>(
+        in container: ModelContainer,
+        beforeSave: (@MainActor () throws -> Void)? = nil,
+        _ body: (ModelContext) throws -> T
+    ) throws -> T {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        do {
+            let result = try body(context)
+            if let beforeSave {
+                try beforeSave()
+            }
+            if context.hasChanges {
+                try context.save()
+            }
+            return result
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
+    // MARK: - Staging, Disk Reopen & Additive CloudKit Merge Helpers
 
     /// Writes a full `KMLegacySnapshot` into a fresh staging SwiftData store (`cloudKitDatabase: .none`),
-    /// saves both contexts, and returns so the `ModelContainer` instances are released immediately.
+    /// saves atomically via a single transaction context, and returns so the `ModelContainer` is released.
     static func writeStagingSnapshot(
         _ snapshot: KMLegacySnapshot,
         legacyProfileId: UUID?,
@@ -72,94 +143,377 @@ import SwiftData
     ) throws {
         try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
         let stagingState = KMStorageState.initial(legacyProfileId: legacyProfileId, now: now)
-        let syncConfig = KMCloudKitGate.makeSyncConfiguration(
+        let container = try makeContainer(
             storeDirectory: storeDirectory,
             role: .migrationStaging,
             state: stagingState,
             policy: .disabled
         )
-        let localConfig = KMCloudKitGate.makeLocalConfiguration(storeDirectory: storeDirectory)
-        let syncContainer = try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
-        let localContainer = try ModelContainer(for: KMSwiftDataSchema.localSchema, configurations: [localConfig])
-        try persistSnapshot(
-            snapshot,
-            legacyProfileId: legacyProfileId,
-            syncContext: syncContainer.mainContext,
-            localContext: localContainer.mainContext,
-            now: now
-        )
+        try withTransactionContext(in: container) { context in
+            try applySnapshotDiff(
+                snapshot,
+                legacyProfileId: legacyProfileId,
+                in: context,
+                deletionScope: .replaceAll,
+                artifactSync: .replaceSet(snapshot.artifacts),
+                provenanceSync: .replaceSet(snapshot.provenance),
+                now: now
+            )
+        }
     }
 
     /// Reopens a staging SwiftData store from disk with a brand-new `ModelContainer` (`cloudKitDatabase: .none`)
     /// and reads back the full `KMLegacySnapshot` for 4-layer verification.
     static func readStagingSnapshot(from storeDirectory: URL) throws -> KMLegacySnapshot {
         let stagingState = KMStorageState.initial()
-        let syncConfig = KMCloudKitGate.makeSyncConfiguration(
+        let container = try makeContainer(
             storeDirectory: storeDirectory,
             role: .migrationStaging,
             state: stagingState,
             policy: .disabled
         )
-        let localConfig = KMCloudKitGate.makeLocalConfiguration(storeDirectory: storeDirectory)
-        let syncContainer = try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
-        let localContainer = try ModelContainer(for: KMSwiftDataSchema.localSchema, configurations: [localConfig])
-        return try readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext)
+        let context = ModelContext(container)
+        return try readSnapshot(in: context)
     }
 
-    // MARK: - Internal Snapshot Persistence & Readback
-
-    private static func clearSyncContext(_ context: ModelContext) throws {
-        try context.delete(model: SDHouseholdMeta.self)
-        try context.delete(model: SDAccount.self)
-        try context.delete(model: SDCategoryGroup.self)
-        try context.delete(model: SDCategory.self)
-        try context.delete(model: SDPayee.self)
-        try context.delete(model: SDTransaction.self)
-        try context.delete(model: SDReceipt.self)
-        try context.delete(model: SDReceiptDraft.self)
-        try context.delete(model: SDStatementImport.self)
-        try context.delete(model: SDStatementTransaction.self)
-        try context.delete(model: SDReconciliationRun.self)
-        try context.delete(model: SDReconciliationResolution.self)
-        try context.delete(model: SDSuspectedStatement.self)
-        try context.delete(model: SDRecurringTransaction.self)
-        try context.delete(model: SDPayrollRecord.self)
-        try context.delete(model: SDCategoryLearningRule.self)
-        try context.delete(model: SDCategoryRuleOverride.self)
-        try context.delete(model: SDSingletonState.self)
-        try context.delete(model: SDArtifact.self)
+    /// Non-destructive additive merge used when enabling iCloud sync on a device whose target
+    /// CloudKit-backed store may already contain records added by another device.
+    /// Upserts local `household-sync` records by stable `recordId`/`key` WITHOUT deleting any
+    /// records that exist only in `targetStoreDirectory` (and is idempotent on re-execution).
+    static func mergeSyncRecords(
+        from sourceStoreDirectory: URL,
+        into targetStoreDirectory: URL,
+        legacyProfileId: UUID? = nil,
+        now: Date = Date()
+    ) throws {
+        let sourceSnapshot = try readStagingSnapshot(from: sourceStoreDirectory)
+        let targetConfig = ModelConfiguration(
+            KMCloudKitStoreRole.householdSync.rawValue,
+            schema: KMSwiftDataSchema.syncSchema,
+            url: targetStoreDirectory.appendingPathComponent(KMSwiftDataSchema.syncStoreFileName),
+            cloudKitDatabase: .none
+        )
+        let targetContainer = try ModelContainer(
+            for: KMSwiftDataSchema.syncSchema,
+            configurations: [targetConfig]
+        )
+        try withTransactionContext(in: targetContainer) { context in
+            try mergeLocalSnapshotIntoSyncContext(
+                sourceSnapshot,
+                legacyProfileId: legacyProfileId,
+                in: context,
+                now: now
+            )
+        }
     }
 
-    private static func clearLocalContext(_ context: ModelContext) throws {
-        try context.delete(model: SDLocalDeviceSettings.self)
-        try context.delete(model: SDProvenance.self)
+    /// Explicitly opts into CloudKit private sync for an already-verified SwiftData store.
+    /// Never wipes remote-device additions: transitions `cloudKitGate` to `.eligible`, pre-opens
+    /// the CloudKit-gated container, saves `storage-state.json` atomically, and swaps in memory.
+    func enableCloudKitSync(policy: KMCloudKitPolicy, now: Date = Date()) async throws {
+        try await serialized {
+            let diskState = (try KMStorageState.load(from: baseDirectory)) ?? storageState
+            guard diskState.isMigratedToSwiftData, let storeId = diskState.swiftDataStoreId else {
+                throw KMDataError.notFound("有効なSwiftData家計簿がありません。")
+            }
+            let nextState = diskState.enablingCloudKitSync(at: now)
+            let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: storeId)
+            let decision = KMCloudKitGate.resolve(role: .householdSync, state: nextState, policy: policy)
+            let newContainer = try Self.makeContainer(
+                storeDirectory: storeDir,
+                role: .householdSync,
+                state: nextState,
+                policy: policy
+            )
+            try nextState.saveAtomically(to: baseDirectory)
+            self.cloudKitPolicy = policy
+            self.container = newContainer
+            self.activeStoreId = storeId
+            self.storageState = nextState
+            self.syncCloudKitDecision = decision
+            self.discardCache()
+        }
     }
 
-    private static func persistSnapshot(
+    // MARK: - Generic Diff-Upsert Engine (CloudKit-Safe, Zero Delete-All)
+
+    private enum CollectionDeletionPolicy {
+        case removeUnlisted
+        case removeExplicit(Set<String>)
+        case preserveAll
+    }
+
+    private struct ExplicitDeletionSet {
+        var accounts: Set<String> = []
+        var groups: Set<String> = []
+        var categories: Set<String> = []
+        var payees: Set<String> = []
+        var transactions: Set<String> = []
+        var receipts: Set<String> = []
+        var receiptDrafts: Set<String> = []
+        var imports: Set<String> = []
+        var statements: Set<String> = []
+        var runs: Set<String> = []
+        var resolutions: Set<String> = []
+        var suspected: Set<String> = []
+        var recurring: Set<String> = []
+        var payroll: Set<String> = []
+        var rules: Set<String> = []
+        var ruleOverrides: Set<String> = []
+    }
+
+    private enum DeletionScope {
+        case replaceAll
+        case explicit(ExplicitDeletionSet)
+        case additiveOnly
+    }
+
+    private enum ArtifactSyncMode {
+        case replaceSet([KMBackupArtifact])
+        case incremental(upserts: [KMBackupArtifact], explicitDeletions: Set<String>)
+        case additiveOnly([KMBackupArtifact])
+    }
+
+    private enum ProvenanceSyncMode {
+        case replaceSet([KMLegacyProvenanceEntry])
+        case preserveExisting
+    }
+
+    @discardableResult
+    private static func assignIfChanged<Value: Equatable>(
+        _ target: inout Value,
+        to newValue: Value
+    ) -> Bool {
+        guard target != newValue else { return false }
+        target = newValue
+        return true
+    }
+
+    private static func syncCollection<Model: PersistentModel, Target>(
+        in context: ModelContext,
+        targets: [Target],
+        deletionPolicy: CollectionDeletionPolicy,
+        modelKey: (Model) -> String,
+        targetKey: (Target) -> String,
+        modelUpdatedAt: (Model) -> Date,
+        makeModel: (Target) throws -> Model,
+        updateIfChanged: (Model, Target) throws -> Void
+    ) throws {
+        let existingRows = try context.fetch(FetchDescriptor<Model>())
+        var existingByKey: [String: Model] = [:]
+        existingByKey.reserveCapacity(existingRows.count)
+
+        for row in existingRows {
+            let key = modelKey(row)
+            if let current = existingByKey[key] {
+                // Deterministic duplicate resolution (CloudKit forbids @Attribute(.unique)).
+                if modelUpdatedAt(row) > modelUpdatedAt(current) {
+                    if case .preserveAll = deletionPolicy {
+                        existingByKey[key] = row
+                    } else {
+                        context.delete(current)
+                        existingByKey[key] = row
+                    }
+                } else {
+                    if case .preserveAll = deletionPolicy {
+                        // Never delete during additive merge.
+                    } else {
+                        context.delete(row)
+                    }
+                }
+            } else {
+                existingByKey[key] = row
+            }
+        }
+
+        var seenTargetKeys = Set<String>()
+        seenTargetKeys.reserveCapacity(targets.count)
+
+        for target in targets {
+            let key = targetKey(target)
+            guard seenTargetKeys.insert(key).inserted else { continue }
+            if let existing = existingByKey.removeValue(forKey: key) {
+                try updateIfChanged(existing, target)
+            } else {
+                context.insert(try makeModel(target))
+            }
+        }
+
+        switch deletionPolicy {
+        case .removeUnlisted:
+            for removed in existingByKey.values {
+                context.delete(removed)
+            }
+        case .removeExplicit(let explicitKeys):
+            for (key, removed) in existingByKey where explicitKeys.contains(key) {
+                context.delete(removed)
+            }
+        case .preserveAll:
+            break
+        }
+    }
+
+    private static func policy(for scope: DeletionScope, explicit: (ExplicitDeletionSet) -> Set<String>) -> CollectionDeletionPolicy {
+        switch scope {
+        case .replaceAll: return .removeUnlisted
+        case .explicit(let set): return .removeExplicit(explicit(set))
+        case .additiveOnly: return .preserveAll
+        }
+    }
+
+    // MARK: - Diff-Based Snapshot Persistence & Additive Merge
+
+    private static func mergeLocalSnapshotIntoSyncContext(
         _ snapshot: KMLegacySnapshot,
         legacyProfileId: UUID?,
-        syncContext: ModelContext,
-        localContext: ModelContext,
+        in context: ModelContext,
         now: Date = Date()
+    ) throws {
+        try applySyncModelsDiff(
+            snapshot,
+            legacyProfileId: legacyProfileId,
+            in: context,
+            deletionScope: .additiveOnly,
+            artifactSync: .additiveOnly(snapshot.artifacts),
+            monotonicMetaRevision: true,
+            now: now
+        )
+    }
+
+    private static func applySnapshotDiff(
+        _ snapshot: KMLegacySnapshot,
+        legacyProfileId: UUID?,
+        in context: ModelContext,
+        deletionScope: DeletionScope,
+        artifactSync: ArtifactSyncMode,
+        provenanceSync: ProvenanceSyncMode,
+        now: Date = Date()
+    ) throws {
+        try applySyncModelsDiff(
+            snapshot,
+            legacyProfileId: legacyProfileId,
+            in: context,
+            deletionScope: deletionScope,
+            artifactSync: artifactSync,
+            monotonicMetaRevision: false,
+            now: now
+        )
+
+        // household-local models (always cloudKitDatabase: .none), committed in the SAME transaction context.
+        try syncCollection(
+            in: context,
+            targets: [snapshot.settings],
+            deletionPolicy: .removeUnlisted,
+            modelKey: \.recordId,
+            targetKey: { _ in "device" },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { settings in
+                SDLocalDeviceSettings(
+                    recordId: "device",
+                    themeRaw: settings.theme.rawValue,
+                    receiptMaskingEnabled: settings.receiptMaskingEnabled,
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, settings in
+                var changed = false
+                changed = assignIfChanged(&row.themeRaw, to: settings.theme.rawValue) || changed
+                changed = assignIfChanged(&row.receiptMaskingEnabled, to: settings.receiptMaskingEnabled) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
+
+        switch provenanceSync {
+        case .replaceSet(let entries):
+            try syncCollection(
+                in: context,
+                targets: entries,
+                deletionPolicy: .removeUnlisted,
+                modelKey: \.recordId,
+                targetKey: \.id,
+                modelUpdatedAt: \.updatedAt,
+                makeModel: { entry in
+                    SDProvenance(
+                        recordId: entry.id,
+                        payload: entry.payload,
+                        sha256: KMMigrationVerifier.sha256Hex(entry.payload),
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { row, entry in
+                    let digest = KMMigrationVerifier.sha256Hex(entry.payload)
+                    if row.sha256 != digest {
+                        row.payload = entry.payload
+                        row.sha256 = digest
+                        row.updatedAt = now
+                    }
+                }
+            )
+        case .preserveExisting:
+            break
+        }
+    }
+
+    private static func applySyncModelsDiff(
+        _ snapshot: KMLegacySnapshot,
+        legacyProfileId: UUID?,
+        in context: ModelContext,
+        deletionScope: DeletionScope,
+        artifactSync: ArtifactSyncMode,
+        monotonicMetaRevision: Bool,
+        now: Date
     ) throws {
         let encoder = KMJSON.encoder()
 
-        try clearSyncContext(syncContext)
-        try clearLocalContext(localContext)
-
-        syncContext.insert(
-            SDHouseholdMeta(
-                recordId: "meta",
-                budgetId: snapshot.monthlySettings.budgetId,
-                revision: snapshot.revision,
-                schemaVersion: snapshot.normalizedUserVersion,
-                legacyProfileId: legacyProfileId?.uuidString,
-                updatedAt: now
-            )
+        // 1. SDHouseholdMeta
+        try syncCollection(
+            in: context,
+            targets: [(snapshot.monthlySettings.budgetId, snapshot.revision, snapshot.normalizedUserVersion, legacyProfileId?.uuidString)],
+            deletionPolicy: monotonicMetaRevision ? .preserveAll : .removeUnlisted,
+            modelKey: \.recordId,
+            targetKey: { _ in "meta" },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { entry in
+                SDHouseholdMeta(
+                    recordId: "meta",
+                    budgetId: entry.0,
+                    revision: entry.1,
+                    schemaVersion: entry.2,
+                    legacyProfileId: entry.3,
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, entry in
+                var changed = false
+                if monotonicMetaRevision {
+                    let nextRev = max(row.revision, entry.1)
+                    changed = assignIfChanged(&row.revision, to: nextRev) || changed
+                    changed = assignIfChanged(&row.schemaVersion, to: max(row.schemaVersion, entry.2)) || changed
+                    if row.budgetId.isEmpty && !entry.0.isEmpty {
+                        changed = assignIfChanged(&row.budgetId, to: entry.0) || changed
+                    }
+                    if row.legacyProfileId == nil, let lid = entry.3 {
+                        changed = assignIfChanged(&row.legacyProfileId, to: lid) || changed
+                    }
+                } else {
+                    changed = assignIfChanged(&row.budgetId, to: entry.0) || changed
+                    changed = assignIfChanged(&row.revision, to: entry.1) || changed
+                    changed = assignIfChanged(&row.schemaVersion, to: entry.2) || changed
+                    changed = assignIfChanged(&row.legacyProfileId, to: entry.3) || changed
+                }
+                if changed { row.updatedAt = now }
+            }
         )
 
-        for (index, account) in snapshot.accounts.enumerated() {
-            syncContext.insert(
+        // 2. SDAccount
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.accounts.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.accounts),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, account in
                 SDAccount(
                     recordId: account.id,
                     ordinal: index,
@@ -171,11 +525,30 @@ import SwiftData
                     offbudget: account.offbudget,
                     updatedAt: now
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, account) = entry
+                var changed = false
+                changed = assignIfChanged(&row.ordinal, to: index) || changed
+                changed = assignIfChanged(&row.name, to: account.name) || changed
+                changed = assignIfChanged(&row.closed, to: account.closed) || changed
+                changed = assignIfChanged(&row.accountTypeRaw, to: account.accountType.rawValue) || changed
+                changed = assignIfChanged(&row.balanceYen, to: account.balanceYen) || changed
+                changed = assignIfChanged(&row.statementProviderRaw, to: account.statementProvider?.rawValue) || changed
+                changed = assignIfChanged(&row.offbudget, to: account.offbudget) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
 
-        for (index, group) in snapshot.groups.enumerated() {
-            syncContext.insert(
+        // 3. SDCategoryGroup
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.groups.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.groups),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, group in
                 SDCategoryGroup(
                     recordId: group.id,
                     ordinal: index,
@@ -185,11 +558,29 @@ import SwiftData
                     categoryIdsJSON: try encoder.encode(group.categoryIds),
                     updatedAt: now
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, group) = entry
+                let categoryIdsJSON = try encoder.encode(group.categoryIds)
+                var changed = false
+                changed = assignIfChanged(&row.ordinal, to: index) || changed
+                changed = assignIfChanged(&row.name, to: group.name) || changed
+                changed = assignIfChanged(&row.isIncome, to: group.isIncome) || changed
+                changed = assignIfChanged(&row.hidden, to: group.hidden) || changed
+                changed = assignIfChanged(&row.categoryIdsJSON, to: categoryIdsJSON) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
 
-        for (index, category) in snapshot.categories.enumerated() {
-            syncContext.insert(
+        // 4. SDCategory
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.categories.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.categories),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, category in
                 SDCategory(
                     recordId: category.id,
                     ordinal: index,
@@ -202,11 +593,31 @@ import SwiftData
                     usageCount: category.usageCount,
                     updatedAt: now
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, category) = entry
+                var changed = false
+                changed = assignIfChanged(&row.ordinal, to: index) || changed
+                changed = assignIfChanged(&row.name, to: category.name) || changed
+                changed = assignIfChanged(&row.isIncome, to: category.isIncome) || changed
+                changed = assignIfChanged(&row.hidden, to: category.hidden) || changed
+                changed = assignIfChanged(&row.groupName, to: category.groupName) || changed
+                changed = assignIfChanged(&row.groupId, to: category.groupId) || changed
+                changed = assignIfChanged(&row.toneRaw, to: category.tone?.rawValue) || changed
+                changed = assignIfChanged(&row.usageCount, to: category.usageCount) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
 
-        for (index, payee) in snapshot.payees.enumerated() {
-            syncContext.insert(
+        // 5. SDPayee
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.payees.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.payees),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, payee in
                 SDPayee(
                     recordId: payee.id,
                     ordinal: index,
@@ -214,13 +625,28 @@ import SwiftData
                     transferAccountId: payee.transferAccountId,
                     updatedAt: now
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, payee) = entry
+                var changed = false
+                changed = assignIfChanged(&row.ordinal, to: index) || changed
+                changed = assignIfChanged(&row.name, to: payee.name) || changed
+                changed = assignIfChanged(&row.transferAccountId, to: payee.transferAccountId) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
 
-        for (index, tx) in snapshot.transactions.enumerated() {
-            let splitsJSON = try tx.splits.map { try encoder.encode($0) }
-            syncContext.insert(
-                SDTransaction(
+        // 6. SDTransaction
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.transactions.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.transactions),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, tx in
+                let splitsJSON = try tx.splits.map { try encoder.encode($0) }
+                return SDTransaction(
                     recordId: tx.id,
                     ordinal: index,
                     date: tx.date.rawValue,
@@ -243,11 +669,43 @@ import SwiftData
                     updatedAt: now,
                     deletedAt: nil
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, tx) = entry
+                let splitsJSON = try tx.splits.map { try encoder.encode($0) }
+                var changed = false
+                changed = assignIfChanged(&row.ordinal, to: index) || changed
+                changed = assignIfChanged(&row.date, to: tx.date.rawValue) || changed
+                changed = assignIfChanged(&row.amountYen, to: tx.amountYen) || changed
+                changed = assignIfChanged(&row.kindRaw, to: tx.kind.rawValue) || changed
+                changed = assignIfChanged(&row.payeeName, to: tx.payeeName) || changed
+                changed = assignIfChanged(&row.categoryName, to: tx.categoryName) || changed
+                changed = assignIfChanged(&row.accountId, to: tx.accountId) || changed
+                changed = assignIfChanged(&row.cleared, to: tx.cleared) || changed
+                changed = assignIfChanged(&row.excludedFromSpending, to: tx.excludedFromSpending) || changed
+                changed = assignIfChanged(&row.categoryId, to: tx.categoryId) || changed
+                changed = assignIfChanged(&row.memo, to: tx.memo) || changed
+                changed = assignIfChanged(&row.importedId, to: tx.importedId) || changed
+                changed = assignIfChanged(&row.isSplit, to: tx.isSplit) || changed
+                changed = assignIfChanged(&row.transferAccountId, to: tx.transferAccountId) || changed
+                changed = assignIfChanged(&row.transferId, to: tx.transferId) || changed
+                changed = assignIfChanged(&row.splitsJSON, to: splitsJSON) || changed
+                changed = assignIfChanged(&row.reconciled, to: tx.reconciled) || changed
+                changed = assignIfChanged(&row.payeeId, to: tx.payeeId) || changed
+                changed = assignIfChanged(&row.deletedAt, to: nil) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
 
-        for (index, receipt) in snapshot.receipts.enumerated() {
-            syncContext.insert(
+        // 7. SDReceipt
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.receipts.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.receipts),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, receipt in
                 SDReceipt(
                     recordId: receipt.id,
                     ordinal: index,
@@ -258,12 +716,30 @@ import SwiftData
                     imageBlobId: receipt.image?.blobId,
                     payloadJSON: try encoder.encode(receipt)
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, receipt) = entry
+                let payload = try encoder.encode(receipt)
+                assignIfChanged(&row.ordinal, to: index)
+                assignIfChanged(&row.createdAt, to: receipt.createdAt)
+                assignIfChanged(&row.updatedAt, to: receipt.updatedAt)
+                assignIfChanged(&row.registrationStatusRaw, to: receipt.registration.status.rawValue)
+                assignIfChanged(&row.actualTransactionId, to: receipt.registration.actualTransactionId)
+                assignIfChanged(&row.imageBlobId, to: receipt.image?.blobId)
+                assignIfChanged(&row.payloadJSON, to: payload)
+            }
+        )
 
+        // 8. SDReceiptDraft
         let sortedDrafts = snapshot.receiptDrafts.sorted { $0.key < $1.key }
-        for (index, entry) in sortedDrafts.enumerated() {
-            syncContext.insert(
+        try syncCollection(
+            in: context,
+            targets: Array(sortedDrafts.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.receiptDrafts),
+            modelKey: \.recordId,
+            targetKey: { $0.element.key },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, entry in
                 SDReceiptDraft(
                     recordId: entry.key,
                     ordinal: index,
@@ -271,11 +747,26 @@ import SwiftData
                     updatedAt: entry.value.updatedAt,
                     payloadJSON: try encoder.encode(entry.value)
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, pair) = entry
+                let payload = try encoder.encode(pair.value)
+                assignIfChanged(&row.ordinal, to: index)
+                assignIfChanged(&row.kindRaw, to: pair.value.kind.rawValue)
+                assignIfChanged(&row.updatedAt, to: pair.value.updatedAt)
+                assignIfChanged(&row.payloadJSON, to: payload)
+            }
+        )
 
-        for (index, item) in snapshot.imports.enumerated() {
-            syncContext.insert(
+        // 9. SDStatementImport
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.imports.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.imports),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, item in
                 SDStatementImport(
                     recordId: item.id,
                     ordinal: index,
@@ -284,11 +775,27 @@ import SwiftData
                     updatedAt: item.updatedAt,
                     payloadJSON: try encoder.encode(item)
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, item) = entry
+                let payload = try encoder.encode(item)
+                assignIfChanged(&row.ordinal, to: index)
+                assignIfChanged(&row.kindRaw, to: item.kind.rawValue)
+                assignIfChanged(&row.providerRaw, to: item.value.provider.rawValue)
+                assignIfChanged(&row.updatedAt, to: item.updatedAt)
+                assignIfChanged(&row.payloadJSON, to: payload)
+            }
+        )
 
-        for (index, stmt) in snapshot.statements.enumerated() {
-            syncContext.insert(
+        // 10. SDStatementTransaction
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.statements.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.statements),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, stmt in
                 SDStatementTransaction(
                     recordId: stmt.id,
                     ordinal: index,
@@ -300,11 +807,31 @@ import SwiftData
                     payloadJSON: try encoder.encode(stmt),
                     updatedAt: now
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, stmt) = entry
+                let payload = try encoder.encode(stmt)
+                var changed = false
+                changed = assignIfChanged(&row.ordinal, to: index) || changed
+                changed = assignIfChanged(&row.importId, to: stmt.importId) || changed
+                changed = assignIfChanged(&row.providerRaw, to: stmt.provider.rawValue) || changed
+                changed = assignIfChanged(&row.usedDate, to: stmt.usedDate.rawValue) || changed
+                changed = assignIfChanged(&row.amountYen, to: stmt.amountYen) || changed
+                changed = assignIfChanged(&row.merchant, to: stmt.merchant) || changed
+                changed = assignIfChanged(&row.payloadJSON, to: payload) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
 
-        for (index, run) in snapshot.runs.enumerated() {
-            syncContext.insert(
+        // 11. SDReconciliationRun
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.runs.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.runs),
+            modelKey: \.recordId,
+            targetKey: { $0.element.runId },
+            modelUpdatedAt: \.completedAt,
+            makeModel: { index, run in
                 SDReconciliationRun(
                     recordId: run.runId,
                     ordinal: index,
@@ -312,11 +839,26 @@ import SwiftData
                     completedAt: run.completedAt,
                     payloadJSON: try encoder.encode(run)
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, run) = entry
+                let payload = try encoder.encode(run)
+                assignIfChanged(&row.ordinal, to: index)
+                assignIfChanged(&row.createdAt, to: run.createdAt)
+                assignIfChanged(&row.completedAt, to: run.completedAt)
+                assignIfChanged(&row.payloadJSON, to: payload)
+            }
+        )
 
-        for (index, resolution) in snapshot.resolutions.enumerated() {
-            syncContext.insert(
+        // 12. SDReconciliationResolution
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.resolutions.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.resolutions),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, resolution in
                 SDReconciliationResolution(
                     recordId: resolution.id,
                     ordinal: index,
@@ -327,22 +869,53 @@ import SwiftData
                     updatedAt: resolution.updatedAt,
                     payloadJSON: try encoder.encode(resolution)
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, resolution) = entry
+                let payload = try encoder.encode(resolution)
+                assignIfChanged(&row.ordinal, to: index)
+                assignIfChanged(&row.runId, to: resolution.runId)
+                assignIfChanged(&row.statementId, to: resolution.statementId)
+                assignIfChanged(&row.statusRaw, to: resolution.status.rawValue)
+                assignIfChanged(&row.createdAt, to: resolution.createdAt)
+                assignIfChanged(&row.updatedAt, to: resolution.updatedAt)
+                assignIfChanged(&row.payloadJSON, to: payload)
+            }
+        )
 
-        for (index, suspected) in snapshot.suspected.enumerated() {
-            syncContext.insert(
+        // 13. SDSuspectedStatement
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.suspected.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.suspected),
+            modelKey: \.recordId,
+            targetKey: { $0.element.statementId },
+            modelUpdatedAt: \.markedAt,
+            makeModel: { index, suspected in
                 SDSuspectedStatement(
                     recordId: suspected.statementId,
                     ordinal: index,
                     statementId: suspected.statementId,
                     markedAt: suspected.markedAt
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, suspected) = entry
+                assignIfChanged(&row.ordinal, to: index)
+                assignIfChanged(&row.statementId, to: suspected.statementId)
+                assignIfChanged(&row.markedAt, to: suspected.markedAt)
+            }
+        )
 
-        for (index, rec) in snapshot.recurring.enumerated() {
-            syncContext.insert(
+        // 14. SDRecurringTransaction
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.recurring.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.recurring),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, rec in
                 SDRecurringTransaction(
                     recordId: rec.id,
                     ordinal: index,
@@ -354,11 +927,31 @@ import SwiftData
                     payloadJSON: try encoder.encode(rec),
                     updatedAt: now
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, rec) = entry
+                let payload = try encoder.encode(rec)
+                var changed = false
+                changed = assignIfChanged(&row.ordinal, to: index) || changed
+                changed = assignIfChanged(&row.name, to: rec.name) || changed
+                changed = assignIfChanged(&row.kindRaw, to: rec.kind.rawValue) || changed
+                changed = assignIfChanged(&row.amountYen, to: rec.amountYen) || changed
+                changed = assignIfChanged(&row.categoryId, to: rec.categoryId) || changed
+                changed = assignIfChanged(&row.accountId, to: rec.accountId) || changed
+                changed = assignIfChanged(&row.payloadJSON, to: payload) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
 
-        for (index, pay) in snapshot.payroll.enumerated() {
-            syncContext.insert(
+        // 15. SDPayrollRecord
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.payroll.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.payroll),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, pay in
                 SDPayrollRecord(
                     recordId: pay.id,
                     ordinal: index,
@@ -368,11 +961,28 @@ import SwiftData
                     updatedAt: pay.updatedAt,
                     payloadJSON: try encoder.encode(pay)
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, pay) = entry
+                let payload = try encoder.encode(pay)
+                assignIfChanged(&row.ordinal, to: index)
+                assignIfChanged(&row.actualTransactionId, to: pay.actualTransactionId)
+                assignIfChanged(&row.statusRaw, to: pay.status.rawValue)
+                assignIfChanged(&row.createdAt, to: pay.createdAt)
+                assignIfChanged(&row.updatedAt, to: pay.updatedAt)
+                assignIfChanged(&row.payloadJSON, to: payload)
+            }
+        )
 
-        for (index, rule) in snapshot.rules.enumerated() {
-            syncContext.insert(
+        // 16. SDCategoryLearningRule
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.rules.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.rules),
+            modelKey: \.recordId,
+            targetKey: { $0.element.id },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, rule in
                 SDCategoryLearningRule(
                     recordId: rule.id,
                     ordinal: index,
@@ -382,11 +992,29 @@ import SwiftData
                     payloadJSON: try encoder.encode(rule),
                     updatedAt: now
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, rule) = entry
+                let payload = try encoder.encode(rule)
+                var changed = false
+                changed = assignIfChanged(&row.ordinal, to: index) || changed
+                changed = assignIfChanged(&row.targetTypeRaw, to: rule.targetType.rawValue) || changed
+                changed = assignIfChanged(&row.normalizedName, to: rule.normalizedName) || changed
+                changed = assignIfChanged(&row.categoryId, to: rule.categoryId) || changed
+                changed = assignIfChanged(&row.payloadJSON, to: payload) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
 
-        for (index, override) in snapshot.ruleOverrides.enumerated() {
-            syncContext.insert(
+        // 17. SDCategoryRuleOverride
+        try syncCollection(
+            in: context,
+            targets: Array(snapshot.ruleOverrides.enumerated()),
+            deletionPolicy: policy(for: deletionScope, explicit: \.ruleOverrides),
+            modelKey: \.recordId,
+            targetKey: { "\($0.element.targetType.rawValue):\($0.element.normalizedName)" },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { index, override in
                 SDCategoryRuleOverride(
                     recordId: "\(override.targetType.rawValue):\(override.normalizedName)",
                     ordinal: index,
@@ -395,9 +1023,20 @@ import SwiftData
                     payloadJSON: try encoder.encode(override),
                     updatedAt: now
                 )
-            )
-        }
+            },
+            updateIfChanged: { row, entry in
+                let (index, override) = entry
+                let payload = try encoder.encode(override)
+                var changed = false
+                changed = assignIfChanged(&row.ordinal, to: index) || changed
+                changed = assignIfChanged(&row.targetTypeRaw, to: override.targetType.rawValue) || changed
+                changed = assignIfChanged(&row.normalizedName, to: override.normalizedName) || changed
+                changed = assignIfChanged(&row.payloadJSON, to: payload) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
 
+        // 18. SDSingletonState
         let singletons: [(String, Data)] = [
             ("service-state", try encoder.encode(snapshot.serviceState)),
             ("ledger-writes", try encoder.encode(snapshot.ledgerWriteState)),
@@ -406,58 +1045,173 @@ import SwiftData
             ("monthly-settings", try encoder.encode(snapshot.monthlySettings)),
             ("native-budgets", try encoder.encode(snapshot.nativeBudgets)),
         ]
-        for (key, payload) in singletons {
-            syncContext.insert(SDSingletonState(key: key, payloadJSON: payload, updatedAt: now))
-        }
-
-        for artifact in snapshot.artifacts {
-            syncContext.insert(
-                SDArtifact(
-                    recordId: artifact.metadata.id,
-                    ownerKind: artifact.metadata.ownerKind,
-                    ownerId: artifact.metadata.ownerId,
-                    contentType: artifact.metadata.contentType,
-                    createdAt: artifact.metadata.createdAt,
-                    metadataJSON: try encoder.encode(artifact.metadata),
-                    payload: artifact.data,
-                    sha256: KMMigrationVerifier.sha256Hex(artifact.data)
-                )
-            )
-        }
-
-        // household-local models (always cloudKitDatabase: .none)
-        localContext.insert(
-            SDLocalDeviceSettings(
-                recordId: "device",
-                themeRaw: snapshot.settings.theme.rawValue,
-                receiptMaskingEnabled: snapshot.settings.receiptMaskingEnabled,
-                updatedAt: now
-            )
+        try syncCollection(
+            in: context,
+            targets: singletons,
+            deletionPolicy: monotonicMetaRevision ? .preserveAll : .removeExplicit([]),
+            modelKey: \.key,
+            targetKey: { $0.0 },
+            modelUpdatedAt: \.updatedAt,
+            makeModel: { key, payload in
+                SDSingletonState(key: key, payloadJSON: payload, updatedAt: now)
+            },
+            updateIfChanged: { row, entry in
+                if assignIfChanged(&row.payloadJSON, to: entry.1) {
+                    row.updatedAt = now
+                }
+            }
         )
-        for entry in snapshot.provenance {
-            localContext.insert(
-                SDProvenance(
-                    recordId: entry.id,
-                    payload: entry.payload,
-                    sha256: KMMigrationVerifier.sha256Hex(entry.payload),
-                    updatedAt: now
+
+        // 19. SDArtifact
+        switch artifactSync {
+        case .replaceSet(let artifacts):
+            try syncCollection(
+                in: context,
+                targets: artifacts,
+                deletionPolicy: .removeUnlisted,
+                modelKey: \.recordId,
+                targetKey: \.metadata.id,
+                modelUpdatedAt: \.createdAt,
+                makeModel: { artifact in
+                    SDArtifact(
+                        recordId: artifact.metadata.id,
+                        ownerKind: artifact.metadata.ownerKind,
+                        ownerId: artifact.metadata.ownerId,
+                        contentType: artifact.metadata.contentType,
+                        createdAt: artifact.metadata.createdAt,
+                        metadataJSON: try encoder.encode(artifact.metadata),
+                        payload: artifact.data,
+                        sha256: KMMigrationVerifier.sha256Hex(artifact.data)
+                    )
+                },
+                updateIfChanged: { row, artifact in
+                    let metadataJSON = try encoder.encode(artifact.metadata)
+                    let digest = KMMigrationVerifier.sha256Hex(artifact.data)
+                    assignIfChanged(&row.ownerKind, to: artifact.metadata.ownerKind)
+                    assignIfChanged(&row.ownerId, to: artifact.metadata.ownerId)
+                    assignIfChanged(&row.contentType, to: artifact.metadata.contentType)
+                    assignIfChanged(&row.createdAt, to: artifact.metadata.createdAt)
+                    assignIfChanged(&row.metadataJSON, to: metadataJSON)
+                    if row.sha256 != digest {
+                        row.payload = artifact.data
+                        row.sha256 = digest
+                    }
+                }
+            )
+        case .incremental(let upserts, let explicitDeletions):
+            if !upserts.isEmpty || !explicitDeletions.isEmpty {
+                try syncCollection(
+                    in: context,
+                    targets: upserts,
+                    deletionPolicy: .removeExplicit(explicitDeletions),
+                    modelKey: \.recordId,
+                    targetKey: \.metadata.id,
+                    modelUpdatedAt: \.createdAt,
+                    makeModel: { artifact in
+                        SDArtifact(
+                            recordId: artifact.metadata.id,
+                            ownerKind: artifact.metadata.ownerKind,
+                            ownerId: artifact.metadata.ownerId,
+                            contentType: artifact.metadata.contentType,
+                            createdAt: artifact.metadata.createdAt,
+                            metadataJSON: try encoder.encode(artifact.metadata),
+                            payload: artifact.data,
+                            sha256: KMMigrationVerifier.sha256Hex(artifact.data)
+                        )
+                    },
+                    updateIfChanged: { row, artifact in
+                        let metadataJSON = try encoder.encode(artifact.metadata)
+                        let digest = KMMigrationVerifier.sha256Hex(artifact.data)
+                        assignIfChanged(&row.ownerKind, to: artifact.metadata.ownerKind)
+                        assignIfChanged(&row.ownerId, to: artifact.metadata.ownerId)
+                        assignIfChanged(&row.contentType, to: artifact.metadata.contentType)
+                        assignIfChanged(&row.createdAt, to: artifact.metadata.createdAt)
+                        assignIfChanged(&row.metadataJSON, to: metadataJSON)
+                        if row.sha256 != digest {
+                            row.payload = artifact.data
+                            row.sha256 = digest
+                        }
+                    }
                 )
+            }
+        case .additiveOnly(let artifacts):
+            try syncCollection(
+                in: context,
+                targets: artifacts,
+                deletionPolicy: .preserveAll,
+                modelKey: \.recordId,
+                targetKey: \.metadata.id,
+                modelUpdatedAt: \.createdAt,
+                makeModel: { artifact in
+                    SDArtifact(
+                        recordId: artifact.metadata.id,
+                        ownerKind: artifact.metadata.ownerKind,
+                        ownerId: artifact.metadata.ownerId,
+                        contentType: artifact.metadata.contentType,
+                        createdAt: artifact.metadata.createdAt,
+                        metadataJSON: try encoder.encode(artifact.metadata),
+                        payload: artifact.data,
+                        sha256: KMMigrationVerifier.sha256Hex(artifact.data)
+                    )
+                },
+                updateIfChanged: { row, artifact in
+                    let metadataJSON = try encoder.encode(artifact.metadata)
+                    let digest = KMMigrationVerifier.sha256Hex(artifact.data)
+                    assignIfChanged(&row.ownerKind, to: artifact.metadata.ownerKind)
+                    assignIfChanged(&row.ownerId, to: artifact.metadata.ownerId)
+                    assignIfChanged(&row.contentType, to: artifact.metadata.contentType)
+                    assignIfChanged(&row.createdAt, to: artifact.metadata.createdAt)
+                    assignIfChanged(&row.metadataJSON, to: metadataJSON)
+                    if row.sha256 != digest {
+                        row.payload = artifact.data
+                        row.sha256 = digest
+                    }
+                }
             )
         }
-
-        try syncContext.save()
-        try localContext.save()
     }
 
-    private static func readSnapshot(syncContext: ModelContext, localContext: ModelContext) throws -> KMLegacySnapshot {
+    // MARK: - Snapshot Reading (Duplicate-Tolerant for CloudKit)
+
+    private static func deduplicated<Model>(
+        _ rows: [Model],
+        key: (Model) -> String,
+        updatedAt: (Model) -> Date
+    ) -> [Model] {
+        var order: [String] = []
+        order.reserveCapacity(rows.count)
+        var bestByKey: [String: Model] = [:]
+        bestByKey.reserveCapacity(rows.count)
+        for row in rows {
+            let k = key(row)
+            if let existing = bestByKey[k] {
+                if updatedAt(row) > updatedAt(existing) {
+                    bestByKey[k] = row
+                }
+            } else {
+                order.append(k)
+                bestByKey[k] = row
+            }
+        }
+        return order.compactMap { bestByKey[$0] }
+    }
+
+    private static func readSnapshot(in context: ModelContext) throws -> KMLegacySnapshot {
         let decoder = KMJSON.decoder()
 
-        let metas = try syncContext.fetch(FetchDescriptor<SDHouseholdMeta>())
-        guard let meta = metas.first else {
+        let metas = try context.fetch(FetchDescriptor<SDHouseholdMeta>())
+        guard let meta = metas.max(by: { lhs, rhs in
+            if lhs.revision != rhs.revision { return lhs.revision < rhs.revision }
+            return lhs.updatedAt < rhs.updatedAt
+        }) else {
             throw KMDataError.invalidData("SwiftDataストアのメタ情報が欠けています。")
         }
 
-        let sdAccounts = try syncContext.fetch(FetchDescriptor<SDAccount>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdAccounts = deduplicated(
+            try context.fetch(FetchDescriptor<SDAccount>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let accounts: [KMAccount] = try sdAccounts.map { row in
             guard let accountType = KMAccountType(rawValue: row.accountTypeRaw) else {
                 throw KMDataError.invalidData("口座種別が不正です。")
@@ -479,7 +1233,11 @@ import SwiftData
             )
         }
 
-        let sdGroups = try syncContext.fetch(FetchDescriptor<SDCategoryGroup>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdGroups = deduplicated(
+            try context.fetch(FetchDescriptor<SDCategoryGroup>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let groups: [KMCategoryGroup] = try sdGroups.map { row in
             let categoryIds = try decoder.decode([String].self, from: row.categoryIdsJSON)
             return KMCategoryGroup(
@@ -491,7 +1249,11 @@ import SwiftData
             )
         }
 
-        let sdCategories = try syncContext.fetch(FetchDescriptor<SDCategory>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdCategories = deduplicated(
+            try context.fetch(FetchDescriptor<SDCategory>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let categories: [KMCategory] = try sdCategories.map { row in
             let tone = try row.toneRaw.map { raw -> KMCategoryColorTone in
                 guard let value = KMCategoryColorTone(rawValue: raw) else {
@@ -511,10 +1273,18 @@ import SwiftData
             )
         }
 
-        let sdPayees = try syncContext.fetch(FetchDescriptor<SDPayee>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdPayees = deduplicated(
+            try context.fetch(FetchDescriptor<SDPayee>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let payees = sdPayees.map { KMPayee(id: $0.recordId, name: $0.name, transferAccountId: $0.transferAccountId) }
 
-        let sdTransactions = try syncContext.fetch(FetchDescriptor<SDTransaction>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdTransactions = deduplicated(
+            try context.fetch(FetchDescriptor<SDTransaction>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let transactions: [KMTransaction] = try sdTransactions.filter { $0.deletedAt == nil }.map { row in
             guard let kind = KMTransactionKind(rawValue: row.kindRaw) else {
                 throw KMDataError.invalidData("取引種別が不正です。")
@@ -542,45 +1312,97 @@ import SwiftData
             )
         }
 
-        let sdReceipts = try syncContext.fetch(FetchDescriptor<SDReceipt>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdReceipts = deduplicated(
+            try context.fetch(FetchDescriptor<SDReceipt>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let receipts = try sdReceipts.map { try decoder.decode(KMReceipt.self, from: $0.payloadJSON) }
 
-        let sdDrafts = try syncContext.fetch(FetchDescriptor<SDReceiptDraft>(sortBy: [SortDescriptor(\.ordinal)]))
-        let draftPairs = try sdDrafts.map { ($0.recordId, try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: $0.payloadJSON)) }
-        let receiptDrafts = try Dictionary(
-            kmUniqueKeysWithValues: draftPairs,
-            onDuplicate: KMDataError.invalidData("SwiftDataの下書き記録が重複しています。")
+        let sdDrafts = deduplicated(
+            try context.fetch(FetchDescriptor<SDReceiptDraft>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
         )
+        var receiptDrafts: [String: KMLocalRecord<KMReceiptDraft>] = [:]
+        receiptDrafts.reserveCapacity(sdDrafts.count)
+        for row in sdDrafts {
+            receiptDrafts[row.recordId] = try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: row.payloadJSON)
+        }
 
-        let sdImports = try syncContext.fetch(FetchDescriptor<SDStatementImport>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdImports = deduplicated(
+            try context.fetch(FetchDescriptor<SDStatementImport>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let imports = try sdImports.map { try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: $0.payloadJSON) }
 
-        let sdStatements = try syncContext.fetch(FetchDescriptor<SDStatementTransaction>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdStatements = deduplicated(
+            try context.fetch(FetchDescriptor<SDStatementTransaction>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let statements = try sdStatements.map { try decoder.decode(KMStatementTransaction.self, from: $0.payloadJSON) }
 
-        let sdRuns = try syncContext.fetch(FetchDescriptor<SDReconciliationRun>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdRuns = deduplicated(
+            try context.fetch(FetchDescriptor<SDReconciliationRun>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let runs = try sdRuns.map { try decoder.decode(KMReconciliationRun.self, from: $0.payloadJSON) }
 
-        let sdResolutions = try syncContext.fetch(FetchDescriptor<SDReconciliationResolution>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdResolutions = deduplicated(
+            try context.fetch(FetchDescriptor<SDReconciliationResolution>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let resolutions = try sdResolutions.map { try decoder.decode(KMReconciliationResolution.self, from: $0.payloadJSON) }
 
-        let sdSuspected = try syncContext.fetch(FetchDescriptor<SDSuspectedStatement>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdSuspected = deduplicated(
+            try context.fetch(FetchDescriptor<SDSuspectedStatement>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.statementId,
+            updatedAt: \.markedAt
+        )
         let suspected = sdSuspected.map { KMSuspectedStatement(statementId: $0.statementId, markedAt: $0.markedAt) }
 
-        let sdRecurring = try syncContext.fetch(FetchDescriptor<SDRecurringTransaction>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdRecurring = deduplicated(
+            try context.fetch(FetchDescriptor<SDRecurringTransaction>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let recurring = try sdRecurring.map { try decoder.decode(KMRecurringTransaction.self, from: $0.payloadJSON) }
 
-        let sdPayroll = try syncContext.fetch(FetchDescriptor<SDPayrollRecord>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdPayroll = deduplicated(
+            try context.fetch(FetchDescriptor<SDPayrollRecord>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let payroll = try sdPayroll.map { try decoder.decode(KMPayrollRecord.self, from: $0.payloadJSON) }
 
-        let sdRules = try syncContext.fetch(FetchDescriptor<SDCategoryLearningRule>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdRules = deduplicated(
+            try context.fetch(FetchDescriptor<SDCategoryLearningRule>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let rules = try sdRules.map { try decoder.decode(KMCategoryLearningRule.self, from: $0.payloadJSON) }
 
-        let sdOverrides = try syncContext.fetch(FetchDescriptor<SDCategoryRuleOverride>(sortBy: [SortDescriptor(\.ordinal)]))
+        let sdOverrides = deduplicated(
+            try context.fetch(FetchDescriptor<SDCategoryRuleOverride>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let ruleOverrides = try sdOverrides.map { try decoder.decode(KMCategoryRuleOverride.self, from: $0.payloadJSON) }
 
-        let sdSingletons = try syncContext.fetch(FetchDescriptor<SDSingletonState>())
-        let singletonMap = Dictionary(uniqueKeysWithValues: sdSingletons.map { ($0.key, $0.payloadJSON) })
+        let sdSingletons = deduplicated(
+            try context.fetch(FetchDescriptor<SDSingletonState>()),
+            key: \.key,
+            updatedAt: \.updatedAt
+        )
+        var singletonMap: [String: Data] = [:]
+        singletonMap.reserveCapacity(sdSingletons.count)
+        for row in sdSingletons {
+            singletonMap[row.key] = row.payloadJSON
+        }
 
         func decodeSingleton<T: Decodable>(_ key: String, _ type: T.Type) throws -> T {
             guard let data = singletonMap[key] else {
@@ -596,20 +1418,29 @@ import SwiftData
         let monthlySettings = try decodeSingleton("monthly-settings", KMMonthlyBudgetSettings.self)
         let nativeBudgets = try decodeSingleton("native-budgets", [String: [String: Int]].self)
 
-        if let device = try localContext.fetch(FetchDescriptor<SDLocalDeviceSettings>()).first {
+        let deviceRows = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>())
+        if let device = deviceRows.max(by: { $0.updatedAt < $1.updatedAt }) {
             if let theme = KMThemePreference(rawValue: device.themeRaw) {
                 settings.theme = theme
             }
             settings.receiptMaskingEnabled = device.receiptMaskingEnabled
         }
 
-        let sdArtifacts = try syncContext.fetch(FetchDescriptor<SDArtifact>(sortBy: [SortDescriptor(\.recordId)]))
+        let sdArtifacts = deduplicated(
+            try context.fetch(FetchDescriptor<SDArtifact>(sortBy: [SortDescriptor(\.recordId)])),
+            key: \.recordId,
+            updatedAt: \.createdAt
+        )
         let artifacts: [KMBackupArtifact] = try sdArtifacts.map { row in
             let metadata = try decoder.decode(KMBackupManifest.Raw.self, from: row.metadataJSON)
             return KMBackupArtifact(metadata: metadata, data: row.payload)
         }
 
-        let sdProvenance = try localContext.fetch(FetchDescriptor<SDProvenance>(sortBy: [SortDescriptor(\.recordId)]))
+        let sdProvenance = deduplicated(
+            try context.fetch(FetchDescriptor<SDProvenance>(sortBy: [SortDescriptor(\.recordId)])),
+            key: \.recordId,
+            updatedAt: \.updatedAt
+        )
         let provenance = sdProvenance.map { KMLegacyProvenanceEntry(id: $0.recordId, payload: $0.payload) }
 
         return KMLegacySnapshot(
@@ -660,42 +1491,88 @@ import SwiftData
         if let store = cachedStore, let revision = cachedRevision {
             return (store, revision)
         }
-        let snapshot = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext)
+        let readContext = ModelContext(container)
+        let snapshot = try Self.readSnapshot(in: readContext)
         let store = snapshot.toInMemoryStore()
         cachedStore = store
         cachedRevision = snapshot.revision
         return (store, snapshot.revision)
     }
 
-    private func commitWorkingCopy(_ working: KMInMemoryStore, currentRevision: Int) throws -> Int {
+    private static func computeExplicitDeletions(
+        from base: KMLegacySnapshot,
+        to next: KMLegacySnapshot
+    ) -> ExplicitDeletionSet {
+        ExplicitDeletionSet(
+            accounts: Set(base.accounts.map(\.id)).subtracting(next.accounts.map(\.id)),
+            groups: Set(base.groups.map(\.id)).subtracting(next.groups.map(\.id)),
+            categories: Set(base.categories.map(\.id)).subtracting(next.categories.map(\.id)),
+            payees: Set(base.payees.map(\.id)).subtracting(next.payees.map(\.id)),
+            transactions: Set(base.transactions.map(\.id)).subtracting(next.transactions.map(\.id)),
+            receipts: Set(base.receipts.map(\.id)).subtracting(next.receipts.map(\.id)),
+            receiptDrafts: Set(base.receiptDrafts.keys).subtracting(next.receiptDrafts.keys),
+            imports: Set(base.imports.map(\.value.id)).subtracting(next.imports.map(\.value.id)),
+            statements: Set(base.statements.map(\.id)).subtracting(next.statements.map(\.id)),
+            runs: Set(base.runs.map(\.id)).subtracting(next.runs.map(\.id)),
+            resolutions: Set(base.resolutions.map(\.id)).subtracting(next.resolutions.map(\.id)),
+            suspected: Set(base.suspected.map(\.statementId)).subtracting(next.suspected.map(\.statementId)),
+            recurring: Set(base.recurring.map(\.id)).subtracting(next.recurring.map(\.id)),
+            payroll: Set(base.payroll.map(\.id)).subtracting(next.payroll.map(\.id)),
+            rules: Set(base.rules.map(\.id)).subtracting(next.rules.map(\.id)),
+            ruleOverrides: Set(base.ruleOverrides.map { "\($0.targetType.rawValue):\($0.normalizedName)" })
+                .subtracting(next.ruleOverrides.map { "\($0.targetType.rawValue):\($0.normalizedName)" })
+        )
+    }
+
+    private func commitWorkingCopy(
+        _ working: KMInMemoryStore,
+        base: KMInMemoryStore,
+        currentRevision: Int
+    ) throws -> Int {
         guard currentRevision < Int.max else { throw KMDataError.invalidData("端末DBの世代番号が上限です。") }
         let nextRevision = currentRevision + 1
 
-        // Merge existing retained artifacts with newly staged pendingArtifacts.
-        let existingSnapshot = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext)
-        var artifactMap = Dictionary(uniqueKeysWithValues: existingSnapshot.artifacts.map { ($0.metadata.id, $0) })
-        for artifact in working.pendingArtifacts {
-            artifactMap[artifact.metadata.id] = artifact
-        }
-        let retained = working.artifactIds
-            .union(working.pendingArtifacts.map(\.metadata.id))
-            .union(working.imageValues.keys)
-        let finalArtifacts = artifactMap.values.filter { retained.contains($0.metadata.id) }
-
+        let baseSnapshot = KMLegacySnapshot(
+            from: base,
+            artifacts: [],
+            provenance: [],
+            revision: currentRevision,
+            sourceUserVersion: 4
+        )
         let nextSnapshot = KMLegacySnapshot(
             from: working,
-            artifacts: Array(finalArtifacts),
-            provenance: existingSnapshot.provenance,
+            artifacts: [],
+            provenance: [],
             revision: nextRevision,
             sourceUserVersion: 4
         )
-        try Self.persistSnapshot(
-            nextSnapshot,
-            legacyProfileId: storageState.legacyProfileId,
-            syncContext: syncContainer.mainContext,
-            localContext: localContainer.mainContext
-        )
-        working.artifactIds = Set(finalArtifacts.map(\.metadata.id))
+        let explicitDeletions = Self.computeExplicitDeletions(from: baseSnapshot, to: nextSnapshot)
+
+        let retainedArtifacts = working.artifactIds
+            .union(working.pendingArtifacts.map(\.metadata.id))
+            .union(working.imageValues.keys)
+        let deletedArtifactIds = base.artifactIds.subtracting(retainedArtifacts)
+
+        do {
+            try Self.withTransactionContext(in: container, beforeSave: beforeCommitSaveForTesting) { context in
+                try Self.applySnapshotDiff(
+                    nextSnapshot,
+                    legacyProfileId: storageState.legacyProfileId,
+                    in: context,
+                    deletionScope: .explicit(explicitDeletions),
+                    artifactSync: .incremental(
+                        upserts: working.pendingArtifacts,
+                        explicitDeletions: deletedArtifactIds
+                    ),
+                    provenanceSync: .preserveExisting
+                )
+            }
+        } catch {
+            discardCache()
+            throw error
+        }
+
+        working.artifactIds = retainedArtifacts
         working.pendingArtifacts = []
         working.imageValues = [:]
         cachedStore = working
@@ -709,28 +1586,78 @@ import SwiftData
             let working = base.operationCopy()
             let value = try await action(working)
             if writing {
-                _ = try commitWorkingCopy(working, currentRevision: revision)
+                _ = try commitWorkingCopy(working, base: base, currentRevision: revision)
             }
             return value
         }
     }
 
-    private func switchActiveContainers(to storeId: UUID, state: KMStorageState) throws {
+    /// Pre-opens the target `ModelContainer` BEFORE committing `storage-state.json` atomically so a
+    /// container open failure never leaves `storage-state.json` pointing at an unopenable store.
+    private func commitStateAndSwitchContainer(to storeId: UUID, state: KMStorageState) throws {
         let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: storeId)
         let decision = KMCloudKitGate.resolve(role: .householdSync, state: state, policy: cloudKitPolicy)
-        let syncConfig = KMCloudKitGate.makeSyncConfiguration(
+        let newContainer = try Self.makeContainer(
             storeDirectory: storeDir,
             role: .householdSync,
             state: state,
             policy: cloudKitPolicy
         )
-        let localConfig = KMCloudKitGate.makeLocalConfiguration(storeDirectory: storeDir)
-        syncContainer = try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
-        localContainer = try ModelContainer(for: KMSwiftDataSchema.localSchema, configurations: [localConfig])
-        activeStoreId = storeId
-        storageState = state
-        syncCloudKitDecision = decision
-        discardCache()
+        try state.saveAtomically(to: baseDirectory)
+        self.container = newContainer
+        self.activeStoreId = storeId
+        self.storageState = state
+        self.syncCloudKitDecision = decision
+        self.discardCache()
+    }
+
+    /// Diff-updates only device-local settings (`SDLocalDeviceSettings` and the `"settings"` singleton)
+    /// inside an existing target SwiftData store without touching any household records.
+    private static func syncDeviceSettings(
+        theme: KMThemePreference,
+        receiptMaskingEnabled: Bool,
+        in storeDirectory: URL,
+        now: Date = Date()
+    ) throws {
+        let stagingState = KMStorageState.initial()
+        let targetContainer = try makeContainer(
+            storeDirectory: storeDirectory,
+            role: .migrationStaging,
+            state: stagingState,
+            policy: .disabled
+        )
+        try withTransactionContext(in: targetContainer) { context in
+            let decoder = KMJSON.decoder()
+            let encoder = KMJSON.encoder()
+
+            let deviceRows = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>())
+            if let device = deviceRows.first {
+                var changed = false
+                changed = assignIfChanged(&device.themeRaw, to: theme.rawValue) || changed
+                changed = assignIfChanged(&device.receiptMaskingEnabled, to: receiptMaskingEnabled) || changed
+                if changed { device.updatedAt = now }
+            } else {
+                context.insert(
+                    SDLocalDeviceSettings(
+                        recordId: "device",
+                        themeRaw: theme.rawValue,
+                        receiptMaskingEnabled: receiptMaskingEnabled,
+                        updatedAt: now
+                    )
+                )
+            }
+
+            let singletons = try context.fetch(FetchDescriptor<SDSingletonState>())
+            if let settingsRow = singletons.first(where: { $0.key == "settings" }) {
+                var decoded = try decoder.decode(KMAppSettings.self, from: settingsRow.payloadJSON)
+                if decoded.theme != theme || decoded.receiptMaskingEnabled != receiptMaskingEnabled {
+                    decoded.theme = theme
+                    decoded.receiptMaskingEnabled = receiptMaskingEnabled
+                    settingsRow.payloadJSON = try encoder.encode(decoded)
+                    settingsRow.updatedAt = now
+                }
+            }
+        }
     }
 
     // MARK: - KMHouseholdBackupStore
@@ -739,7 +1666,7 @@ import SwiftData
         try await serialized {
             defer { discardCache() }
             let timestamp = Date()
-            let snapshot = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext)
+            let snapshot = try Self.readSnapshot(in: ModelContext(container))
 
             let tempDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: false)
@@ -766,7 +1693,7 @@ import SwiftData
                 let (base, revision) = try ensureLoaded()
                 let working = base.operationCopy()
                 working.settingsValue.lastExportAt = timestamp
-                _ = try commitWorkingCopy(working, currentRevision: revision)
+                _ = try commitWorkingCopy(working, base: base, currentRevision: revision)
             } catch {
                 try? FileManager.default.removeItem(at: output)
                 throw error
@@ -781,7 +1708,7 @@ import SwiftData
             let file = try Data(contentsOf: url, options: [.mappedIfSafe])
             let magic = Data(file.prefix(8))
 
-            let currentDevice = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext).settings
+            let currentDevice = try Self.readSnapshot(in: ModelContext(container)).settings
             let importedSnapshot: KMLegacySnapshot
 
             if KMNativeBackup.isNativeBackup(prefix: magic) {
@@ -820,6 +1747,7 @@ import SwiftData
 
             let newStoreId = UUID()
             let targetDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: newStoreId)
+            var pointerCommitted = false
             do {
                 try Self.writeStagingSnapshot(importedSnapshot, legacyProfileId: storageState.legacyProfileId, to: targetDir)
                 let readback = try Self.readStagingSnapshot(from: targetDir)
@@ -828,10 +1756,12 @@ import SwiftData
                     throw KMDataError.invalidData("復元した記録の読み戻し照合に失敗しました。")
                 }
                 let nextState = storageState.switchingSwiftDataStore(to: newStoreId)
-                try nextState.saveAtomically(to: baseDirectory)
-                try switchActiveContainers(to: newStoreId, state: nextState)
+                try commitStateAndSwitchContainer(to: newStoreId, state: nextState)
+                pointerCommitted = true
             } catch {
-                try? FileManager.default.removeItem(at: targetDir)
+                if !pointerCommitted {
+                    try? FileManager.default.removeItem(at: targetDir)
+                }
                 throw error
             }
         }
@@ -840,30 +1770,55 @@ import SwiftData
     func returnToPreviousProfile() async throws {
         try await serialized {
             defer { discardCache() }
-            guard let previousId = storageState.previousSwiftDataStoreId else {
+            let currentDevice = try Self.readSnapshot(in: ModelContext(container)).settings
+
+            if let previousId = storageState.previousSwiftDataStoreId,
+               KMSwiftDataMigrator.hasCompleteSwiftDataStore(baseDirectory: baseDirectory, storeId: previousId) {
+                let prevDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: previousId)
+                try Self.syncDeviceSettings(
+                    theme: currentDevice.theme,
+                    receiptMaskingEnabled: currentDevice.receiptMaskingEnabled,
+                    in: prevDir
+                )
+                let nextState = storageState.switchingSwiftDataStore(to: previousId)
+                try commitStateAndSwitchContainer(to: previousId, state: nextState)
+                return
+            }
+
+            // Lazy fallback for stores migrated before `previous` profile migration was added.
+            guard let legacyPrevious = legacyPreviousSQLiteURL(for: storageState) else {
                 throw KMDataError.notFound("変更前の家計簿がありません。")
             }
-            let prevDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: previousId)
-            guard FileManager.default.fileExists(atPath: prevDir.path) else {
-                throw KMDataError.notFound("変更前の家計簿が見つかりません。")
+            var prevSnapshot = try KMLegacySQLiteReader.read(snapshotSQLiteURL: legacyPrevious.sqliteURL)
+            prevSnapshot.settings.theme = currentDevice.theme
+            prevSnapshot.settings.receiptMaskingEnabled = currentDevice.receiptMaskingEnabled
+
+            let migratedPrevId = UUID()
+            let targetDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: migratedPrevId)
+            var pointerCommitted = false
+            do {
+                try Self.writeStagingSnapshot(prevSnapshot, legacyProfileId: legacyPrevious.id, to: targetDir)
+                let readback = try Self.readStagingSnapshot(from: targetDir)
+                let report = try KMMigrationVerifier.verify(source: prevSnapshot, target: readback)
+                guard report.passed else {
+                    throw KMDataError.invalidData("変更前の家計簿の読み戻し照合に失敗しました。")
+                }
+                let nextState = storageState.switchingSwiftDataStore(to: migratedPrevId)
+                try commitStateAndSwitchContainer(to: migratedPrevId, state: nextState)
+                pointerCommitted = true
+            } catch {
+                if !pointerCommitted {
+                    try? FileManager.default.removeItem(at: targetDir)
+                }
+                throw error
             }
-            let currentDevice = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext).settings
-            var prevSnapshot = try Self.readStagingSnapshot(from: prevDir)
-            if prevSnapshot.settings.theme != currentDevice.theme
-                || prevSnapshot.settings.receiptMaskingEnabled != currentDevice.receiptMaskingEnabled {
-                prevSnapshot.settings.theme = currentDevice.theme
-                prevSnapshot.settings.receiptMaskingEnabled = currentDevice.receiptMaskingEnabled
-                try Self.writeStagingSnapshot(prevSnapshot, legacyProfileId: storageState.legacyProfileId, to: prevDir)
-            }
-            let nextState = storageState.switchingSwiftDataStore(to: previousId)
-            try nextState.saveAtomically(to: baseDirectory)
-            try switchActiveContainers(to: previousId, state: nextState)
         }
     }
 
     func originalArtifact(id: String) throws -> Data? {
+        let context = ModelContext(container)
         let descriptor = FetchDescriptor<SDArtifact>(predicate: #Predicate { $0.recordId == id })
-        return try syncContainer.mainContext.fetch(descriptor).first?.payload
+        return try context.fetch(descriptor).first?.payload
     }
 
     func detectReconciledImportImpact() async -> KMReconciledImportImpact? {
@@ -881,8 +1836,9 @@ import SwiftData
                 if let cached = cachedReconciledSourceIds, cached.storeId == activeStoreId {
                     sourceIds = cached.sourceIds
                 } else {
+                    let context = ModelContext(container)
                     let descriptor = FetchDescriptor<SDProvenance>(predicate: #Predicate { $0.recordId == "actual-budget.zip" })
-                    if let actualZIP = try localContainer.mainContext.fetch(descriptor).first?.payload {
+                    if let actualZIP = try context.fetch(descriptor).first?.payload {
                         let parsed = try KMActualImport.reconciledSourceIds(actualZIP: actualZIP)
                         cachedReconciledSourceIds = (activeStoreId, parsed)
                         sourceIds = parsed
@@ -1019,7 +1975,7 @@ import SwiftData
             let working = base.operationCopy()
             let result = try await working.runRecurringCollectingFailures(through: through, at: timestamp)
             guard result.changed else { return result }
-            _ = try commitWorkingCopy(working, currentRevision: revision)
+            _ = try commitWorkingCopy(working, base: base, currentRevision: revision)
             return result
         }
     }

@@ -180,13 +180,13 @@ import Testing
         #expect(manifest.files.contains { $0.fileName == "active.json" })
         #expect(manifest.files.contains { $0.fileName == "household.sqlite" })
 
-        // 4. storage-state.json switched atomically to SwiftData + CloudKit gate eligible
+        // 4. storage-state.json switched atomically to SwiftData while keeping CloudKit gate .disabled until explicit opt-in
         let storageState = try #require(try KMStorageState.load(from: dir))
         #expect(storageState.activeBackend == .swiftData)
         #expect(storageState.swiftDataStoreId == storeId)
         #expect(storageState.legacyProfileId == profileId)
         #expect(storageState.verificationPassed == true)
-        #expect(storageState.cloudKitGate == .eligible)
+        #expect(storageState.cloudKitGate == .disabled)
 
         // 5. Open KMSwiftDataStore and verify data parity + CloudKit gate behavior
         let sdStore = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
@@ -200,17 +200,21 @@ import Testing
             #expect(try sdStore.originalArtifact(id: blobId) == (try legacyStore.originalArtifact(id: blobId)))
         }
 
-        // CloudKit gate activates ONLY when verified + policy enabled + entitlement + containerID
+        // CloudKit gate remains .none immediately after migration even if policy is enabled,
+        // and activates ONLY after explicit verified opt-in + entitlement + containerID.
         let enabledPolicy = KMCloudKitPolicy(
             isEnabled: true,
             hasEntitlement: true,
             containerIdentifier: "iCloud.jp.kakeimatch.ios"
         )
+        #expect(KMCloudKitGate.resolve(role: .householdSync, state: storageState, policy: enabledPolicy) == .none)
+        let optedInState = storageState.enablingCloudKitSync(at: migrationDate.addingTimeInterval(60))
+        #expect(optedInState.cloudKitGate == .eligible)
         #expect(
-            KMCloudKitGate.resolve(role: .householdSync, state: storageState, policy: enabledPolicy)
+            KMCloudKitGate.resolve(role: .householdSync, state: optedInState, policy: enabledPolicy)
                 == .privateContainer("iCloud.jp.kakeimatch.ios")
         )
-        #expect(KMCloudKitGate.resolve(role: .householdLocal, state: storageState, policy: enabledPolicy) == .none)
+        #expect(KMCloudKitGate.resolve(role: .householdLocal, state: optedInState, policy: enabledPolicy) == .none)
 
         // 6. Idempotent re-execution is a strict no-op (no extra backup directory created)
         let backupsRoot = dir.appendingPathComponent(KMLegacySQLiteBackup.backupsDirectoryName, isDirectory: true)
@@ -332,5 +336,536 @@ import Testing
 
         let afterDigests = try digestOfFiles(in: dir, profileId: profileId)
         #expect(afterDigests["household.sqlite"]?.1 == originalDigests["household.sqlite"]?.1)
+    }
+
+    // MARK: - Item 1: Pre-cutover Live Source Freshness Guard
+
+    @Test func midMigrationControlRevisionMutationAbortsCutoverAndAllowsCleanRetry() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let (_, profileId) = try await seedLegacyStore(in: dir)
+        let sqliteURL = dir
+            .appendingPathComponent(profileId.uuidString, isDirectory: true)
+            .appendingPathComponent("household.sqlite")
+
+        // Mutate control.revision directly in legacy SQLite immediately before atomic switch.
+        let hooks = KMMigrationTestingHooks(
+            beforeAtomicSwitch: {
+                let db = try KMSQLite(url: sqliteURL)
+                try db.execute("UPDATE control SET revision = revision + 1 WHERE id = 1;")
+            }
+        )
+
+        do {
+            _ = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir, hooks: hooks)
+            Issue.record("Expected .sourceChangedDuringMigration error")
+        } catch let error as KMMigrationError {
+            #expect(error.code == .sourceChangedDuringMigration)
+        }
+
+        // storage-state.json MUST remain untouched (not switched to SwiftData)
+        #expect(try KMStorageState.load(from: dir) == nil)
+        let migState = try #require(try KMMigrationState.load(from: dir))
+        #expect(migState.status == .failed)
+        #expect(migState.failureCode == .sourceChangedDuringMigration)
+
+        // Staging and unused swiftdata store directories are cleaned up
+        let swiftDataRoot = dir.appendingPathComponent(KMSwiftDataMigrator.swiftDataRootName, isDirectory: true)
+        let remainingStores = (try? FileManager.default.contentsOfDirectory(atPath: swiftDataRoot.path)) ?? []
+        #expect(remainingStores.isEmpty)
+
+        // Clean retry succeeds and migrates the updated revision
+        let retryOutcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, let report) = retryOutcome else {
+            Issue.record("Expected clean retry to succeed")
+            return
+        }
+        #expect(report.passed)
+        let finalState = try #require(try KMStorageState.load(from: dir))
+        #expect(finalState.activeBackend == .swiftData)
+        #expect(finalState.swiftDataStoreId == storeId)
+    }
+
+    @Test func midMigrationActivePointerMutationAbortsCutoverAndAllowsCleanRetry() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let (_, firstProfileId) = try await seedLegacyStore(in: dir)
+
+        // Create a second valid legacy profile directory on disk (without touching active.json yet)
+        let secondTempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: secondTempDir) }
+        let (secondSeedStore, secondSeedProfileId) = try await seedLegacyStore(in: secondTempDir)
+        _ = try await secondSeedStore.saveManual(.init(
+            kind: .expense,
+            amountYen: 4_321,
+            date: KMDate(rawValue: "2026-10-20"),
+            payeeName: "合成切替先ストア",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "切替後取引",
+            importedId: "mig-switch-1"
+        ))
+        let secondProfileId = UUID()
+        try FileManager.default.copyItem(
+            at: secondTempDir.appendingPathComponent(secondSeedProfileId.uuidString, isDirectory: true),
+            to: dir.appendingPathComponent(secondProfileId.uuidString, isDirectory: true)
+        )
+
+        // Swap active.json mid-migration right before cutover
+        let hooks = KMMigrationTestingHooks(
+            beforeAtomicSwitch: {
+                let updatedPointer = KMSQLiteStore.ProfilePointer(current: secondProfileId, previous: firstProfileId)
+                let data = try KMJSON.encoder().encode(updatedPointer)
+                try data.write(to: dir.appendingPathComponent("active.json"), options: .atomic)
+            }
+        )
+
+        do {
+            _ = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir, hooks: hooks)
+            Issue.record("Expected .sourceChangedDuringMigration error")
+        } catch let error as KMMigrationError {
+            #expect(error.code == .sourceChangedDuringMigration)
+        }
+        #expect(try KMStorageState.load(from: dir) == nil)
+
+        // Clean retry now migrates secondProfileId as active and preserves firstProfileId as previous
+        let retryOutcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(_, _, let report) = retryOutcome else {
+            Issue.record("Expected clean retry to succeed after pointer change")
+            return
+        }
+        #expect(report.passed)
+        let sdStore = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let txs = try await sdStore.transactions(matching: .init(limit: nil, includeIncomingTransfers: true))
+        #expect(txs.contains { $0.payeeName == "合成切替先ストア" && $0.amountYen == 4_321 })
+        #expect(sdStore.hasPreviousProfile)
+    }
+
+    // MARK: - Item 2: Preserve & Migrate Legacy "previous" Profile
+
+    @Test func legacyPreviousProfileIsBackedUpMigratedAndRestorableAfterCutover() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Seed initial legacy household ("前の家計簿")
+        let (legacyStore, firstProfileId) = try await seedLegacyStore(in: dir)
+        _ = try await legacyStore.saveManual(.init(
+            kind: .expense,
+            amountYen: 7_777,
+            date: KMDate(rawValue: "2026-10-18"),
+            payeeName: "合成前の家計簿ショップ",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "復元対象",
+            importedId: "prev-unique-1"
+        ))
+
+        // Build a second native backup and import it into legacyStore so active.json.previous == firstProfileId
+        let otherDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: otherDir) }
+        let (otherStore, _) = try await seedLegacyStore(in: otherDir)
+        _ = try await otherStore.saveManual(.init(
+            kind: .expense,
+            amountYen: 9_999,
+            date: KMDate(rawValue: "2026-10-19"),
+            payeeName: "合成新しい家計簿ショップ",
+            categoryId: "cat-daily",
+            accountId: "acc-cash",
+            memo: "現行データ",
+            importedId: "curr-unique-1"
+        ))
+        let exportedURL = try await otherStore.exportNativeBackup()
+        defer { try? FileManager.default.removeItem(at: exportedURL) }
+        try await legacyStore.importBackup(from: exportedURL)
+
+        let pointer = try legacyStore.profile()
+        #expect(pointer.previous == firstProfileId)
+        #expect(pointer.current != firstProfileId)
+
+        // Migrate to SwiftData
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let activeStoreId, let backupDirName, let report) = outcome else {
+            Issue.record("Expected .migrated outcome")
+            return
+        }
+        #expect(report.passed)
+
+        // 1. Pre-migration backup manifest includes previous/household.sqlite
+        let manifestURL = dir
+            .appendingPathComponent(KMLegacySQLiteBackup.backupsDirectoryName, isDirectory: true)
+            .appendingPathComponent(backupDirName, isDirectory: true)
+            .appendingPathComponent(KMLegacyBackupManifest.fileName)
+        let manifest = try KMJSON.decoder().decode(KMLegacyBackupManifest.self, from: Data(contentsOf: manifestURL))
+        #expect(manifest.legacyPreviousProfileId == firstProfileId)
+        #expect(manifest.files.contains { $0.fileName == "previous/household.sqlite" })
+
+        // 2. storage-state.json records previousSwiftDataStoreId and legacyPreviousProfileId
+        let state = try #require(try KMStorageState.load(from: dir))
+        #expect(state.swiftDataStoreId == activeStoreId)
+        #expect(state.previousSwiftDataStoreId != nil)
+        #expect(state.previousSwiftDataStoreId != activeStoreId)
+        #expect(state.legacyPreviousProfileId == firstProfileId)
+
+        // 3. KMSwiftDataStore reports hasPreviousProfile == true and restores previous household cleanly
+        let sdStore = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        #expect(sdStore.hasPreviousProfile)
+        let beforeRestore = try await sdStore.transactions(matching: .init(limit: nil, includeIncomingTransfers: true))
+        #expect(beforeRestore.contains { $0.payeeName == "合成新しい家計簿ショップ" })
+        #expect(!beforeRestore.contains { $0.payeeName == "合成前の家計簿ショップ" })
+
+        try await sdStore.returnToPreviousProfile()
+        let afterRestore = try await sdStore.transactions(matching: .init(limit: nil, includeIncomingTransfers: true))
+        #expect(afterRestore.contains { $0.payeeName == "合成前の家計簿ショップ" && $0.amountYen == 7_777 })
+        #expect(!afterRestore.contains { $0.payeeName == "合成新しい家計簿ショップ" })
+
+        // Toggling back returns to the newer household
+        #expect(sdStore.hasPreviousProfile)
+        try await sdStore.returnToPreviousProfile()
+        let afterToggleBack = try await sdStore.transactions(matching: .init(limit: nil, includeIncomingTransfers: true))
+        #expect(afterToggleBack.contains { $0.payeeName == "合成新しい家計簿ショップ" })
+    }
+
+    // MARK: - Item 3: Diff-Based Persistence & Atomic Household + Local Settings Commit
+
+    @Test func diffUpdatePreservesUnchangedPersistentIdentifiersAndAppliesMinimalChanges() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected .migrated outcome")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        func fetchPersistentIds() throws -> (
+            tx: [String: PersistentIdentifier],
+            acc: [String: PersistentIdentifier],
+            meta: PersistentIdentifier?,
+            device: PersistentIdentifier?
+        ) {
+            let syncConfig = KMCloudKitGate.makeSyncConfiguration(
+                storeDirectory: storeDir,
+                role: .migrationStaging,
+                state: KMStorageState.initial(),
+                policy: .disabled
+            )
+            let localConfig = KMCloudKitGate.makeLocalConfiguration(storeDirectory: storeDir)
+            let container = try ModelContainer(for: KMSwiftDataSchema.combinedSchema, configurations: [syncConfig, localConfig])
+            let ctx = ModelContext(container)
+            let txs = try ctx.fetch(FetchDescriptor<SDTransaction>())
+            let accs = try ctx.fetch(FetchDescriptor<SDAccount>())
+            let meta = try ctx.fetch(FetchDescriptor<SDHouseholdMeta>()).first?.persistentModelID
+            let dev = try ctx.fetch(FetchDescriptor<SDLocalDeviceSettings>()).first?.persistentModelID
+            return (
+                Dictionary(uniqueKeysWithValues: txs.map { ($0.recordId, $0.persistentModelID) }),
+                Dictionary(uniqueKeysWithValues: accs.map { ($0.recordId, $0.persistentModelID) }),
+                meta,
+                dev
+            )
+        }
+
+        let before = try fetchPersistentIds()
+        let sdStore = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+
+        // Add one new transaction and edit one existing transaction while leaving others untouched
+        let added = try await sdStore.saveManual(.init(
+            kind: .expense,
+            amountYen: 550,
+            date: KMDate(rawValue: "2026-10-15"),
+            payeeName: "合成カフェ",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "コーヒー",
+            importedId: "diff-add-1"
+        ))
+
+        let afterAdd = try fetchPersistentIds()
+        #expect(afterAdd.meta == before.meta)
+        #expect(afterAdd.device == before.device)
+        for (recordId, originalPID) in before.tx {
+            #expect(afterAdd.tx[recordId] == originalPID)
+        }
+        for (recordId, originalPID) in before.acc {
+            #expect(afterAdd.acc[recordId] == originalPID)
+        }
+        #expect(afterAdd.tx[added.id] != nil)
+
+        // Delete the newly added transaction; all previously existing rows still retain their PersistentIdentifier
+        try await sdStore.deleteTransaction(id: added.id)
+        let afterDelete = try fetchPersistentIds()
+        #expect(afterDelete.tx[added.id] == nil)
+        for (recordId, originalPID) in before.tx {
+            #expect(afterDelete.tx[recordId] == originalPID)
+        }
+    }
+
+    @Test func householdAndDeviceSettingsPersistAtomicallyOnFailureAndSuccess() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        _ = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+
+        let sdStore = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let initialSettings = try await sdStore.settings()
+        let targetTheme: KMThemePreference = (initialSettings.theme == .dark) ? .light : .dark
+        let targetMasking = !initialSettings.receiptMaskingEnabled
+
+        // Inject failure right before single-context commit
+        struct SimulatedCommitFailure: Error {}
+        sdStore.beforeCommitSaveForTesting = {
+            throw SimulatedCommitFailure()
+        }
+
+        var updated = initialSettings
+        updated.theme = targetTheme
+        updated.receiptMaskingEnabled = targetMasking
+
+        #expect(throws: SimulatedCommitFailure.self) {
+            try await sdStore.saveSettings(updated)
+        }
+
+        // Reopen from disk to confirm neither household settings nor device-local settings changed
+        let reopenedAfterFailure = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let settingsAfterFailure = try await reopenedAfterFailure.settings()
+        #expect(settingsAfterFailure.theme == initialSettings.theme)
+        #expect(settingsAfterFailure.receiptMaskingEnabled == initialSettings.receiptMaskingEnabled)
+
+        // Clear failure hook and verify both persist together cleanly
+        sdStore.beforeCommitSaveForTesting = nil
+        try await sdStore.saveSettings(updated)
+        let reopenedAfterSuccess = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let settingsAfterSuccess = try await reopenedAfterSuccess.settings()
+        #expect(settingsAfterSuccess.theme == targetTheme)
+        #expect(settingsAfterSuccess.receiptMaskingEnabled == targetMasking)
+    }
+
+    // MARK: - Item 4: CloudKit Opt-In Additive Merge & Remote-Record Preservation
+
+    @Test func enablingCloudKitSyncMergesLocalRecordsWithoutDeletingOtherDeviceRecords() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Local device store (migrated from legacy SQLite)
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let localStoreId, _, _) = outcome else {
+            Issue.record("Expected .migrated outcome")
+            return
+        }
+        let localStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: localStoreId)
+
+        // Target store representing records already synced from another device
+        let remoteDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: remoteDir) }
+        let remoteSeedDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: remoteSeedDir) }
+        let (remoteSeedStore, _) = try await seedLegacyStore(in: remoteSeedDir)
+        let remoteOnlyTx = try await remoteSeedStore.saveManual(.init(
+            kind: .expense,
+            amountYen: 6_540,
+            date: KMDate(rawValue: "2026-10-22"),
+            payeeName: "合成別端末スーパー",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "別端末で追加",
+            importedId: "remote-only-1"
+        ))
+        let remoteOutcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: remoteSeedDir)
+        guard case .migrated(let remoteStoreId, _, _) = remoteOutcome else {
+            Issue.record("Expected remote seed migration to succeed")
+            return
+        }
+        let remoteStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: remoteSeedDir, storeId: remoteStoreId)
+
+        // Add a local-only transaction in localStoreDir
+        let localStore = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let localOnlyTx = try await localStore.saveManual(.init(
+            kind: .expense,
+            amountYen: 2_100,
+            date: KMDate(rawValue: "2026-10-23"),
+            payeeName: "合成ローカル端末ショップ",
+            categoryId: "cat-daily",
+            accountId: "acc-cash",
+            memo: "ローカル端末で追加",
+            importedId: "local-only-1"
+        ))
+
+        // Capture remote-only transaction PersistentIdentifier before additive merge
+        func fetchSyncTransactions(in storeDirectory: URL) throws -> [String: (amount: Int, pid: PersistentIdentifier)] {
+            let syncConfig = KMCloudKitGate.makeSyncConfiguration(
+                storeDirectory: storeDirectory,
+                role: .migrationStaging,
+                state: KMStorageState.initial(),
+                policy: .disabled
+            )
+            let container = try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
+            let rows = try ModelContext(container).fetch(FetchDescriptor<SDTransaction>())
+            return Dictionary(uniqueKeysWithValues: rows.map { ($0.recordId, ($0.amountYen, $0.persistentModelID)) })
+        }
+
+        let remoteBefore = try fetchSyncTransactions(in: remoteStoreDir)
+        let remoteOnlyPIDBefore = try #require(remoteBefore[remoteOnlyTx.id]?.pid)
+
+        // Run non-destructive additive merge twice (verifying preservation + idempotency)
+        try KMSwiftDataStore.mergeSyncRecords(from: localStoreDir, into: remoteStoreDir)
+        try KMSwiftDataStore.mergeSyncRecords(from: localStoreDir, into: remoteStoreDir)
+
+        let remoteAfter = try fetchSyncTransactions(in: remoteStoreDir)
+        #expect(remoteAfter[remoteOnlyTx.id]?.amount == 6_540)
+        #expect(remoteAfter[remoteOnlyTx.id]?.pid == remoteOnlyPIDBefore)
+        #expect(remoteAfter[localOnlyTx.id]?.amount == 2_100)
+
+        // Also verify steady-state commitWorkingCopy preserves a remote-only row injected directly into household-sync.store
+        let syncConfig = KMCloudKitGate.makeSyncConfiguration(
+            storeDirectory: localStoreDir,
+            role: .migrationStaging,
+            state: KMStorageState.initial(),
+            policy: .disabled
+        )
+        let directContainer = try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
+        let directContext = ModelContext(directContainer)
+        directContext.insert(
+            SDTransaction(
+                recordId: "ck-remote-tx-1",
+                ordinal: 999,
+                date: "2026-10-25",
+                amountYen: 3_333,
+                kindRaw: KMTransactionKind.expense.rawValue,
+                payeeName: "合成CloudKit同期店",
+                categoryName: "食費",
+                accountId: "acc-cash",
+                cleared: true,
+                excludedFromSpending: false,
+                categoryId: "cat-food",
+                memo: nil,
+                importedId: nil,
+                isSplit: false,
+                transferAccountId: nil,
+                transferId: nil,
+                splitsJSON: nil,
+                reconciled: false,
+                payeeId: nil,
+                updatedAt: Date(),
+                deletedAt: nil
+            )
+        )
+        try directContext.save()
+
+        // Local save on cached store MUST NOT delete the remote-only CloudKit row
+        _ = try await localStore.saveManual(.init(
+            kind: .expense,
+            amountYen: 440,
+            date: KMDate(rawValue: "2026-10-26"),
+            payeeName: "合成ローカル追記",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: nil,
+            importedId: "local-after-ck-1"
+        ))
+        let localAfterSave = try fetchSyncTransactions(in: localStoreDir)
+        #expect(localAfterSave["ck-remote-tx-1"]?.amount == 3_333)
+    }
+
+    // MARK: - Item 5: Fail-Closed When Migrated SwiftData Store Is Missing
+
+    @Test func missingMigratedSwiftDataStoreStopsWithErrorAndDoesNotRemigrateFromLegacySQLite() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected initial migration to succeed")
+            return
+        }
+
+        let stateBefore = try #require(try KMStorageState.load(from: dir))
+        let backupsRoot = dir.appendingPathComponent(KMLegacySQLiteBackup.backupsDirectoryName, isDirectory: true)
+        let backupsBefore = try FileManager.default.contentsOfDirectory(atPath: backupsRoot.path)
+
+        // Delete the migrated SwiftData store directory
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        try FileManager.default.removeItem(at: storeDir)
+
+        // Re-running migrateIfNeeded MUST fail closed with .migratedStoreMissing
+        do {
+            _ = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+            Issue.record("Expected .migratedStoreMissing error")
+        } catch let error as KMMigrationError {
+            #expect(error.code == .migratedStoreMissing)
+        }
+
+        // storage-state.json is unchanged, no new SwiftData store was created, and no extra backup was created
+        let stateAfter = try #require(try KMStorageState.load(from: dir))
+        #expect(stateAfter == stateBefore)
+        let swiftDataRoot = dir.appendingPathComponent(KMSwiftDataMigrator.swiftDataRootName, isDirectory: true)
+        let storeDirsAfter = (try? FileManager.default.contentsOfDirectory(atPath: swiftDataRoot.path)) ?? []
+        #expect(storeDirsAfter.isEmpty)
+        let backupsAfter = try FileManager.default.contentsOfDirectory(atPath: backupsRoot.path)
+        #expect(backupsAfter == backupsBefore)
+
+        // Opening KMSwiftDataStore directly also fails with .migratedStoreMissing
+        do {
+            _ = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+            Issue.record("Expected KMSwiftDataStore.init to fail with .migratedStoreMissing")
+        } catch let error as KMMigrationError {
+            #expect(error.code == .migratedStoreMissing)
+        }
+    }
+
+    // MARK: - Item 6: Bounded Backup Reuse & Retention Cap on Repeated Failures
+
+    @Test func repeatedFailedAttemptsWithUnchangedSourceDoNotAccumulateDuplicateBackups() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let (_, profileId) = try await seedLegacyStore(in: dir)
+        let sqliteURL = dir
+            .appendingPathComponent(profileId.uuidString, isDirectory: true)
+            .appendingPathComponent("household.sqlite")
+
+        let failingHooks = KMMigrationTestingHooks(
+            beforeAtomicSwitch: {
+                throw KMMigrationError(code: .atomicSwitchFailed, message: "simulated retry failure")
+            }
+        )
+
+        let baseTime = Date(timeIntervalSince1970: 1_797_300_000)
+        for attempt in 0..<4 {
+            #expect(throws: KMMigrationError.self) {
+                _ = try KMSwiftDataMigrator.migrateIfNeeded(
+                    baseDirectory: dir,
+                    now: baseTime.addingTimeInterval(Double(attempt) * 60),
+                    hooks: failingHooks
+                )
+            }
+        }
+
+        // Unchanged source MUST reuse the single verified backup directory
+        let backupsRoot = dir.appendingPathComponent(KMLegacySQLiteBackup.backupsDirectoryName, isDirectory: true)
+        let afterSameSource = try FileManager.default.contentsOfDirectory(atPath: backupsRoot.path)
+        #expect(afterSameSource.count == 1)
+
+        // Even across many distinct source mutations + failures, retained backups stay bounded
+        for mutation in 1...6 {
+            let db = try KMSQLite(url: sqliteURL)
+            try db.execute("UPDATE control SET revision = revision + 1 WHERE id = 1;")
+            #expect(throws: KMMigrationError.self) {
+                _ = try KMSwiftDataMigrator.migrateIfNeeded(
+                    baseDirectory: dir,
+                    now: baseTime.addingTimeInterval(Double(10 + mutation) * 60),
+                    hooks: failingHooks
+                )
+            }
+        }
+
+        let afterMutations = try FileManager.default.contentsOfDirectory(atPath: backupsRoot.path)
+        #expect(afterMutations.count <= KMLegacySQLiteBackup.defaultMaxRetainedBackups)
+        #expect(afterMutations.count >= 1)
     }
 }

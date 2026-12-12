@@ -33,6 +33,7 @@ enum KMSwiftDataSchema {
 
     static var syncSchema: Schema { Schema(syncModels) }
     static var localSchema: Schema { Schema(localModels) }
+    static var combinedSchema: Schema { Schema(syncModels + localModels) }
 
     static let syncStoreFileName = "household-sync.store"
     static let localStoreFileName = "household-local.store"
