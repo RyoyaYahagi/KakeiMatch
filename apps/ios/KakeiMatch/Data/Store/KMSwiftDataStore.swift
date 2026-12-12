@@ -1347,7 +1347,7 @@ import SwiftData
         let sdRuns = deduplicated(
             try context.fetch(FetchDescriptor<SDReconciliationRun>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            updatedAt: \.createdAt
         )
         let runs = try sdRuns.map { try decoder.decode(KMReconciliationRun.self, from: $0.payloadJSON) }
 
@@ -1511,7 +1511,7 @@ import SwiftData
             transactions: Set(base.transactions.map(\.id)).subtracting(next.transactions.map(\.id)),
             receipts: Set(base.receipts.map(\.id)).subtracting(next.receipts.map(\.id)),
             receiptDrafts: Set(base.receiptDrafts.keys).subtracting(next.receiptDrafts.keys),
-            imports: Set(base.imports.map(\.value.id)).subtracting(next.imports.map(\.value.id)),
+            imports: Set(base.imports.map(\.id)).subtracting(next.imports.map(\.id)),
             statements: Set(base.statements.map(\.id)).subtracting(next.statements.map(\.id)),
             runs: Set(base.runs.map(\.id)).subtracting(next.runs.map(\.id)),
             resolutions: Set(base.resolutions.map(\.id)).subtracting(next.resolutions.map(\.id)),
