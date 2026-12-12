@@ -130,7 +130,7 @@ final class KMBackupModel {
     }
 
     /// Counts the profile that is now active. A transfer is stored as two rows, so only its outflow side counts.
-    private func summarizeRestored(_ store: KMSQLiteStore) async -> String? {
+    private func summarizeRestored(_ store: any KMHouseholdBackupStore) async -> String? {
         guard let rows = try? await store.transactions(matching: .init(limit: nil)),
               let receipts = try? await store.receipts() else { return nil }
         let records = rows.filter { $0.kind != .transfer || $0.amountYen < 0 }
@@ -139,7 +139,6 @@ final class KMBackupModel {
     }
 
     private func hasPreviousProfile(_ repositories: KMRepositories) -> Bool {
-        guard let store = repositories.localStore, let pointer = try? store.profile() else { return false }
-        return pointer.previous != nil
+        repositories.localStore?.hasPreviousProfile ?? false
     }
 }

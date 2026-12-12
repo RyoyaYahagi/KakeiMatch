@@ -19,7 +19,7 @@ import SwiftUI
     let referenceDate: Date
     let fixtureName: String?
     /// Backup UI/sync coordinator uses the same profile boundary, not an independent database.
-    let localStore: KMSQLiteStore?
+    let localStore: (any KMHouseholdBackupStore)?
     private let clock: () -> Date
 
     /// Live current instant in production so day/month rollovers stay accurate, or `referenceDate` in fixture runs.
@@ -29,7 +29,7 @@ import SwiftUI
          payees: any PayeeRepository, receipts: any ReceiptRepository, statements: any StatementRepository,
          reconciliation: any ReconciliationRepository, budgets: any BudgetRepository, recurring: any RecurringRepository,
          payroll: any PayrollRepository, categoryLearning: any CategoryLearningRepository, settings: any SettingsRepository,
-         referenceDate: Date = Date(), fixtureName: String? = nil, localStore: KMSQLiteStore? = nil,
+         referenceDate: Date = Date(), fixtureName: String? = nil, localStore: (any KMHouseholdBackupStore)? = nil,
          clock: @escaping () -> Date = Date.init) {
         self.transactions = transactions; self.accounts = accounts; self.categories = categories; self.payees = payees
         self.receipts = receipts; self.statements = statements; self.reconciliation = reconciliation
@@ -38,7 +38,7 @@ import SwiftUI
         self.referenceDate = referenceDate; self.fixtureName = fixtureName; self.localStore = localStore
         self.clock = clock
     }
-    convenience init(persistent store: KMSQLiteStore, clock: @escaping () -> Date = Date.init) {
+    convenience init(persistent store: any KMHouseholdBackupStore, clock: @escaping () -> Date = Date.init) {
         self.init(transactions: store, accounts: store, categories: store, payees: store, receipts: store, statements: store,
             reconciliation: store, budgets: store, recurring: store, payroll: store, categoryLearning: store, settings: store,
             localStore: store, clock: clock)
