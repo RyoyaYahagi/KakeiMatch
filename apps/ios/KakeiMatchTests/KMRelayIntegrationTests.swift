@@ -118,6 +118,14 @@ struct KMRelayIntegrationTests {
         )
     }
 
+    private func makePendingItem(_ envelope: KMRelayCommandEnvelope) -> KMRelayPendingItem {
+        KMRelayPendingItem(
+            envelope: envelope,
+            expiresAt: "2099-12-19T10:00:00+09:00",
+            state: .pendingApproval
+        )
+    }
+
     // MARK: - 1. transaction.add: expense, K5 nil payeeName/categoryId, RYW, closed account CONFLICT
 
     @Test func transactionAddSupportsK5NilFieldsAndRejectsClosedAccount() async throws {
@@ -143,7 +151,7 @@ struct KMRelayIntegrationTests {
         )
         let res = await applier.apply(env)
         #expect(res.status == .applied)
-        #expect(res.transaction?.amountYen == -850)
+        #expect(res.transaction?.amountYen == 850)
         #expect(res.transaction?.payeeName == nil)
         #expect(res.transaction?.categoryId == nil)
 
@@ -160,8 +168,7 @@ struct KMRelayIntegrationTests {
             ]
         )
         let closedRes = await applier.apply(closedEnv)
-        #expect(closedRes.status == .failed)
-        #expect(closedRes.errorCode == .conflict)
+        #expect(closedRes.error?.code == .CONFLICT)
     }
 
     // MARK: - 2. Transfer 2-row expansion (<key>:out / <key>:in) & K6 excludedFromSpending constraint
@@ -190,7 +197,7 @@ struct KMRelayIntegrationTests {
         )
         let res = await applier.apply(transferEnv)
         #expect(res.status == .applied)
-        #expect(res.transaction?.amountYen == -30000)
+        #expect(res.transaction?.amountYen == 30000)
 
         let allTxs = try await repos.transactions.transactions(matching: KMTransactionQuery(limit: nil, includeIncomingTransfers: true))
         #expect(allTxs.count == 2)
@@ -215,8 +222,7 @@ struct KMRelayIntegrationTests {
             ]
         )
         let k6Res = await applier.apply(badK6)
-        #expect(k6Res.status == .failed)
-        #expect(k6Res.errorCode == .invalidArgument)
+        #expect(k6Res.error?.code == .INVALID_ARGUMENT)
     }
 
     // MARK: - 3. Splits 5 Rules
@@ -248,7 +254,7 @@ struct KMRelayIntegrationTests {
         )
         let okRes = await applier.apply(validSplits)
         #expect(okRes.status == .applied)
-        #expect(okRes.transaction?.splits.count == 2)
+        #expect(okRes.transaction?.splits?.count == 2)
 
         // Rule: sum mismatch -> INVALID_ARGUMENT
         let mismatchSplits = makeEnvelope(
@@ -267,7 +273,7 @@ struct KMRelayIntegrationTests {
             ]
         )
         let sumRes = await applier.apply(mismatchSplits)
-        #expect(sumRes.status == .failed && sumRes.errorCode == .invalidArgument)
+        #expect(sumRes.error?.code == .INVALID_ARGUMENT)
 
         // Rule: top-level categoryId forbidden when splits present
         let topCatSplits = makeEnvelope(
@@ -286,7 +292,7 @@ struct KMRelayIntegrationTests {
             ]
         )
         let topCatRes = await applier.apply(topCatSplits)
-        #expect(topCatRes.status == .failed && topCatRes.errorCode == .invalidArgument)
+        #expect(topCatRes.error?.code == .INVALID_ARGUMENT)
 
         // Rule: splits forbidden on transfer
         let transferSplits = makeEnvelope(
@@ -305,7 +311,7 @@ struct KMRelayIntegrationTests {
             ]
         )
         let trSplitRes = await applier.apply(transferSplits)
-        #expect(trSplitRes.status == .failed && trSplitRes.errorCode == .invalidArgument)
+        #expect(trSplitRes.error?.code == .INVALID_ARGUMENT)
     }
 
     // MARK: - 4. K7 Duplicate Warning & K8/C-12 Idempotency Even After Deletion
@@ -345,7 +351,7 @@ struct KMRelayIntegrationTests {
         )
         let secondRes = await applier.apply(secondEnv)
         #expect(secondRes.status == .applied)
-        #expect(secondRes.warnings?.contains { $0.code == "POSSIBLE_DUPLICATE" } == true)
+        #expect(secondRes.warnings.contains { $0.code == .POSSIBLE_DUPLICATE })
 
         // Delete the first transaction (30-day trash)
         let delEnv = makeEnvelope(
@@ -361,6 +367,7 @@ struct KMRelayIntegrationTests {
         // C-12: Replaying idem-dup-1 with same payload after deletion still returns cached result without recreating
         let replayRes = await applier.apply(firstEnv)
         #expect(replayRes.status == .applied)
+        #expect(replayRes.idempotentReplay == true)
         #expect(replayRes.transaction?.id == createdId)
 
         // C-12: Replaying idem-dup-1 with different payload returns IDEMPOTENCY_CONFLICT
@@ -373,8 +380,7 @@ struct KMRelayIntegrationTests {
             payload: modifiedPayload
         )
         let conflictRes = await applier.apply(conflictEnv)
-        #expect(conflictRes.status == .failed)
-        #expect(conflictRes.errorCode == .idempotencyConflict)
+        #expect(conflictRes.error?.code == .IDEMPOTENCY_CONFLICT)
 
         // Restore from 30-day trash
         let trashEntryId = try #require(trash.entries.first?.id)
@@ -428,7 +434,7 @@ struct KMRelayIntegrationTests {
                 "accountId": .string("cash"),
             ]
         )
-        api.pendingCommands = [KMRelayPendingItem(envelope: pendingEnv)]
+        api.pendingCommands = [makePendingItem(pendingEnv)]
 
         await coordinator.refreshPendingCommands(repositories: repos)
         #expect(coordinator.pendingItems.count == 1)
@@ -447,7 +453,7 @@ struct KMRelayIntegrationTests {
             idempotencyKey: "idem-kill-1",
             payload: pendingEnv.payload
         )
-        api.pendingCommands = [KMRelayPendingItem(envelope: killEnv)]
+        api.pendingCommands = [makePendingItem(killEnv)]
         await coordinator.activateKillSwitchAndDenyAllPending()
         #expect(perms.killSwitchEnabled == true)
         #expect(api.killSwitchCalls.last == true)

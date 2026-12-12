@@ -287,8 +287,8 @@ struct KMRelayCoreTests {
             categories: categories
         )
         #expect(addDiff.splits.count == 2)
-        #expect(addDiff.duplicateWarning?.code == "POSSIBLE_DUPLICATE")
-        #expect(addDiff.duplicateWarning?.candidateTransactionIds == ["tx-exist"])
+        #expect(addDiff.duplicateWarning?.code == .POSSIBLE_DUPLICATE)
+        #expect(addDiff.duplicateWarning?.details?.matchedTransactionIds == ["tx-exist"])
 
         // 2) transaction.update shows before -> after
         let updateEnvelope = KMRelayCommandEnvelope(
