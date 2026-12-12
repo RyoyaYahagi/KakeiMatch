@@ -13,6 +13,10 @@ import Foundation
     func saveManual(_ input: KMManualTransactionInput, id: String?) async throws -> KMTransaction
     func saveTransfer(_ input: KMTransferInput, id: String?) async throws -> KMTransaction
     func importExternalTransaction(_ input: KMExternalTransactionInput) async throws -> KMExternalTransactionResult
+    /// K5: Relay-dedicated write path accepting nil payeeName/categoryId without empty-string fallback.
+    func saveRelayTransactions(_ rows: [KMTransaction], payees: [KMPayee]) async throws -> KMTransaction
+    /// Restores soft-deleted relay transactions from the 30-day trash store.
+    func restoreRelayTransactions(_ rows: [KMTransaction]) async throws
     func setSpendingExclusion(id: String, excluded: Bool) async throws
     func deleteTransaction(id: String) async throws
     /// Expected rows are the root + peer (splits are nested). Stale snapshots are rejected before deletion.
@@ -30,6 +34,12 @@ extension TransactionRepository {
         return result
     }
     func importExternalTransaction(_ input: KMExternalTransactionInput) async throws -> KMExternalTransactionResult { throw KMDataError.unsupported("外部取引の登録に対応していません。") }
+    func saveRelayTransactions(_ rows: [KMTransaction], payees: [KMPayee]) async throws -> KMTransaction {
+        throw KMDataError.unsupported("リレー経由の取引登録に対応していません。")
+    }
+    func restoreRelayTransactions(_ rows: [KMTransaction]) async throws {
+        throw KMDataError.unsupported("リレーゴミ箱からの復元に対応していません。")
+    }
     func deleteTransaction(id: String, expected: [KMTransaction]?, at timestamp: Date) async throws -> KMTransactionDeletion {
         throw KMDataError.unsupported("この保存先は削除の取り消しに対応していません。")
     }

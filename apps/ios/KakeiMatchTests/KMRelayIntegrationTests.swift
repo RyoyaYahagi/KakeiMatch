@@ -1,0 +1,448 @@
+import Foundation
+import Testing
+@testable import KakeiMatch
+
+// MARK: - Test Doubles
+
+private final class InMemoryRelaySecrets: KMRelaySecretStorage, @unchecked Sendable {
+    private var storage: [KMRelaySecretKey: String] = [:]
+
+    func read(_ key: KMRelaySecretKey) -> String? { storage[key] }
+    func save(_ value: String, for key: KMRelaySecretKey) throws { storage[key] = value }
+    func delete(_ key: KMRelaySecretKey) throws { storage.removeValue(forKey: key) }
+}
+
+private final class MockRelayBiometric: KMRelayBiometricAuthenticating, @unchecked Sendable {
+    var shouldSucceed = true
+    var callCount = 0
+
+    func authenticate(reason: String) async -> Bool {
+        callCount += 1
+        return shouldSucceed
+    }
+}
+
+private final class MockRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
+    var pendingCommands: [KMRelayPendingItem] = []
+    var submittedResults: [KMRelayCommandResult] = []
+    var pushedSnapshots: [Data] = []
+    var deleteRelayDataCallCount = 0
+    var killSwitchCalls: [Bool] = []
+    var syncPermissionsCalls: [(consent: Bool, killSwitch: Bool, permissions: [String: String])] = []
+
+    func checkDiagnostics(baseURL: URL, authToken: String?) async throws -> KMRelayDiagnosticsResponse {
+        KMRelayDiagnosticsResponse(ok: true, version: "1.0.0", snapshotCached: !pushedSnapshots.isEmpty)
+    }
+
+    func redeemPairing(
+        baseURL: URL,
+        token: String,
+        enableConsent: Bool,
+        authToken: String?
+    ) async throws -> KMRelayPairingRedeemResponse {
+        KMRelayPairingRedeemResponse(ok: true, tokenId: "tid-1", authToken: "auth-1", consentEnabled: enableConsent)
+    }
+
+    func syncPermissions(
+        baseURL: URL,
+        authToken: String?,
+        consentEnabled: Bool,
+        killSwitch: Bool,
+        permissions: [String: String]
+    ) async throws {
+        syncPermissionsCalls.append((consentEnabled, killSwitch, permissions))
+    }
+
+    func setKillSwitch(baseURL: URL, authToken: String?, enabled: Bool) async throws {
+        killSwitchCalls.append(enabled)
+    }
+
+    func pushSnapshot(baseURL: URL, authToken: String?, data: Data) async throws {
+        pushedSnapshots.append(data)
+    }
+
+    func fetchPendingCommands(baseURL: URL, authToken: String?) async throws -> [KMRelayPendingItem] {
+        pendingCommands
+    }
+
+    func submitCommandResult(baseURL: URL, authToken: String?, result: KMRelayCommandResult) async throws {
+        submittedResults.append(result)
+    }
+
+    func submitBatchResults(baseURL: URL, authToken: String?, results: [KMRelayCommandResult]) async throws {
+        submittedResults.append(contentsOf: results)
+    }
+
+    func deleteRelayData(baseURL: URL, authToken: String?) async throws {
+        deleteRelayDataCallCount += 1
+    }
+}
+
+@MainActor
+struct KMRelayIntegrationTests {
+    private func makeIsolatedDefaults() -> (UserDefaults, String) {
+        let suiteName = "jp.kakeimatch.relay.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        return (defaults, suiteName)
+    }
+
+    private func makeRepositories() -> KMRepositories {
+        let store = KMInMemoryStore(
+            accounts: [
+                KMAccount(id: "cash", name: "現金", type: .cash, offbudget: false, closed: false, balanceYen: 10000),
+                KMAccount(id: "bank", name: "銀行", type: .bank, offbudget: false, closed: false, balanceYen: 100000),
+                KMAccount(id: "closed-card", name: "解約カード", type: .creditCard, offbudget: false, closed: true, balanceYen: 0),
+            ],
+            categories: [
+                KMCategory(id: "food", name: "食費", groupId: "living", groupName: "生活費", isIncome: false, hidden: false),
+                KMCategory(id: "daily", name: "日用品", groupId: "living", groupName: "生活費", isIncome: false, hidden: false),
+                KMCategory(id: "salary", name: "給与", groupId: "income", groupName: "収入", isIncome: true, hidden: false),
+            ]
+        )
+        return KMRepositories(inMemory: store)
+    }
+
+    // MARK: - 1. transaction.add: expense, K5 nil payeeName/categoryId, RYW, closed account CONFLICT
+
+    @Test func transactionAddSupportsK5NilFieldsAndRejectsClosedAccount() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let repos = makeRepositories()
+        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
+        let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
+
+        // K5: payeeName=nil and categoryId=nil allowed
+        let env = KMRelayCommandEnvelope(
+            commandId: "cmd-k5",
+            type: "transaction.add",
+            idempotencyKey: "idem-k5",
+            payload: [
+                "type": .string("expense"),
+                "date": .string("2026-12-10"),
+                "amountYen": .int(850),
+                "accountId": .string("cash"),
+            ]
+        )
+        let res = await applier.apply(env)
+        #expect(res.status == .applied)
+        #expect(res.transaction?.amountYen == -850)
+        #expect(res.transaction?.payeeName == nil)
+        #expect(res.transaction?.categoryId == nil)
+
+        // Closed account returns CONFLICT
+        let closedEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-closed",
+            type: "transaction.add",
+            idempotencyKey: "idem-closed",
+            payload: [
+                "type": .string("expense"),
+                "date": .string("2026-12-10"),
+                "amountYen": .int(500),
+                "accountId": .string("closed-card"),
+            ]
+        )
+        let closedRes = await applier.apply(closedEnv)
+        #expect(closedRes.status == .failed)
+        #expect(closedRes.errorCode == .conflict)
+    }
+
+    // MARK: - 2. Transfer 2-row expansion (<key>:out / <key>:in) & K6 excludedFromSpending constraint
+
+    @Test func transactionAddTransferExpandsTwoRowsAndEnforcesK6Constraint() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let repos = makeRepositories()
+        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
+        let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
+
+        let transferEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-tr",
+            type: "transaction.add",
+            idempotencyKey: "idem-tr-1",
+            payload: [
+                "type": .string("transfer"),
+                "date": .string("2026-12-11"),
+                "amountYen": .int(30000),
+                "accountId": .string("bank"),
+                "transferAccountId": .string("cash"),
+                "memo": .string("ATM 引き出し"),
+            ]
+        )
+        let res = await applier.apply(transferEnv)
+        #expect(res.status == .applied)
+        #expect(res.transaction?.amountYen == -30000)
+
+        let allTxs = try await repos.transactions.transactions(matching: KMTransactionQuery(limit: nil, includeIncomingTransfers: true))
+        #expect(allTxs.count == 2)
+        let outRow = try #require(allTxs.first { $0.importedId == "idem-tr-1:out" })
+        let inRow = try #require(allTxs.first { $0.importedId == "idem-tr-1:in" })
+        #expect(outRow.amountYen == -30000)
+        #expect(inRow.amountYen == 30000)
+        #expect(outRow.transferId != nil && outRow.transferId == inRow.transferId)
+
+        // K6: excludedFromSpending=true on transfer is INVALID_ARGUMENT
+        let badK6 = KMRelayCommandEnvelope(
+            commandId: "cmd-tr-k6",
+            type: "transaction.add",
+            idempotencyKey: "idem-tr-k6",
+            payload: [
+                "type": .string("transfer"),
+                "date": .string("2026-12-11"),
+                "amountYen": .int(1000),
+                "accountId": .string("bank"),
+                "transferAccountId": .string("cash"),
+                "excludedFromSpending": .bool(true),
+            ]
+        )
+        let k6Res = await applier.apply(badK6)
+        #expect(k6Res.status == .failed)
+        #expect(k6Res.errorCode == .invalidArgument)
+    }
+
+    // MARK: - 3. Splits 5 Rules
+
+    @Test func transactionAddEnforcesSplits5Rules() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let repos = makeRepositories()
+        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
+        let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
+
+        // Valid splits (sum matches amountYen, no top-level categoryId)
+        let validSplits = KMRelayCommandEnvelope(
+            commandId: "cmd-sp-ok",
+            type: "transaction.add",
+            idempotencyKey: "idem-sp-ok",
+            payload: [
+                "type": .string("expense"),
+                "date": .string("2026-12-12"),
+                "amountYen": .int(1500),
+                "accountId": .string("cash"),
+                "splits": .array([
+                    .object(["amountYen": .int(1000), "categoryId": .string("food")]),
+                    .object(["amountYen": .int(500), "categoryId": .string("daily")]),
+                ]),
+            ]
+        )
+        let okRes = await applier.apply(validSplits)
+        #expect(okRes.status == .applied)
+        #expect(okRes.transaction?.splits.count == 2)
+
+        // Rule: sum mismatch -> INVALID_ARGUMENT
+        let mismatchSplits = KMRelayCommandEnvelope(
+            commandId: "cmd-sp-bad-sum",
+            type: "transaction.add",
+            idempotencyKey: "idem-sp-bad-sum",
+            payload: [
+                "type": .string("expense"),
+                "date": .string("2026-12-12"),
+                "amountYen": .int(1500),
+                "accountId": .string("cash"),
+                "splits": .array([
+                    .object(["amountYen": .int(1000), "categoryId": .string("food")]),
+                    .object(["amountYen": .int(400), "categoryId": .string("daily")]),
+                ]),
+            ]
+        )
+        let sumRes = await applier.apply(mismatchSplits)
+        #expect(sumRes.status == .failed && sumRes.errorCode == .invalidArgument)
+
+        // Rule: top-level categoryId forbidden when splits present
+        let topCatSplits = KMRelayCommandEnvelope(
+            commandId: "cmd-sp-bad-cat",
+            type: "transaction.add",
+            idempotencyKey: "idem-sp-bad-cat",
+            payload: [
+                "type": .string("expense"),
+                "date": .string("2026-12-12"),
+                "amountYen": .int(1000),
+                "accountId": .string("cash"),
+                "categoryId": .string("food"),
+                "splits": .array([
+                    .object(["amountYen": .int(1000), "categoryId": .string("food")]),
+                ]),
+            ]
+        )
+        let topCatRes = await applier.apply(topCatSplits)
+        #expect(topCatRes.status == .failed && topCatRes.errorCode == .invalidArgument)
+
+        // Rule: splits forbidden on transfer
+        let transferSplits = KMRelayCommandEnvelope(
+            commandId: "cmd-sp-bad-tr",
+            type: "transaction.add",
+            idempotencyKey: "idem-sp-bad-tr",
+            payload: [
+                "type": .string("transfer"),
+                "date": .string("2026-12-12"),
+                "amountYen": .int(1000),
+                "accountId": .string("bank"),
+                "transferAccountId": .string("cash"),
+                "splits": .array([
+                    .object(["amountYen": .int(1000), "categoryId": .string("food")]),
+                ]),
+            ]
+        )
+        let trSplitRes = await applier.apply(transferSplits)
+        #expect(trSplitRes.status == .failed && trSplitRes.errorCode == .invalidArgument)
+    }
+
+    // MARK: - 4. K7 Duplicate Warning & K8/C-12 Idempotency Even After Deletion
+
+    @Test func duplicateWarningAndIdempotencySurviveTransactionDeletion() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let repos = makeRepositories()
+        let idempotency = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
+        let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
+
+        let firstEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-1",
+            type: "transaction.add",
+            idempotencyKey: "idem-dup-1",
+            payload: [
+                "type": .string("expense"),
+                "date": .string("2026-12-12"),
+                "amountYen": .int(2200),
+                "accountId": .string("cash"),
+                "payeeName": .string("カフェB"),
+                "categoryId": .string("food"),
+            ]
+        )
+        let firstRes = await applier.apply(firstEnv)
+        #expect(firstRes.status == .applied)
+        let createdId = try #require(firstRes.transaction?.id)
+
+        // K7: Same date/amount/account/payee with different idempotencyKey succeeds with POSSIBLE_DUPLICATE warning
+        let secondEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-2",
+            type: "transaction.add",
+            idempotencyKey: "idem-dup-2",
+            payload: firstEnv.payload
+        )
+        let secondRes = await applier.apply(secondEnv)
+        #expect(secondRes.status == .applied)
+        #expect(secondRes.warnings?.contains { $0.code == "POSSIBLE_DUPLICATE" } == true)
+
+        // Delete the first transaction (30-day trash)
+        let delEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-del-1",
+            type: "transaction.delete",
+            idempotencyKey: "idem-del-1",
+            payload: ["transactionId": .string(createdId)]
+        )
+        let delRes = await applier.apply(delEnv)
+        #expect(delRes.status == .applied)
+        #expect(trash.entries.count == 1)
+
+        // C-12: Replaying idem-dup-1 with same payload after deletion still returns cached result without recreating
+        let replayRes = await applier.apply(firstEnv)
+        #expect(replayRes.status == .applied)
+        #expect(replayRes.transaction?.id == createdId)
+
+        // C-12: Replaying idem-dup-1 with different payload returns IDEMPOTENCY_CONFLICT
+        var modifiedPayload = firstEnv.payload
+        modifiedPayload["amountYen"] = .int(9999)
+        let conflictEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-conflict",
+            type: "transaction.add",
+            idempotencyKey: "idem-dup-1",
+            payload: modifiedPayload
+        )
+        let conflictRes = await applier.apply(conflictEnv)
+        #expect(conflictRes.status == .failed)
+        #expect(conflictRes.errorCode == .idempotencyConflict)
+
+        // Restore from 30-day trash
+        let trashEntryId = try #require(trash.entries.first?.id)
+        let restored = try await trash.restore(entryId: trashEntryId, repositories: repos)
+        #expect(restored == true)
+        #expect(trash.entries.isEmpty)
+    }
+
+    // MARK: - 5. Coordinator: Face ID Batch Approval, Kill Switch Batch Deny, Consent Revocation
+
+    @Test func coordinatorHandlesBatchApproveKillSwitchAndConsentRevocation() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let secrets = InMemoryRelaySecrets()
+        let config = KMRelayConfigurationStore(userDefaults: defaults, secrets: secrets, keyPrefix: "cfg.\(suite)")
+        config.relayBaseURLString = "https://relay.example.com"
+        config.isPaired = true
+        config.saveAuthToken("secret-token")
+
+        let perms = KMRelayPermissionStore(userDefaults: defaults, keyPrefix: "perm.\(suite)")
+        perms.grantConsent()
+        perms.setLevel(.approvalRequired, for: .transactionAdd)
+
+        let api = MockRelayAPIClient()
+        let bio = MockRelayBiometric()
+        let idem = KMRelayIdempotencyStore(userDefaults: defaults, keyPrefix: "idem.\(suite)")
+        let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
+        let audit = KMRelayAuditLogStore(userDefaults: defaults, keyPrefix: "audit.\(suite)")
+        let pusher = KMRelaySnapshotPusher(apiClient: api, permissionStore: perms, configStore: config)
+        let coordinator = KMRelayApprovalCoordinator(
+            apiClient: api,
+            permissionStore: perms,
+            configStore: config,
+            snapshotPusher: pusher,
+            idempotencyStore: idem,
+            trashService: trash,
+            auditLog: audit,
+            biometricAuth: bio
+        )
+
+        let repos = makeRepositories()
+        let pendingEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-batch-1",
+            type: "transaction.add",
+            idempotencyKey: "idem-batch-1",
+            payload: [
+                "type": .string("expense"),
+                "date": .string("2026-12-12"),
+                "amountYen": .int(500),
+                "accountId": .string("cash"),
+            ]
+        )
+        api.pendingCommands = [KMRelayPendingItem(envelope: pendingEnv)]
+
+        await coordinator.refreshPendingCommands(repositories: repos)
+        #expect(coordinator.pendingItems.count == 1)
+
+        // Batch approve invokes Face ID once and applies command
+        let approved = await coordinator.approveBatch(commandIds: ["cmd-batch-1"], repositories: repos)
+        #expect(approved == true)
+        #expect(bio.callCount == 1)
+        #expect(coordinator.pendingItems.isEmpty)
+        #expect(api.submittedResults.last?.status == .applied)
+
+        // Kill switch denies all pending commands immediately
+        let killEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-kill-1",
+            type: "transaction.add",
+            idempotencyKey: "idem-kill-1",
+            payload: pendingEnv.payload
+        )
+        api.pendingCommands = [KMRelayPendingItem(envelope: killEnv)]
+        await coordinator.activateKillSwitchAndDenyAllPending()
+        #expect(perms.killSwitchEnabled == true)
+        #expect(api.killSwitchCalls.last == true)
+        #expect(api.submittedResults.contains { $0.commandId == "cmd-kill-1" && $0.status == .denied })
+
+        // Consent revocation calls DELETE relay-data and resets all 13 capabilities to denied
+        await coordinator.revokeConsentAndDeleteRelayData()
+        #expect(perms.consentEnabled == false)
+        #expect(api.deleteRelayDataCallCount == 1)
+        for cap in KMRelayCapability.allCases {
+            #expect(perms.level(for: cap) == .denied)
+        }
+    }
+}

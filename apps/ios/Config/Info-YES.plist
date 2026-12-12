@@ -8,5 +8,22 @@
 	<string>$(KM_BUILD_FLAVOR)</string>
 	<key>KMStoreKitSandboxUI</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>jp.kakeimatch.ios.relay</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>kakeimatch</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

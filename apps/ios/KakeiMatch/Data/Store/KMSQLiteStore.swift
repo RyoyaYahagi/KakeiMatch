@@ -50,6 +50,8 @@ import Foundation
     var cachedImageByteCountForTesting: Int { cachedStore?.imageValues.values.reduce(0) { $0 + $1.count } ?? 0 }
     /// Number of SQLite connections opened by this store; a test pins that read-only lookups reuse `cachedDatabase`.
     private(set) var databaseOpenCountForTesting = 0
+    /// Invoked after a write transaction commits and the store lock is released (used for relay snapshot auto-push).
+    var onWriteCommitted: (@MainActor () -> Void)?
     func profile() throws -> ProfilePointer { try KMJSON.decoder().decode(ProfilePointer.self, from: Data(contentsOf: pointerURL)) }
     private func profileDirectory(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString, isDirectory: true) }
     private func publish(_ pointer: ProfilePointer) throws {
@@ -95,7 +97,7 @@ import Foundation
         return (db, store, revision)
     }
     private func access<T>(_ writing: Bool = false, _ action: (KMInMemoryStore) async throws -> T) async throws -> T {
-        try await serialized {
+        let value: T = try await serialized {
             let profileId = try profile().current
             let (db, base, revision) = try cachedSnapshot(profileId: profileId)
             // Reads get their own copy too: a repository method can never leak a mutation into the
@@ -113,6 +115,10 @@ import Foundation
             }
             return value
         }
+        if writing {
+            onWriteCommitted?()
+        }
+        return value
     }
     /// No merging: validate into a new profile, verify persisted bytes, then atomically replace one pointer.
     /// Both the old profile and its credentials-independent household remain available for undo.
@@ -357,6 +363,12 @@ import Foundation
     }
     func importExternalTransaction(_ input: KMExternalTransactionInput) async throws -> KMExternalTransactionResult {
         try await access(true) { try await $0.importExternalTransaction(input) }
+    }
+    func saveRelayTransactions(_ rows: [KMTransaction], payees: [KMPayee]) async throws -> KMTransaction {
+        try await access(true) { try await $0.saveRelayTransactions(rows, payees: payees) }
+    }
+    func restoreRelayTransactions(_ rows: [KMTransaction]) async throws {
+        try await access(true) { try await $0.restoreRelayTransactions(rows) }
     }
     func accounts(asOf date: KMDate, includeClosed: Bool = true) async throws -> [KMAccount] {
         try await access { try await $0.accounts(asOf: date, includeClosed: includeClosed) }

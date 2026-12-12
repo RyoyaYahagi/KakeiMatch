@@ -61,6 +61,28 @@ import Foundation
         commitPayee(resolved); replace([row])
         return .init(transaction: row, alreadyExisted: false)
     }
+    /// K5: Relay-dedicated write path accepting nil payeeName and nil categoryId without fallback.
+    func saveRelayTransactions(_ rows: [KMTransaction], payees: [KMPayee]) async throws -> KMTransaction {
+        guard let primary = rows.first else {
+            throw KMDataError.invalidData("保存する取引が空です。")
+        }
+        for payee in payees {
+            commitPayee(payee)
+        }
+        replace(rows)
+        return primary
+    }
+    /// Restores transactions previously moved to the 30-day relay trash.
+    func restoreRelayTransactions(_ rows: [KMTransaction]) async throws {
+        guard !rows.isEmpty else { return }
+        let existingIds = Set(transactionValues.map(\.id))
+        for row in rows {
+            if existingIds.contains(row.id) {
+                throw KMDataError.invalidData("同じIDの取引が既に存在するため復元できません。")
+            }
+        }
+        replace(rows)
+    }
     func applyReconciliationUpdate(id: String, amountYen: Int?, cleared: Bool, at timestamp: Date) throws {
         guard let index = transactionValues.firstIndex(where: { $0.id == id }) else { throw KMReconciliationError("record_unavailable") }
         let old = transactionValues[index]

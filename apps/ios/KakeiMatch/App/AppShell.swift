@@ -26,6 +26,7 @@ struct AppShell: View {
     @State private var recordedInitialDiagnostic = false
     @State private var aiConsent = KMNativeAIConsent.shared
     @State private var aiUsage = KMNativeAuthModel()
+    @State private var relayCoordinator = KMRelayApprovalCoordinator.shared
 
     var body: some View {
         ZStack {
@@ -231,7 +232,24 @@ struct AppShell: View {
                 Task {
                     await runRecurringCatchUp()
                     await refreshReviewCount()
+                    if let repositories {
+                        await relayCoordinator.refreshPendingCommands(repositories: repositories)
+                    }
                 }
+            }
+        }
+        .sheet(isPresented: $relayCoordinator.isApprovalSheetPresented) {
+            KMRelayApprovalSheet(coordinator: relayCoordinator)
+        }
+        .sheet(isPresented: $relayCoordinator.isSetupWizardPresented) {
+            NavigationStack {
+                ScrollView {
+                    KMRelaySetupWizardView(onBack: {
+                        relayCoordinator.isSetupWizardPresented = false
+                    })
+                    .padding(KMSpacing.space4)
+                }
+                .background(KMColor.bg)
             }
         }
         .task {
@@ -243,9 +261,23 @@ struct AppShell: View {
                 KMContactDiagnosticRecorder.shared.recordAction(.navigateHome, screen: .home)
                 KMContactDiagnosticRecorder.shared.recordScreen(.home)
             }
+            relayCoordinator.onDataApplied = {
+                homeRevision += 1
+                recordsRefreshToken += 1
+            }
+            if let repositories {
+                repositories.localStore?.onWriteCommitted = { [repositories] in
+                    Task {
+                        _ = await KMRelaySnapshotPusher.shared.pushIfNeeded(repositories: repositories)
+                    }
+                }
+            }
             await runRecurringCatchUp()
             await refreshReviewCount()
             await deletionNotice.configure(repositories)
+            if let repositories {
+                await relayCoordinator.refreshPendingCommands(repositories: repositories)
+            }
         }
     }
 
