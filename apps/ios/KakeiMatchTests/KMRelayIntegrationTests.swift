@@ -89,17 +89,33 @@ struct KMRelayIntegrationTests {
     private func makeRepositories() -> KMRepositories {
         let store = KMInMemoryStore(
             accounts: [
-                KMAccount(id: "cash", name: "現金", type: .cash, offbudget: false, closed: false, balanceYen: 10000),
-                KMAccount(id: "bank", name: "銀行", type: .bank, offbudget: false, closed: false, balanceYen: 100000),
-                KMAccount(id: "closed-card", name: "解約カード", type: .creditCard, offbudget: false, closed: true, balanceYen: 0),
+                KMAccount(id: "cash", name: "現金", closed: false, accountType: .cash, balanceYen: 10000, offbudget: false),
+                KMAccount(id: "bank", name: "銀行", closed: false, accountType: .bank, balanceYen: 100000, offbudget: false),
+                KMAccount(id: "closed-card", name: "解約カード", closed: true, accountType: .creditCard, balanceYen: 0, offbudget: false),
             ],
             categories: [
-                KMCategory(id: "food", name: "食費", groupId: "living", groupName: "生活費", isIncome: false, hidden: false),
-                KMCategory(id: "daily", name: "日用品", groupId: "living", groupName: "生活費", isIncome: false, hidden: false),
-                KMCategory(id: "salary", name: "給与", groupId: "income", groupName: "収入", isIncome: true, hidden: false),
+                KMCategory(id: "food", name: "食費", isIncome: false, hidden: false, groupName: "生活費", groupId: "living"),
+                KMCategory(id: "daily", name: "日用品", isIncome: false, hidden: false, groupName: "生活費", groupId: "living"),
+                KMCategory(id: "salary", name: "給与", isIncome: true, hidden: false, groupName: "収入", groupId: "income"),
             ]
         )
         return KMRepositories(inMemory: store)
+    }
+
+    private func makeEnvelope(
+        commandId: String,
+        type: String,
+        idempotencyKey: String,
+        payload: [String: KMRelayJSONValue]
+    ) -> KMRelayCommandEnvelope {
+        KMRelayCommandEnvelope(
+            commandId: commandId,
+            issuedAt: "2026-12-12T10:00:00+09:00",
+            origin: "mcp-test",
+            type: type,
+            payload: payload,
+            idempotencyKey: idempotencyKey
+        )
     }
 
     // MARK: - 1. transaction.add: expense, K5 nil payeeName/categoryId, RYW, closed account CONFLICT
@@ -114,7 +130,7 @@ struct KMRelayIntegrationTests {
         let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
 
         // K5: payeeName=nil and categoryId=nil allowed
-        let env = KMRelayCommandEnvelope(
+        let env = makeEnvelope(
             commandId: "cmd-k5",
             type: "transaction.add",
             idempotencyKey: "idem-k5",
@@ -132,7 +148,7 @@ struct KMRelayIntegrationTests {
         #expect(res.transaction?.categoryId == nil)
 
         // Closed account returns CONFLICT
-        let closedEnv = KMRelayCommandEnvelope(
+        let closedEnv = makeEnvelope(
             commandId: "cmd-closed",
             type: "transaction.add",
             idempotencyKey: "idem-closed",
@@ -159,7 +175,7 @@ struct KMRelayIntegrationTests {
         let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
         let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
 
-        let transferEnv = KMRelayCommandEnvelope(
+        let transferEnv = makeEnvelope(
             commandId: "cmd-tr",
             type: "transaction.add",
             idempotencyKey: "idem-tr-1",
@@ -185,7 +201,7 @@ struct KMRelayIntegrationTests {
         #expect(outRow.transferId != nil && outRow.transferId == inRow.transferId)
 
         // K6: excludedFromSpending=true on transfer is INVALID_ARGUMENT
-        let badK6 = KMRelayCommandEnvelope(
+        let badK6 = makeEnvelope(
             commandId: "cmd-tr-k6",
             type: "transaction.add",
             idempotencyKey: "idem-tr-k6",
@@ -215,7 +231,7 @@ struct KMRelayIntegrationTests {
         let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
 
         // Valid splits (sum matches amountYen, no top-level categoryId)
-        let validSplits = KMRelayCommandEnvelope(
+        let validSplits = makeEnvelope(
             commandId: "cmd-sp-ok",
             type: "transaction.add",
             idempotencyKey: "idem-sp-ok",
@@ -235,7 +251,7 @@ struct KMRelayIntegrationTests {
         #expect(okRes.transaction?.splits.count == 2)
 
         // Rule: sum mismatch -> INVALID_ARGUMENT
-        let mismatchSplits = KMRelayCommandEnvelope(
+        let mismatchSplits = makeEnvelope(
             commandId: "cmd-sp-bad-sum",
             type: "transaction.add",
             idempotencyKey: "idem-sp-bad-sum",
@@ -254,7 +270,7 @@ struct KMRelayIntegrationTests {
         #expect(sumRes.status == .failed && sumRes.errorCode == .invalidArgument)
 
         // Rule: top-level categoryId forbidden when splits present
-        let topCatSplits = KMRelayCommandEnvelope(
+        let topCatSplits = makeEnvelope(
             commandId: "cmd-sp-bad-cat",
             type: "transaction.add",
             idempotencyKey: "idem-sp-bad-cat",
@@ -273,7 +289,7 @@ struct KMRelayIntegrationTests {
         #expect(topCatRes.status == .failed && topCatRes.errorCode == .invalidArgument)
 
         // Rule: splits forbidden on transfer
-        let transferSplits = KMRelayCommandEnvelope(
+        let transferSplits = makeEnvelope(
             commandId: "cmd-sp-bad-tr",
             type: "transaction.add",
             idempotencyKey: "idem-sp-bad-tr",
@@ -303,7 +319,7 @@ struct KMRelayIntegrationTests {
         let trash = KMRelayTrashRetentionService(userDefaults: defaults, keyPrefix: "trash.\(suite)")
         let applier = KMRelayCommandApplier(repositories: repos, idempotencyStore: idempotency, trashService: trash)
 
-        let firstEnv = KMRelayCommandEnvelope(
+        let firstEnv = makeEnvelope(
             commandId: "cmd-1",
             type: "transaction.add",
             idempotencyKey: "idem-dup-1",
@@ -321,7 +337,7 @@ struct KMRelayIntegrationTests {
         let createdId = try #require(firstRes.transaction?.id)
 
         // K7: Same date/amount/account/payee with different idempotencyKey succeeds with POSSIBLE_DUPLICATE warning
-        let secondEnv = KMRelayCommandEnvelope(
+        let secondEnv = makeEnvelope(
             commandId: "cmd-2",
             type: "transaction.add",
             idempotencyKey: "idem-dup-2",
@@ -332,7 +348,7 @@ struct KMRelayIntegrationTests {
         #expect(secondRes.warnings?.contains { $0.code == "POSSIBLE_DUPLICATE" } == true)
 
         // Delete the first transaction (30-day trash)
-        let delEnv = KMRelayCommandEnvelope(
+        let delEnv = makeEnvelope(
             commandId: "cmd-del-1",
             type: "transaction.delete",
             idempotencyKey: "idem-del-1",
@@ -350,7 +366,7 @@ struct KMRelayIntegrationTests {
         // C-12: Replaying idem-dup-1 with different payload returns IDEMPOTENCY_CONFLICT
         var modifiedPayload = firstEnv.payload
         modifiedPayload["amountYen"] = .int(9999)
-        let conflictEnv = KMRelayCommandEnvelope(
+        let conflictEnv = makeEnvelope(
             commandId: "cmd-conflict",
             type: "transaction.add",
             idempotencyKey: "idem-dup-1",
@@ -401,7 +417,7 @@ struct KMRelayIntegrationTests {
         )
 
         let repos = makeRepositories()
-        let pendingEnv = KMRelayCommandEnvelope(
+        let pendingEnv = makeEnvelope(
             commandId: "cmd-batch-1",
             type: "transaction.add",
             idempotencyKey: "idem-batch-1",
@@ -425,7 +441,7 @@ struct KMRelayIntegrationTests {
         #expect(api.submittedResults.last?.status == .applied)
 
         // Kill switch denies all pending commands immediately
-        let killEnv = KMRelayCommandEnvelope(
+        let killEnv = makeEnvelope(
             commandId: "cmd-kill-1",
             type: "transaction.add",
             idempotencyKey: "idem-kill-1",

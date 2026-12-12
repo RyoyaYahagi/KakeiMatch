@@ -152,14 +152,14 @@ struct KMRelayCoreTests {
 
     @Test func snapshotBuilderIncludesIndependentCategories7FieldsAndTokyoTimestamp() throws {
         let accounts: [KMAccount] = [
-            KMAccount(id: "cash", name: "現金", type: .cash, offbudget: false, closed: false, balanceYen: 15000),
-            KMAccount(id: "bank", name: "銀行", type: .bank, offbudget: false, closed: false, balanceYen: 200000),
+            KMAccount(id: "cash", name: "現金", closed: false, accountType: .cash, balanceYen: 15000, offbudget: false),
+            KMAccount(id: "bank", name: "銀行", closed: false, accountType: .bank, balanceYen: 200000, offbudget: false),
         ]
         // Include a category with zero transactions to verify K9 independent categories[]
         let categories: [KMCategory] = [
-            KMCategory(id: "food", name: "食費", groupId: "grp_living", groupName: "生活費", isIncome: false, hidden: false),
-            KMCategory(id: "unused", name: "医療費", groupId: "grp_living", groupName: "生活費", isIncome: false, hidden: true),
-            KMCategory(id: "salary", name: "給与", groupId: "grp_income", groupName: "収入", isIncome: true, hidden: false),
+            KMCategory(id: "food", name: "食費", isIncome: false, hidden: false, groupName: "生活費", groupId: "grp_living"),
+            KMCategory(id: "unused", name: "医療費", isIncome: false, hidden: true, groupName: "生活費", groupId: "grp_living"),
+            KMCategory(id: "salary", name: "給与", isIncome: true, hidden: false, groupName: "収入", groupId: "grp_income"),
         ]
         let txs: [KMTransaction] = [
             KMTransaction(
@@ -167,8 +167,8 @@ struct KMRelayCoreTests {
                 date: try KMDate("2026-12-10"),
                 amountYen: -1200,
                 kind: .expense,
-                accountId: "cash",
                 payeeName: "テスト商店",
+                accountId: "cash",
                 categoryId: "food",
                 memo: "ランチ"
             ),
@@ -243,8 +243,8 @@ struct KMRelayCoreTests {
 
     @Test func diffBuilderProducesBeforeAfterSplitsAndDuplicateWarning() throws {
         let accounts = [
-            KMAccount(id: "cash", name: "現金", type: .cash),
-            KMAccount(id: "bank", name: "銀行", type: .bank),
+            KMAccount(id: "cash", name: "現金", accountType: .cash),
+            KMAccount(id: "bank", name: "銀行", accountType: .bank),
         ]
         let categories = [
             KMCategory(id: "food", name: "食費"),
@@ -255,8 +255,8 @@ struct KMRelayCoreTests {
             date: try KMDate("2026-12-10"),
             amountYen: -1500,
             kind: .expense,
-            accountId: "cash",
             payeeName: "スーパーA",
+            accountId: "cash",
             categoryId: "food",
             memo: "元のメモ"
         )
@@ -264,8 +264,9 @@ struct KMRelayCoreTests {
         // 1) transaction.add with splits & duplicate warning
         let addEnvelope = KMRelayCommandEnvelope(
             commandId: "cmd-add",
+            issuedAt: "2026-12-12T10:00:00+09:00",
+            origin: "mcp-test",
             type: "transaction.add",
-            idempotencyKey: "idem-add",
             payload: [
                 "type": .string("expense"),
                 "date": .string("2026-12-10"),
@@ -276,7 +277,8 @@ struct KMRelayCoreTests {
                     .object(["amountYen": .int(1000), "categoryId": .string("food")]),
                     .object(["amountYen": .int(500), "categoryId": .string("daily")]),
                 ]),
-            ]
+            ],
+            idempotencyKey: "idem-add"
         )
         let addDiff = KMRelayDiffBuilder.build(
             envelope: addEnvelope,
@@ -291,13 +293,15 @@ struct KMRelayCoreTests {
         // 2) transaction.update shows before -> after
         let updateEnvelope = KMRelayCommandEnvelope(
             commandId: "cmd-upd",
+            issuedAt: "2026-12-12T10:00:00+09:00",
+            origin: "mcp-test",
             type: "transaction.update",
-            idempotencyKey: "idem-upd",
             payload: [
                 "transactionId": .string("tx-exist"),
                 "amountYen": .int(1800),
                 "memo": .string("修正メモ"),
-            ]
+            ],
+            idempotencyKey: "idem-upd"
         )
         let updDiff = KMRelayDiffBuilder.build(
             envelope: updateEnvelope,
@@ -305,15 +309,21 @@ struct KMRelayCoreTests {
             accounts: accounts,
             categories: categories
         )
-        #expect(updDiff.changes.contains { $0.label == "金額" && $0.before == "¥1,500" && $0.after == "¥1,800" })
-        #expect(updDiff.changes.contains { $0.label == "メモ" && $0.before == "元のメモ" && $0.after == "修正メモ" })
+        let amountChange = updDiff.changes.first { $0.label == "金額" }
+        #expect(amountChange?.before == "¥1,500")
+        #expect(amountChange?.after == "¥1,800")
+        let memoChange = updDiff.changes.first { $0.label == "メモ" }
+        #expect(memoChange?.before == "元のメモ")
+        #expect(memoChange?.after == "修正メモ")
 
         // 3) transaction.delete marks destructive
         let delEnvelope = KMRelayCommandEnvelope(
             commandId: "cmd-del",
+            issuedAt: "2026-12-12T10:00:00+09:00",
+            origin: "mcp-test",
             type: "transaction.delete",
-            idempotencyKey: "idem-del",
-            payload: ["transactionId": .string("tx-exist")]
+            payload: ["transactionId": .string("tx-exist")],
+            idempotencyKey: "idem-del"
         )
         let delDiff = KMRelayDiffBuilder.build(
             envelope: delEnvelope,
@@ -326,9 +336,11 @@ struct KMRelayCoreTests {
         // 4) category.rename shows before -> after
         let renEnvelope = KMRelayCommandEnvelope(
             commandId: "cmd-ren",
+            issuedAt: "2026-12-12T10:00:00+09:00",
+            origin: "mcp-test",
             type: "category.rename",
-            idempotencyKey: "idem-ren",
-            payload: ["categoryId": .string("food"), "name": .string("食費・外食")]
+            payload: ["categoryId": .string("food"), "name": .string("食費・外食")],
+            idempotencyKey: "idem-ren"
         )
         let renDiff = KMRelayDiffBuilder.build(
             envelope: renEnvelope,
@@ -336,7 +348,8 @@ struct KMRelayCoreTests {
             accounts: accounts,
             categories: categories
         )
-        #expect(renDiff.changes.contains { $0.before == "食費" && $0.after == "食費・外食" })
+        let renameChange = renDiff.changes.first { $0.before == "食費" }
+        #expect(renameChange?.after == "食費・外食")
 
         // 5) Settings presentation exposes relay row when relayStatusValue is passed
         let sections = KMSettingsPresentation.sections(theme: .system, relayStatusValue: "未設定")
