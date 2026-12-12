@@ -157,7 +157,7 @@ import Observation
     }
 
     private func refreshReconciledImportImpact(_ repositories: KMRepositories) async {
-        let impact = await repositories.localStore?.detectReconciledImportImpact()
+        let impact = await repositories.backupStore?.detectReconciledImportImpact()
         reconciledImportImpact = impact
         if let impact {
             isReconciledNoticeDismissed = noticeStore.isDismissed(for: impact.profileId)

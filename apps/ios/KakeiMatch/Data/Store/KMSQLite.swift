@@ -125,4 +125,46 @@ import SQLite3
     private func storageError() -> KMDataError {
         .invalidData(sqlite3_errcode(handle) == SQLITE_FULL ? "端末の空き容量が不足しています。変更は保存されていません。" : "端末DBの読み書きに失敗しました。保存済みデータを削除せず再試行してください。")
     }
+
+    /// Creates a consistent SQLite snapshot from `sourceURL` into `destinationURL` via the SQLite Online Backup API.
+    /// Opens `sourceURL` strictly read-only (`SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW`) with `trusted_schema=OFF`
+    /// and `query_only=ON`, never writing, modifying journal mode, or mutating the source file.
+    static func copyDatabaseBackup(from sourceURL: URL, to destinationURL: URL) throws {
+        guard !FileManager.default.fileExists(atPath: destinationURL.path) else {
+            throw KMDataError.invalidData("移行ステージングのコピー先が既に存在します。")
+        }
+        var sourceHandle: OpaquePointer?
+        let sourceFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(Self.openPath(sourceURL), &sourceHandle, sourceFlags, nil) == SQLITE_OK,
+              let src = sourceHandle else {
+            if let sourceHandle { sqlite3_close(sourceHandle) }
+            throw KMDataError.invalidData("バックアップ元のSQLiteを読み取り専用で開けません。")
+        }
+        defer { sqlite3_close(src) }
+        sqlite3_busy_timeout(src, 3000)
+        sqlite3_limit(src, SQLITE_LIMIT_LENGTH, 258 * 1024 * 1024)
+        guard sqlite3_exec(src, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;", nil, nil, nil) == SQLITE_OK else {
+            throw KMDataError.invalidData("バックアップ元SQLiteの読み取り専用設定に失敗しました。")
+        }
+
+        var destinationHandle: OpaquePointer?
+        let destFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(Self.openPath(destinationURL), &destinationHandle, destFlags, nil) == SQLITE_OK,
+              let dst = destinationHandle else {
+            if let destinationHandle { sqlite3_close(destinationHandle) }
+            throw KMDataError.invalidData("移行ステージングSQLiteを作成できません。")
+        }
+        defer { sqlite3_close(dst) }
+        sqlite3_busy_timeout(dst, 3000)
+        sqlite3_limit(dst, SQLITE_LIMIT_LENGTH, 258 * 1024 * 1024)
+
+        guard let backup = sqlite3_backup_init(dst, "main", src, "main") else {
+            throw KMDataError.invalidData("SQLiteバックアップの初期化に失敗しました。")
+        }
+        let stepResult = sqlite3_backup_step(backup, -1)
+        let finishResult = sqlite3_backup_finish(backup)
+        guard stepResult == SQLITE_DONE, finishResult == SQLITE_OK else {
+            throw KMDataError.invalidData("SQLiteスナップショットの抽出に失敗しました。")
+        }
+    }
 }
