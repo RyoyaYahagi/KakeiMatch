@@ -114,7 +114,8 @@ struct KMRelayIntegrationTests {
         commandId: String,
         type: String,
         idempotencyKey: String,
-        payload: [String: KMRelayJSONValue]
+        payload: [String: KMRelayJSONValue],
+        baseUpdatedAt: String? = nil
     ) -> KMRelayCommandEnvelope {
         KMRelayCommandEnvelope(
             commandId: commandId,
@@ -122,6 +123,7 @@ struct KMRelayIntegrationTests {
             origin: "mcp-test",
             type: type,
             payload: payload,
+            baseUpdatedAt: baseUpdatedAt,
             idempotencyKey: idempotencyKey
         )
     }
@@ -349,6 +351,7 @@ struct KMRelayIntegrationTests {
         let firstRes = await applier.apply(firstEnv)
         #expect(firstRes.status == .applied)
         let createdId = try #require(firstRes.transaction?.id)
+        let createdUpdatedAt = try #require(firstRes.transaction?.updatedAt)
 
         // K7: Same date/amount/account/payee with different idempotencyKey succeeds with POSSIBLE_DUPLICATE warning
         let secondEnv = makeEnvelope(
@@ -366,7 +369,8 @@ struct KMRelayIntegrationTests {
             commandId: "cmd-del-1",
             type: "transaction.delete",
             idempotencyKey: "idem-del-1",
-            payload: ["id": .string(createdId)]
+            payload: ["id": .string(createdId)],
+            baseUpdatedAt: createdUpdatedAt
         )
         let delRes = await applier.apply(delEnv)
         #expect(delRes.status == .applied)
