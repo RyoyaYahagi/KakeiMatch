@@ -358,7 +358,7 @@ struct KMRelayIntegrationTests {
             commandId: "cmd-del-1",
             type: "transaction.delete",
             idempotencyKey: "idem-del-1",
-            payload: ["transactionId": .string(createdId)]
+            payload: ["id": .string(createdId)]
         )
         let delRes = await applier.apply(delEnv)
         #expect(delRes.status == .applied)

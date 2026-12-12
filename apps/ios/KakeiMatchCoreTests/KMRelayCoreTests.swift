@@ -297,7 +297,7 @@ struct KMRelayCoreTests {
             origin: "mcp-test",
             type: "transaction.update",
             payload: [
-                "transactionId": .string("tx-exist"),
+                "id": .string("tx-exist"),
                 "amountYen": .int(1800),
                 "memo": .string("修正メモ"),
             ],
@@ -322,7 +322,7 @@ struct KMRelayCoreTests {
             issuedAt: "2026-12-12T10:00:00+09:00",
             origin: "mcp-test",
             type: "transaction.delete",
-            payload: ["transactionId": .string("tx-exist")],
+            payload: ["id": .string("tx-exist")],
             idempotencyKey: "idem-del"
         )
         let delDiff = KMRelayDiffBuilder.build(
@@ -339,7 +339,7 @@ struct KMRelayCoreTests {
             issuedAt: "2026-12-12T10:00:00+09:00",
             origin: "mcp-test",
             type: "category.rename",
-            payload: ["categoryId": .string("food"), "name": .string("食費・外食")],
+            payload: ["categoryId": .string("food"), "newName": .string("食費・外食")],
             idempotencyKey: "idem-ren"
         )
         let renDiff = KMRelayDiffBuilder.build(
