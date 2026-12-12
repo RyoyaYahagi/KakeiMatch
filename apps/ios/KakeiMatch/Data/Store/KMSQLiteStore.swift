@@ -10,9 +10,7 @@ import Foundation
 /// active-profile pointer before COMMIT: a working copy read from a profile that has since been
 /// replaced is rolled back rather than written to the superseded database. A profile switch or a
 /// revision committed by another connection discards the cached snapshot before the next read.
-@MainActor final class KMSQLiteStore: TransactionRepository, AccountRepository, CategoryRepository, PayeeRepository,
-    ReceiptRepository, StatementRepository, ReconciliationRepository, BudgetRepository, RecurringRepository,
-    PayrollRepository, CategoryLearningRepository, SettingsRepository {
+@MainActor final class KMSQLiteStore: KMHouseholdBackupStore {
     struct ProfilePointer: Codable { var current: UUID; var previous: UUID? }
     let directory: URL
     private let queue = KMSerialQueue()
@@ -53,6 +51,7 @@ import Foundation
     /// Invoked after a write transaction commits and the store lock is released (used for relay snapshot auto-push).
     var onWriteCommitted: (@MainActor () -> Void)?
     func profile() throws -> ProfilePointer { try KMJSON.decoder().decode(ProfilePointer.self, from: Data(contentsOf: pointerURL)) }
+    var hasPreviousProfile: Bool { (try? profile().previous) != nil }
     private func profileDirectory(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString, isDirectory: true) }
     private func publish(_ pointer: ProfilePointer) throws {
         try KMJSON.encoder().encode(pointer).write(to: pointerURL, options: .atomic)
