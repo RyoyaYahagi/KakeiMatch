@@ -1,18 +1,13 @@
 import SwiftUI
 
-/// リレー URL・配置モード・通知方式・E2EE 鍵・ペアリングトークンを設定するセットアップ画面
+/// リレー URL・配置モード・通知方式・E2EE 鍵・HMAC 鍵・ペアリングトークンを設定するセットアップ画面
 struct KMRelaySetupWizardView: View {
     var onBack: () -> Void
     @State private var configStore = KMRelayConfigurationStore.shared
     @State private var permissionStore = KMRelayPermissionStore.shared
     @State private var coordinator = KMRelayApprovalCoordinator.shared
 
-    @State private var relayURLInput = ""
-    @State private var pairingTokenInput = ""
-    @State private var authTokenInput = ""
-    @State private var e2eeKeyInput = ""
-    @State private var ntfyURLInput = ""
-    @State private var ntfyTopicInput = ""
+    @State private var draft = KMRelaySetupDraft()
     @State private var isWorking = false
     @State private var feedbackMessage: String?
     @State private var isError = false
@@ -29,6 +24,14 @@ struct KMRelaySetupWizardView: View {
                 .font(KMTypography.body(22, weight: .black))
                 .foregroundStyle(KMColor.text)
 
+            if configStore.pendingRemoteDeletion {
+                KMBanner(
+                    status: .danger,
+                    title: "以前のリレー上のデータ削除が未完了です",
+                    detail: "先にリレー管理画面で「削除を再試行」して完了させてから、新しい接続先を設定してください。"
+                )
+            }
+
             if let feedbackMessage {
                 KMBanner(status: isError ? .danger : .success, title: feedbackMessage, detail: nil)
             }
@@ -37,22 +40,27 @@ struct KMRelaySetupWizardView: View {
                 Text("配置モード")
                     .font(KMTypography.body(13, weight: .bold))
                     .foregroundStyle(KMColor.muted)
-                Picker("配置モード", selection: $configStore.deploymentMode) {
+                Picker("配置モード", selection: $draft.deploymentMode) {
                     ForEach(KMRelayDeploymentMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
 
-                if configStore.deploymentMode.requiresE2EE {
-                    Text("Cloudflare Workers + D1 配置では snapshot とコマンドの E2EE（AES-256-GCM）が必須です。")
+                if draft.deploymentMode.requiresE2EE {
+                    Text("Cloudflare Workers + D1 配置では snapshot とコマンド・結果の E2EE（AES-256-GCM）が必須です。")
                         .font(KMTypography.note)
                         .foregroundStyle(KMColor.warning)
                 }
 
-                labeledField("リレー URL", text: $relayURLInput, placeholder: "https://relay.example.com")
-                labeledField("ペアリングトークン", text: $pairingTokenInput, placeholder: "pairing_token_...")
-                labeledField("認証トークン（任意）", text: $authTokenInput, placeholder: "Bearer / X-Internal-Auth")
+                labeledField("リレー URL", text: $draft.relayURLInput, placeholder: "https://relay.example.com")
+                labeledField("ペアリングトークン", text: $draft.pairingTokenInput, placeholder: "pairing_token_...")
+                labeledField("認証トークン（任意）", text: $draft.authTokenInput, placeholder: "Bearer / X-Internal-Auth")
+                labeledField(
+                    "HMAC 署名シークレット（16文字以上・必須）",
+                    text: $draft.hmacSecretInput,
+                    placeholder: "リレーと共有する署名シークレット"
+                )
 
                 VStack(alignment: .leading, spacing: KMSpacing.space1) {
                     HStack {
@@ -61,11 +69,11 @@ struct KMRelaySetupWizardView: View {
                             .foregroundStyle(KMColor.muted)
                         Spacer()
                         Button("新規生成") {
-                            e2eeKeyInput = KMRelayCrypto.generateE2EEKeyBase64()
+                            draft.e2eeKeyInput = KMRelayCrypto.generateE2EEKeyBase64()
                         }
                         .font(KMTypography.body(12, weight: .medium))
                     }
-                    TextField("Base64 鍵", text: $e2eeKeyInput)
+                    TextField("Base64 鍵", text: $draft.e2eeKeyInput)
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -74,42 +82,61 @@ struct KMRelaySetupWizardView: View {
                 Text("通知方式")
                     .font(KMTypography.body(13, weight: .bold))
                     .foregroundStyle(KMColor.muted)
-                Picker("通知方式", selection: $configStore.notificationTransport) {
+                Picker("通知方式", selection: $draft.notificationTransport) {
                     ForEach(KMRelayNotificationTransport.allCases) { transport in
                         Text(transport.displayName).tag(transport)
                     }
                 }
                 .pickerStyle(.segmented)
 
-                if configStore.notificationTransport == .ntfy {
-                    labeledField("ntfy サーバー URL", text: $ntfyURLInput, placeholder: "https://ntfy.sh")
-                    labeledField("ntfy トピック名", text: $ntfyTopicInput, placeholder: "kakeimatch-your-topic")
+                if draft.notificationTransport == .ntfy {
+                    labeledField("ntfy サーバー URL", text: $draft.ntfyBaseURLString, placeholder: "https://ntfy.sh")
+                    labeledField("ntfy トピック名", text: $draft.ntfyTopic, placeholder: "kakeimatch-your-topic")
                 }
             }
             .padding(KMSpacing.space3)
             .background(KMColor.surface)
             .clipShape(RoundedRectangle(cornerRadius: KMRadius.md))
+            .disabled(configStore.pendingRemoteDeletion)
 
             Button(isWorking ? "ペアリング中..." : "設定を保存してペアリング") {
                 Task { await performPairing() }
             }
             .buttonStyle(KMButtonStyle(role: .primary))
-            .disabled(isWorking)
+            .disabled(isWorking || configStore.pendingRemoteDeletion)
         }
         .onAppear {
-            if let deepLink = coordinator.pendingPairDeepLink {
-                relayURLInput = deepLink.relayURL.absoluteString
-                pairingTokenInput = deepLink.token
+            loadInitialDraft()
+        }
+        .onChange(of: coordinator.pendingPairDeepLink) { _, newRequest in
+            if let newRequest {
+                draft.applyDeepLink(newRequest)
                 coordinator.pendingPairDeepLink = nil
-            } else {
-                relayURLInput = configStore.relayBaseURLString
             }
-            authTokenInput = configStore.readAuthToken() ?? ""
-            e2eeKeyInput = configStore.readE2EEKey() ?? ""
-            ntfyURLInput = configStore.ntfyBaseURLString
-            ntfyTopicInput = configStore.ntfyTopic
+        }
+        .onChange(of: draft.relayURLInput) { _, newValue in
+            draft.handleRelayURLChanged(newValue)
         }
         .accessibilityIdentifier("relay.setup")
+    }
+
+    private func loadInitialDraft() {
+        var initial = KMRelaySetupDraft.loaded(
+            relayBaseURLString: configStore.relayBaseURLString,
+            authToken: configStore.readAuthToken(),
+            e2eeKey: configStore.readE2EEKey(),
+            hmacSecret: configStore.readHMACSecret(),
+            deploymentMode: configStore.deploymentMode,
+            notificationTransport: configStore.notificationTransport,
+            ntfyBaseURLString: configStore.ntfyBaseURLString,
+            ntfyTopic: configStore.ntfyTopic
+        )
+        if let deepLink = coordinator.pendingPairDeepLink {
+            // DeepLink 経由時は既存トークン・E2EE鍵・HMAC鍵を必ずクリアして攻撃ホストへの送信を防ぐ
+            initial.applyDeepLink(deepLink)
+            coordinator.pendingPairDeepLink = nil
+        }
+        draft = initial
     }
 
     private func labeledField(_ label: String, text: Binding<String>, placeholder: String) -> some View {
@@ -125,51 +152,65 @@ struct KMRelaySetupWizardView: View {
     }
 
     private func performPairing() async {
-        guard let url = KMRelayURLValidator.validate(relayURLInput) else {
+        let validated: KMRelaySetupValidatedInput
+        switch draft.validateForSubmission(
+            isCurrentlyPaired: configStore.isPaired,
+            existingRelayURL: configStore.validatedRelayBaseURL,
+            pendingRemoteDeletion: configStore.pendingRemoteDeletion
+        ) {
+        case .success(let input):
+            validated = input
+        case .failure(let error):
             isError = true
-            feedbackMessage = "有効な http/https のリレー URL を入力してください。"
+            feedbackMessage = error.localizedDescription
             return
         }
-        if configStore.deploymentMode.requiresE2EE {
-            guard (try? KMRelayCrypto.parseKey(base64: e2eeKeyInput)) != nil else {
-                isError = true
-                feedbackMessage = "Cloudflare Workers + D1 配置では有効な 32 バイト Base64 の E2EE 鍵が必要です。"
-                return
+
+        // 同一オリジンかつ既にペアリング済みで、ペアリングトークン未入力の場合は設定更新のみ永続化
+        guard let pairingToken = validated.pairingToken else {
+            configStore.deploymentMode = validated.deploymentMode
+            configStore.notificationTransport = validated.notificationTransport
+            configStore.ntfyBaseURLString = validated.ntfyBaseURLString
+            configStore.ntfyTopic = validated.ntfyTopic
+            if let authToken = validated.authToken {
+                configStore.saveAuthToken(authToken)
             }
-        }
-
-        configStore.relayBaseURLString = url.absoluteString
-        configStore.ntfyBaseURLString = ntfyURLInput
-        configStore.ntfyTopic = ntfyTopicInput
-        configStore.saveAuthToken(authTokenInput)
-        configStore.saveE2EEKey(e2eeKeyInput)
-
-        let trimmedToken = pairingTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedToken.isEmpty else {
+            configStore.saveHMACSecret(validated.hmacSecret)
+            if let e2eeKey = validated.e2eeKey {
+                configStore.saveE2EEKey(e2eeKey)
+            }
             isError = false
-            feedbackMessage = "設定を保存しました（ペアリングトークン未入力のため接続テストのみ完了）。"
+            feedbackMessage = "接続先の設定を更新しました。"
             return
         }
 
         isWorking = true
         defer { isWorking = false }
 
+        // redeemPairing 成功前は configStore / Keychain へ一切永続化しない
         do {
             let response = try await KMRelayAPIClient.shared.redeemPairing(
-                baseURL: url,
-                token: trimmedToken,
+                baseURL: validated.relayURL,
+                token: pairingToken,
                 enableConsent: permissionStore.consentEnabled,
-                authToken: configStore.readAuthToken()
+                authToken: validated.authToken
             )
             configStore.markPaired(
-                relayURL: url,
+                relayURL: validated.relayURL,
                 tokenId: response.tokenId,
-                authToken: configStore.readAuthToken()
+                authToken: validated.authToken,
+                hmacSecret: validated.hmacSecret,
+                e2eeKey: validated.e2eeKey,
+                deploymentMode: validated.deploymentMode,
+                notificationTransport: validated.notificationTransport,
+                ntfyBaseURLString: validated.ntfyBaseURLString,
+                ntfyTopic: validated.ntfyTopic,
+                updateSecrets: true
             )
             KMRelayAuditLogStore.shared.record(
                 action: "pairing.redeemed",
                 status: "paired",
-                summary: "リレーとのペアリングを完了しました（\(url.host ?? url.absoluteString)）"
+                summary: "リレーとのペアリングを完了しました（\(validated.relayURL.host ?? validated.relayURL.absoluteString)）"
             )
             isError = false
             feedbackMessage = "ペアリングが完了しました（tokenId: \(response.tokenId)）。"

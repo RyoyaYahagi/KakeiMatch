@@ -28,12 +28,17 @@ final class KMRelaySnapshotPusher {
     @discardableResult
     func pushIfNeeded(
         repositories: KMRepositories,
+        limits: KMRelaySnapshotLimits = .default,
         force: Bool = false,
         now: Date = Date()
     ) async -> KMRelaySnapshotPushResult {
+        let allowedReadCapabilities = permissionStore.allowedReadCapabilities
         guard permissionStore.consentEnabled,
               !permissionStore.killSwitchEnabled,
+              !configStore.pendingRemoteDeletion,
               configStore.isPaired,
+              configStore.hasValidHMACSecret,
+              !allowedReadCapabilities.isEmpty,
               let baseURL = configStore.validatedRelayBaseURL
         else {
             return .skipped
@@ -61,6 +66,7 @@ final class KMRelaySnapshotPusher {
             categories: categories,
             transactions: transactions,
             baseURL: baseURL,
+            limits: limits,
             force: force,
             now: now
         )
@@ -72,31 +78,46 @@ final class KMRelaySnapshotPusher {
         categories: [KMCategory],
         transactions: [KMTransaction],
         baseURL: URL? = nil,
+        limits: KMRelaySnapshotLimits = .default,
         force: Bool = false,
         now: Date = Date()
     ) async -> KMRelaySnapshotPushResult {
         let resolvedURL = baseURL ?? configStore.validatedRelayBaseURL
         let hasValidKey = configStore.hasValidE2EEKey
+        let hasValidHMAC = configStore.hasValidHMACSecret
+        let allowedReadCapabilities = permissionStore.allowedReadCapabilities
+
+        guard let resolvedURL,
+              !allowedReadCapabilities.isEmpty,
+              !configStore.pendingRemoteDeletion,
+              hasValidHMAC
+        else {
+            return .skipped
+        }
 
         let fingerprint = KMRelaySnapshotBuilder.computeFingerprint(
             accounts: accounts,
             categories: categories,
-            transactions: transactions
+            transactions: transactions,
+            allowedReadCapabilities: allowedReadCapabilities,
+            limits: limits,
+            now: now
         )
 
-        guard let resolvedURL,
-              KMRelaySnapshotPushPolicy.shouldPush(
-                consentEnabled: permissionStore.consentEnabled,
-                killSwitchEnabled: permissionStore.killSwitchEnabled,
-                isPaired: configStore.isPaired,
-                baseURL: resolvedURL,
-                deploymentMode: configStore.deploymentMode,
-                hasE2EEKey: hasValidKey,
-                fingerprint: fingerprint,
-                lastPushedFingerprint: configStore.lastSnapshotFingerprint,
-                force: force
-              )
-        else {
+        guard KMRelaySnapshotPushPolicy.shouldPush(
+            consentEnabled: permissionStore.consentEnabled,
+            killSwitchEnabled: permissionStore.killSwitchEnabled,
+            isPaired: configStore.isPaired,
+            baseURL: resolvedURL,
+            deploymentMode: configStore.deploymentMode,
+            hasE2EEKey: hasValidKey,
+            hasHMACSecret: hasValidHMAC,
+            pendingRemoteDeletion: configStore.pendingRemoteDeletion,
+            allowedReadCapabilities: allowedReadCapabilities,
+            fingerprint: fingerprint,
+            lastPushedFingerprint: configStore.lastSnapshotFingerprint,
+            force: force
+        ) else {
             return .skipped
         }
 
@@ -107,9 +128,14 @@ final class KMRelaySnapshotPusher {
                 accounts: accounts,
                 categories: categories,
                 transactions: transactions,
+                allowedReadCapabilities: allowedReadCapabilities,
+                limits: limits,
                 generatedAt: now
             )
-            let plainData = try KMRelaySnapshotBuilder.encodeJSONData(snapshot)
+            let plainData = try KMRelaySnapshotBuilder.encodeJSONData(
+                snapshot,
+                maxBytes: limits.maxPayloadBytes
+            )
             if configStore.deploymentMode.requiresE2EE {
                 guard let keyBase64 = configStore.readE2EEKey() else {
                     return .failed(KMRelayCryptoError.e2eeKeyRequired.localizedDescription)
@@ -131,7 +157,8 @@ final class KMRelaySnapshotPusher {
             try await apiClient.pushSnapshot(
                 baseURL: resolvedURL,
                 authToken: configStore.readAuthToken(),
-                data: payloadData
+                data: payloadData,
+                hmacSecret: configStore.readHMACSecret()
             )
             configStore.lastSnapshotPushedAt = now
             configStore.lastSnapshotFingerprint = fingerprint

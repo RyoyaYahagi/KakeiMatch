@@ -499,45 +499,6 @@ final class KMRelayCommandApplier {
         now: Date,
         processedAt: String
     ) async -> KMRelayCommandResult {
-        guard let baseUpdatedAt = envelope.baseUpdatedAt, !baseUpdatedAt.isEmpty else {
-            return errorResult(
-                envelope: envelope,
-                processedAt: processedAt,
-                code: .INVALID_ARGUMENT,
-                message: "transaction.update では baseUpdatedAt が必須です。"
-            )
-        }
-        let p = envelope.payload
-        guard let txId = p["id"]?.stringValue, !txId.isEmpty else {
-            return errorResult(
-                envelope: envelope,
-                processedAt: processedAt,
-                code: .INVALID_ARGUMENT,
-                message: "更新対象の取引 id を指定してください。"
-            )
-        }
-        if p["type"] != nil {
-            return errorResult(
-                envelope: envelope,
-                processedAt: processedAt,
-                code: .INVALID_ARGUMENT,
-                message: "取引種別（type）は変更できません。"
-            )
-        }
-
-        let mutableKeys: Set<String> = [
-            "date", "amountYen", "accountId", "transferAccountId",
-            "categoryId", "payeeName", "memo", "excludedFromSpending", "splits"
-        ]
-        guard p.keys.contains(where: { mutableKeys.contains($0) }) else {
-            return errorResult(
-                envelope: envelope,
-                processedAt: processedAt,
-                code: .INVALID_ARGUMENT,
-                message: "変更対象フィールドを1つ以上指定してください。"
-            )
-        }
-
         let accounts: [KMAccount]
         let categories: [KMCategory]
         let existingTransactions: [KMTransaction]
@@ -548,117 +509,39 @@ final class KMRelayCommandApplier {
                 matching: KMTransactionQuery(limit: nil, includeIncomingTransfers: true)
             )
         } catch {
-            return errorResult(envelope: envelope, processedAt: processedAt, code: .INTERNAL_ERROR, message: error.localizedDescription)
-        }
-
-        guard var target = existingTransactions.first(where: { $0.id == txId }) else {
             return errorResult(
                 envelope: envelope,
                 processedAt: processedAt,
-                code: .NOT_FOUND,
-                message: "指定された取引（\(txId)）が見つかりません。"
+                code: .INTERNAL_ERROR,
+                message: error.localizedDescription
             )
         }
 
-        // 楽観ロック検証
-        guard matchesOptimisticLock(current: target.updatedAt, expected: baseUpdatedAt) else {
+        // 承認プレビュー（KMRelayDiffBuilder）と同一の planner を通すことで
+        // 表示と適用のズレ・振替ペア/スプリット不変条件の破壊を防ぐ
+        let plan: KMRelayTransactionUpdatePlan
+        switch KMRelayTransactionUpdatePlanner.plan(
+            envelope: envelope,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: existingTransactions,
+            now: now,
+            requireOptimisticLock: true
+        ) {
+        case .success(let resolved):
+            plan = resolved
+        case .failure(let err):
             return errorResult(
                 envelope: envelope,
                 processedAt: processedAt,
-                code: .CONFLICT,
-                message: "取引が他の操作で更新されています（baseUpdatedAt 不一致）。"
+                code: err.code,
+                message: err.message
             )
         }
 
-        let categoryById = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
-
-        if let rawDate = p["date"] {
-            guard let s = rawDate.stringValue, let d = try? KMDate(s) else {
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .INVALID_ARGUMENT, message: "date が不正です。")
-            }
-            target.date = d
-        }
-        if let rawAmount = p["amountYen"] {
-            guard let amt = rawAmount.intValue, amt >= 1, (try? KMYen.checked(amt)) != nil else {
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .INVALID_ARGUMENT, message: "amountYen は 1 以上の整数で指定してください。")
-            }
-            target.amountYen = target.kind == .income ? amt : -amt
-        }
-        if let rawAcc = p["accountId"] {
-            guard let accId = rawAcc.stringValue, !accId.isEmpty else {
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .INVALID_ARGUMENT, message: "accountId が不正です。")
-            }
-            guard let acc = accounts.first(where: { $0.id == accId }) else {
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .NOT_FOUND, message: "口座が見つかりません。")
-            }
-            if acc.closed {
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .CONFLICT, message: "閉鎖済み口座は指定できません。")
-            }
-            target.accountId = accId
-        }
-        if let rawExcluded = p["excludedFromSpending"], !rawExcluded.isNull {
-            guard let boolVal = rawExcluded.boolValue else {
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .INVALID_ARGUMENT, message: "excludedFromSpending が不正です。")
-            }
-            if boolVal && (target.kind == .income || target.kind == .transfer) {
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .INVALID_ARGUMENT, message: "income / transfer で excludedFromSpending: true は指定できません。")
-            }
-            target.excludedFromSpending = boolVal
-        }
-        if let rawPayee = p["payeeName"] {
-            switch parseOptionalString(rawPayee, maxUTF16: 200, fieldName: "payeeName") {
-            case .success(let val): target.payeeName = val
-            case .failure(let msg):
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .INVALID_ARGUMENT, message: msg)
-            }
-        }
-        if let rawMemo = p["memo"] {
-            switch parseOptionalString(rawMemo, maxUTF16: 2000, fieldName: "memo") {
-            case .success(let val): target.memo = val
-            case .failure(let msg):
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .INVALID_ARGUMENT, message: msg)
-            }
-        }
-        if let rawCat = p["categoryId"] {
-            if rawCat.isNull {
-                target.categoryId = nil
-                target.categoryName = nil
-            } else if let catId = rawCat.stringValue, !catId.isEmpty {
-                guard let cat = categoryById[catId] else {
-                    return errorResult(envelope: envelope, processedAt: processedAt, code: .NOT_FOUND, message: "カテゴリが見つかりません。")
-                }
-                target.categoryId = catId
-                target.categoryName = cat.name
-            } else {
-                return errorResult(envelope: envelope, processedAt: processedAt, code: .INVALID_ARGUMENT, message: "categoryId が不正です。")
-            }
-        }
-        if let rawSplits = p["splits"] {
-            switch validateSplits(
-                rawValue: rawSplits,
-                kind: target.kind,
-                parentAmountYen: abs(target.amountYen),
-                parentCategoryId: target.categoryId,
-                categoryById: categoryById
-            ) {
-            case .success(let splits):
-                target.splits = splits
-                target.isSplit = splits != nil ? true : nil
-            case .failure(let err):
-                return errorResult(envelope: envelope, processedAt: processedAt, code: err.code, message: err.message)
-            }
-        }
-
-        target.updatedAt = now
-
-        var rowsToSave = [target]
-        if target.kind == .transfer, let peerId = target.transferId,
-           var peer = existingTransactions.first(where: { $0.id == peerId }) {
-            peer.date = target.date
-            peer.amountYen = -target.amountYen
-            peer.memo = target.memo
-            peer.updatedAt = now
-            rowsToSave.append(peer)
+        var rowsToSave = [plan.after]
+        if let peerAfter = plan.peerAfter {
+            rowsToSave.append(peerAfter)
         }
 
         do {
@@ -674,7 +557,12 @@ final class KMRelayCommandApplier {
                 transaction: snapshot
             )
         } catch {
-            return errorResult(envelope: envelope, processedAt: processedAt, code: .INTERNAL_ERROR, message: error.localizedDescription)
+            return errorResult(
+                envelope: envelope,
+                processedAt: processedAt,
+                code: .INTERNAL_ERROR,
+                message: error.localizedDescription
+            )
         }
     }
 

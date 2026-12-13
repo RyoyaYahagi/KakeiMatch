@@ -124,6 +124,18 @@ final class KMRelayPermissionStore {
         return capability.clamped(permissions[capability] ?? .denied)
     }
 
+    /// スナップショットに含めてよい読み取り能力集合（fail-closed: 明示的に .allowed のみ）
+    var allowedReadCapabilities: Set<KMRelayCapability> {
+        guard consentEnabled, !killSwitchEnabled else {
+            return []
+        }
+        return Set(
+            KMRelayCapability.allCases.filter { capability in
+                capability.kind == .read && effectiveLevel(for: capability) == .allowed
+            }
+        )
+    }
+
     /// 個別能力の権限レベルを更新する（必ず D1 クランプし監査ログを記録する）
     @discardableResult
     func setLevel(_ level: KMRelayPermissionLevel, for capability: KMRelayCapability) -> KMRelayPermissionLevel {

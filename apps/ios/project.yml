@@ -58,16 +58,6 @@ targets:
         com.apple.developer.associated-domains:
           - webcredentials:$(KM_NATIVE_HOST)
         com.apple.developer.devicecheck.appattest-environment: $(KM_APP_ATTEST_ENVIRONMENT)
-    info:
-      path: Config/Info-Relay.plist
-      properties:
-        UIBackgroundModes:
-          - remote-notification
-        CFBundleURLTypes:
-          - CFBundleTypeRole: Editor
-            CFBundleURLName: jp.kakeimatch.ios.relay
-            CFBundleURLSchemes:
-              - kakeimatch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.kakeimatch.ios

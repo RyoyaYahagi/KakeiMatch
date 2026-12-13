@@ -186,6 +186,124 @@ protocol KMRelayAPIClientProtocol: Sendable {
     func submitCommandResult(baseURL: URL, authToken: String?, result: KMRelayCommandResult) async throws
     func submitBatchResults(baseURL: URL, authToken: String?, results: [KMRelayCommandResult]) async throws
     func deleteRelayData(baseURL: URL, authToken: String?) async throws
+
+    // HMAC 署名・E2EE 結果送信用オーバーロード（既存モック互換のためデフォルト実装あり）
+    func checkDiagnostics(baseURL: URL, authToken: String?, hmacSecret: String?) async throws -> KMRelayDiagnosticsResponse
+    func syncPermissions(
+        baseURL: URL,
+        authToken: String?,
+        consentEnabled: Bool,
+        killSwitch: Bool,
+        permissions: [String: String],
+        hmacSecret: String?
+    ) async throws
+    func setKillSwitch(baseURL: URL, authToken: String?, enabled: Bool, hmacSecret: String?) async throws
+    func pushSnapshot(baseURL: URL, authToken: String?, data: Data, hmacSecret: String?) async throws
+    func fetchPendingCommands(baseURL: URL, authToken: String?, hmacSecret: String?) async throws -> [KMRelayPendingItem]
+    func submitCommandResult(baseURL: URL, authToken: String?, result: KMRelayCommandResult, hmacSecret: String?) async throws
+    func submitBatchResults(baseURL: URL, authToken: String?, results: [KMRelayCommandResult], hmacSecret: String?) async throws
+    func submitEncryptedCommandResult(
+        baseURL: URL,
+        authToken: String?,
+        encryptedResult: KMRelayEncryptedCommandResultWire,
+        hmacSecret: String?
+    ) async throws
+    func submitEncryptedBatchResults(
+        baseURL: URL,
+        authToken: String?,
+        results: [KMRelayEncryptedCommandResultWire],
+        hmacSecret: String?
+    ) async throws
+    func deleteRelayData(baseURL: URL, authToken: String?, hmacSecret: String?) async throws
+}
+
+extension KMRelayAPIClientProtocol {
+    func checkDiagnostics(baseURL: URL, authToken: String?, hmacSecret: String?) async throws -> KMRelayDiagnosticsResponse {
+        try await checkDiagnostics(baseURL: baseURL, authToken: authToken)
+    }
+
+    func syncPermissions(
+        baseURL: URL,
+        authToken: String?,
+        consentEnabled: Bool,
+        killSwitch: Bool,
+        permissions: [String: String],
+        hmacSecret: String?
+    ) async throws {
+        try await syncPermissions(
+            baseURL: baseURL,
+            authToken: authToken,
+            consentEnabled: consentEnabled,
+            killSwitch: killSwitch,
+            permissions: permissions
+        )
+    }
+
+    func setKillSwitch(baseURL: URL, authToken: String?, enabled: Bool, hmacSecret: String?) async throws {
+        try await setKillSwitch(baseURL: baseURL, authToken: authToken, enabled: enabled)
+    }
+
+    func pushSnapshot(baseURL: URL, authToken: String?, data: Data, hmacSecret: String?) async throws {
+        try await pushSnapshot(baseURL: baseURL, authToken: authToken, data: data)
+    }
+
+    func fetchPendingCommands(baseURL: URL, authToken: String?, hmacSecret: String?) async throws -> [KMRelayPendingItem] {
+        try await fetchPendingCommands(baseURL: baseURL, authToken: authToken)
+    }
+
+    func submitCommandResult(baseURL: URL, authToken: String?, result: KMRelayCommandResult, hmacSecret: String?) async throws {
+        try await submitCommandResult(baseURL: baseURL, authToken: authToken, result: result)
+    }
+
+    func submitBatchResults(baseURL: URL, authToken: String?, results: [KMRelayCommandResult], hmacSecret: String?) async throws {
+        try await submitBatchResults(baseURL: baseURL, authToken: authToken, results: results)
+    }
+
+    func submitEncryptedCommandResult(
+        baseURL: URL,
+        authToken: String?,
+        encryptedResult: KMRelayEncryptedCommandResultWire,
+        hmacSecret: String?
+    ) async throws {
+        throw KMRelayAPIError.network("Encrypted result submission is not supported by this client.")
+    }
+
+    func submitEncryptedBatchResults(
+        baseURL: URL,
+        authToken: String?,
+        results: [KMRelayEncryptedCommandResultWire],
+        hmacSecret: String?
+    ) async throws {
+        for item in results {
+            try await submitEncryptedCommandResult(
+                baseURL: baseURL,
+                authToken: authToken,
+                encryptedResult: item,
+                hmacSecret: hmacSecret
+            )
+        }
+    }
+
+    func deleteRelayData(baseURL: URL, authToken: String?, hmacSecret: String?) async throws {
+        try await deleteRelayData(baseURL: baseURL, authToken: authToken)
+    }
+}
+
+/// クロスオリジンリダイレクトによる認証ヘッダー（X-Internal-Auth / Authorization）漏洩を防ぐデリゲート
+private final class KMRelaySameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if KMRelayURLValidator.isSameOrigin(task.originalRequest?.url, request.url) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
+    }
 }
 
 final class KMRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
@@ -207,16 +325,25 @@ final class KMRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
             config.timeoutIntervalForRequest = timeoutInterval
             config.timeoutIntervalForResource = timeoutInterval
             config.requestCachePolicy = .reloadIgnoringLocalCacheData
-            self.session = URLSession(configuration: config)
+            self.session = URLSession(
+                configuration: config,
+                delegate: KMRelaySameOriginRedirectDelegate(),
+                delegateQueue: nil
+            )
         }
     }
 
     func checkDiagnostics(baseURL: URL, authToken: String?) async throws -> KMRelayDiagnosticsResponse {
+        try await checkDiagnostics(baseURL: baseURL, authToken: authToken, hmacSecret: nil)
+    }
+
+    func checkDiagnostics(baseURL: URL, authToken: String?, hmacSecret: String?) async throws -> KMRelayDiagnosticsResponse {
         let request = try buildRequest(
             baseURL: baseURL,
             path: "/v1/diagnostics",
             method: "GET",
             authToken: authToken,
+            hmacSecret: hmacSecret,
             body: nil
         )
         let data = try await perform(request)
@@ -257,6 +384,24 @@ final class KMRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
         killSwitch: Bool,
         permissions: [String: String]
     ) async throws {
+        try await syncPermissions(
+            baseURL: baseURL,
+            authToken: authToken,
+            consentEnabled: consentEnabled,
+            killSwitch: killSwitch,
+            permissions: permissions,
+            hmacSecret: nil
+        )
+    }
+
+    func syncPermissions(
+        baseURL: URL,
+        authToken: String?,
+        consentEnabled: Bool,
+        killSwitch: Bool,
+        permissions: [String: String],
+        hmacSecret: String?
+    ) async throws {
         let payload = PermissionsSyncRequest(
             consentEnabled: consentEnabled,
             killSwitch: killSwitch,
@@ -268,12 +413,17 @@ final class KMRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
             path: "/v1/apps/kakeimatch/permissions",
             method: "PUT",
             authToken: authToken,
+            hmacSecret: hmacSecret,
             body: body
         )
         _ = try await perform(request)
     }
 
     func setKillSwitch(baseURL: URL, authToken: String?, enabled: Bool) async throws {
+        try await setKillSwitch(baseURL: baseURL, authToken: authToken, enabled: enabled, hmacSecret: nil)
+    }
+
+    func setKillSwitch(baseURL: URL, authToken: String?, enabled: Bool, hmacSecret: String?) async throws {
         let payload = KillSwitchRequest(killSwitch: enabled)
         let body = try encodeJSON(payload)
         let request = try buildRequest(
@@ -281,28 +431,39 @@ final class KMRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
             path: "/v1/apps/kakeimatch/kill-switch",
             method: "POST",
             authToken: authToken,
+            hmacSecret: hmacSecret,
             body: body
         )
         _ = try await perform(request)
     }
 
     func pushSnapshot(baseURL: URL, authToken: String?, data: Data) async throws {
+        try await pushSnapshot(baseURL: baseURL, authToken: authToken, data: data, hmacSecret: nil)
+    }
+
+    func pushSnapshot(baseURL: URL, authToken: String?, data: Data, hmacSecret: String?) async throws {
         let request = try buildRequest(
             baseURL: baseURL,
             path: "/v1/apps/kakeimatch/snapshot",
             method: "PUT",
             authToken: authToken,
+            hmacSecret: hmacSecret,
             body: data
         )
         _ = try await perform(request)
     }
 
     func fetchPendingCommands(baseURL: URL, authToken: String?) async throws -> [KMRelayPendingItem] {
+        try await fetchPendingCommands(baseURL: baseURL, authToken: authToken, hmacSecret: nil)
+    }
+
+    func fetchPendingCommands(baseURL: URL, authToken: String?, hmacSecret: String?) async throws -> [KMRelayPendingItem] {
         let request = try buildRequest(
             baseURL: baseURL,
             path: "/v1/apps/kakeimatch/commands/pending",
             method: "GET",
             authToken: authToken,
+            hmacSecret: hmacSecret,
             body: nil
         )
         let data = try await perform(request)
@@ -315,24 +476,38 @@ final class KMRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
     }
 
     func submitCommandResult(baseURL: URL, authToken: String?, result: KMRelayCommandResult) async throws {
-        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
-        guard let encodedCommandId = result.commandId.addingPercentEncoding(withAllowedCharacters: allowed),
-              !encodedCommandId.isEmpty
-        else {
-            throw KMRelayAPIError.invalidURL
-        }
+        try await submitCommandResult(baseURL: baseURL, authToken: authToken, result: result, hmacSecret: nil)
+    }
+
+    func submitCommandResult(
+        baseURL: URL,
+        authToken: String?,
+        result: KMRelayCommandResult,
+        hmacSecret: String?
+    ) async throws {
+        let encodedCommandId = try validatedEncodedCommandId(result.commandId)
         let body = try encodeJSON(result)
         let request = try buildRequest(
             baseURL: baseURL,
             path: "/v1/apps/kakeimatch/commands/\(encodedCommandId)/result",
             method: "POST",
             authToken: authToken,
+            hmacSecret: hmacSecret,
             body: body
         )
         _ = try await perform(request)
     }
 
     func submitBatchResults(baseURL: URL, authToken: String?, results: [KMRelayCommandResult]) async throws {
+        try await submitBatchResults(baseURL: baseURL, authToken: authToken, results: results, hmacSecret: nil)
+    }
+
+    func submitBatchResults(
+        baseURL: URL,
+        authToken: String?,
+        results: [KMRelayCommandResult],
+        hmacSecret: String?
+    ) async throws {
         let payload = BatchCommandResultsRequest(results: results)
         let body = try encodeJSON(payload)
         let request = try buildRequest(
@@ -340,17 +515,61 @@ final class KMRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
             path: "/v1/apps/kakeimatch/commands/results",
             method: "POST",
             authToken: authToken,
+            hmacSecret: hmacSecret,
+            body: body
+        )
+        _ = try await perform(request)
+    }
+
+    func submitEncryptedCommandResult(
+        baseURL: URL,
+        authToken: String?,
+        encryptedResult: KMRelayEncryptedCommandResultWire,
+        hmacSecret: String?
+    ) async throws {
+        let encodedCommandId = try validatedEncodedCommandId(encryptedResult.commandId)
+        let body = try encodeJSON(encryptedResult)
+        let request = try buildRequest(
+            baseURL: baseURL,
+            path: "/v1/apps/kakeimatch/commands/\(encodedCommandId)/result",
+            method: "POST",
+            authToken: authToken,
+            hmacSecret: hmacSecret,
+            body: body
+        )
+        _ = try await perform(request)
+    }
+
+    func submitEncryptedBatchResults(
+        baseURL: URL,
+        authToken: String?,
+        results: [KMRelayEncryptedCommandResultWire],
+        hmacSecret: String?
+    ) async throws {
+        let payload = EncryptedBatchCommandResultsRequest(results: results)
+        let body = try encodeJSON(payload)
+        let request = try buildRequest(
+            baseURL: baseURL,
+            path: "/v1/apps/kakeimatch/commands/results",
+            method: "POST",
+            authToken: authToken,
+            hmacSecret: hmacSecret,
             body: body
         )
         _ = try await perform(request)
     }
 
     func deleteRelayData(baseURL: URL, authToken: String?) async throws {
+        try await deleteRelayData(baseURL: baseURL, authToken: authToken, hmacSecret: nil)
+    }
+
+    func deleteRelayData(baseURL: URL, authToken: String?, hmacSecret: String?) async throws {
         let request = try buildRequest(
             baseURL: baseURL,
             path: "/v1/apps/kakeimatch/relay-data",
             method: "DELETE",
             authToken: authToken,
+            hmacSecret: hmacSecret,
             body: nil
         )
         _ = try await perform(request)
@@ -358,11 +577,32 @@ final class KMRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
 
     // MARK: - Private Helpers
 
+    private func validatedEncodedCommandId(_ commandId: String) throws -> String {
+        let trimmed = commandId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != ".",
+              trimmed != "..",
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("..")
+        else {
+            throw KMRelayAPIError.invalidURL
+        }
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        guard let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: allowed),
+              !encoded.isEmpty
+        else {
+            throw KMRelayAPIError.invalidURL
+        }
+        return encoded
+    }
+
     private func buildRequest(
         baseURL: URL,
         path: String,
         method: String,
         authToken: String?,
+        hmacSecret: String? = nil,
         body: Data?
     ) throws -> URLRequest {
         guard let endpointURL = resolveEndpointURL(baseURL: baseURL, path: path) else {
@@ -383,6 +623,18 @@ final class KMRelayAPIClient: KMRelayAPIClientProtocol, @unchecked Sendable {
         if let body {
             request.httpBody = body
             request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        }
+
+        if let rawSecret = hmacSecret?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawSecret.isEmpty {
+            let timestamp = String(Int(Date().timeIntervalSince1970))
+            let signature = KMRelayCrypto.hmacSHA256Hex(
+                timestamp: timestamp,
+                body: body ?? Data(),
+                secret: rawSecret
+            )
+            request.setValue(timestamp, forHTTPHeaderField: "X-Relay-Timestamp")
+            request.setValue(signature, forHTTPHeaderField: "X-Relay-Signature")
         }
 
         return request
@@ -470,6 +722,10 @@ private struct BatchCommandResultsRequest: Encodable {
     let results: [KMRelayCommandResult]
 }
 
+private struct EncryptedBatchCommandResultsRequest: Encodable {
+    let results: [KMRelayEncryptedCommandResultWire]
+}
+
 private struct RelayErrorWireEnvelope: Decodable {
     struct Body: Decodable {
         let code: String?
@@ -492,20 +748,74 @@ private struct PendingCommandWireItem: Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case envelope
+        case encryptedEnvelope
         case commandId, idempotencyKey, issuedAt, origin, type, payload, baseUpdatedAt
         case expiresAt, state, status
+        case signature, signatureTimestamp, timestamp, signedBody
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let expiresAt = try container.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
+        let state =
+            try container.decodeIfPresent(KMRelayCommandStatus.self, forKey: .state)
+            ?? container.decodeIfPresent(KMRelayCommandStatus.self, forKey: .status)
+            ?? .pendingApproval
+        let signature = try container.decodeIfPresent(String.self, forKey: .signature)
+        let signatureTimestamp =
+            try container.decodeIfPresent(String.self, forKey: .signatureTimestamp)
+            ?? container.decodeIfPresent(String.self, forKey: .timestamp)
+        let rawSignedBody = try container.decodeIfPresent(String.self, forKey: .signedBody)
+
+        if let encrypted = try container.decodeIfPresent(KMRelayEncryptedPayload.self, forKey: .encryptedEnvelope) {
+            let outerCommandId = try container.decode(String.self, forKey: .commandId)
+            let canonicalBody: Data?
+            if let rawSignedBody {
+                canonicalBody = Data(rawSignedBody.utf8)
+            } else {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                canonicalBody = try? encoder.encode(encrypted)
+            }
+            let placeholderEnvelope = KMRelayCommandEnvelope(
+                commandId: outerCommandId,
+                issuedAt: "",
+                origin: "",
+                type: "",
+                payload: [:]
+            )
+            self.pendingItem = KMRelayPendingItem(
+                envelope: placeholderEnvelope,
+                expiresAt: expiresAt,
+                state: state,
+                signature: signature,
+                signatureTimestamp: signatureTimestamp,
+                encryptedEnvelope: encrypted,
+                outerCommandId: outerCommandId,
+                signedBodyData: canonicalBody
+            )
+            return
+        }
 
         if let envelope = try container.decodeIfPresent(KMRelayCommandEnvelope.self, forKey: .envelope) {
-            let expiresAt = try container.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
-            let state =
-                try container.decodeIfPresent(KMRelayCommandStatus.self, forKey: .state)
-                ?? container.decodeIfPresent(KMRelayCommandStatus.self, forKey: .status)
-                ?? .pendingApproval
-            self.pendingItem = KMRelayPendingItem(envelope: envelope, expiresAt: expiresAt, state: state)
+            let canonicalBody: Data?
+            if let rawSignedBody {
+                canonicalBody = Data(rawSignedBody.utf8)
+            } else {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                canonicalBody = try? encoder.encode(envelope)
+            }
+            self.pendingItem = KMRelayPendingItem(
+                envelope: envelope,
+                expiresAt: expiresAt,
+                state: state,
+                signature: signature,
+                signatureTimestamp: signatureTimestamp,
+                encryptedEnvelope: nil,
+                outerCommandId: envelope.commandId,
+                signedBodyData: canonicalBody
+            )
             return
         }
 
@@ -516,11 +826,6 @@ private struct PendingCommandWireItem: Decodable {
         let payload = try container.decodeIfPresent([String: KMRelayJSONValue].self, forKey: .payload) ?? [:]
         let baseUpdatedAt = try container.decodeIfPresent(String.self, forKey: .baseUpdatedAt)
         let idempotencyKey = try container.decodeIfPresent(String.self, forKey: .idempotencyKey)
-        let expiresAt = try container.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
-        let state =
-            try container.decodeIfPresent(KMRelayCommandStatus.self, forKey: .state)
-            ?? container.decodeIfPresent(KMRelayCommandStatus.self, forKey: .status)
-            ?? .pendingApproval
 
         let envelope = KMRelayCommandEnvelope(
             commandId: commandId,
@@ -531,6 +836,23 @@ private struct PendingCommandWireItem: Decodable {
             baseUpdatedAt: baseUpdatedAt,
             idempotencyKey: idempotencyKey
         )
-        self.pendingItem = KMRelayPendingItem(envelope: envelope, expiresAt: expiresAt, state: state)
+        let canonicalBody: Data?
+        if let rawSignedBody {
+            canonicalBody = Data(rawSignedBody.utf8)
+        } else {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            canonicalBody = try? encoder.encode(envelope)
+        }
+        self.pendingItem = KMRelayPendingItem(
+            envelope: envelope,
+            expiresAt: expiresAt,
+            state: state,
+            signature: signature,
+            signatureTimestamp: signatureTimestamp,
+            encryptedEnvelope: nil,
+            outerCommandId: commandId,
+            signedBodyData: canonicalBody
+        )
     }
 }

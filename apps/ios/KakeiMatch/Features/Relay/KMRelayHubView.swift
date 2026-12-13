@@ -11,7 +11,10 @@ struct KMRelayHubView: View {
     @State private var subpage: Subpage = .root
     @State private var showConsentSheet = false
     @State private var showRevokeConfirm = false
+    @State private var showAbandonDeleteConfirm = false
+    @State private var isRetryingDeletion = false
     @State private var statusMessage: String?
+    @State private var statusIsError = false
 
     private enum Subpage: Equatable {
         case root
@@ -41,6 +44,12 @@ struct KMRelayHubView: View {
                 relayEndpoint: configStore.relayBaseURLString,
                 deploymentMode: configStore.deploymentMode,
                 onAccept: {
+                    guard configStore.canEnableRelay else {
+                        statusIsError = true
+                        statusMessage = configStore.securityReadinessError() ?? "セキュリティ設定が未完了のため有効化できません。"
+                        showConsentSheet = false
+                        return
+                    }
                     permissionStore.grantConsent()
                     showConsentSheet = false
                     Task {
@@ -50,7 +59,8 @@ struct KMRelayHubView: View {
                                 authToken: configStore.readAuthToken(),
                                 consentEnabled: true,
                                 killSwitch: permissionStore.killSwitchEnabled,
-                                permissions: permissionStore.permissionsPayloadForRelay()
+                                permissions: permissionStore.permissionsPayloadForRelay(),
+                                hmacSecret: configStore.readHMACSecret()
                             )
                         }
                         if let repositories {
@@ -64,13 +74,23 @@ struct KMRelayHubView: View {
         .alert("同意を撤回して連携を解除しますか？", isPresented: $showRevokeConfirm) {
             Button("同意を撤回・データ削除", role: .destructive) {
                 Task {
-                    await coordinator.revokeConsentAndDeleteRelayData()
-                    statusMessage = "同意を撤回し、リレー上のデータを削除しました。"
+                    let outcome = await coordinator.revokeConsentAndDeleteRelayData()
+                    applyRevocationOutcome(outcome)
                 }
             }
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("リレーへの送信を即時停止し、リレー上のスナップショット・未処理コマンド・結果データを削除します。すべての能力は「不可」にリセットされます。")
+        }
+        .alert("ローカルの資格情報のみ破棄しますか？", isPresented: $showAbandonDeleteConfirm) {
+            Button("ローカル情報を破棄", role: .destructive) {
+                coordinator.abandonPendingRemoteDeletionLocally()
+                statusIsError = false
+                statusMessage = "ローカルの資格情報と削除待ち状態を破棄しました。必要に応じてリレー側のデータも手動で確認してください。"
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("リレーサーバーが既に廃止されている場合や認証トークンが失効（401）している場合のみ実行してください。リレー上に残っているデータは自動削除されません。")
         }
     }
 
@@ -91,7 +111,34 @@ struct KMRelayHubView: View {
                 .foregroundStyle(KMColor.muted)
 
             if let statusMessage {
-                KMBanner(status: .success, title: statusMessage, detail: nil)
+                KMBanner(status: statusIsError ? .danger : .success, title: statusMessage, detail: nil)
+            }
+
+            if configStore.pendingRemoteDeletion {
+                VStack(alignment: .leading, spacing: KMSpacing.space2) {
+                    KMBanner(
+                        status: .danger,
+                        title: "リレー側データの削除が未完了です",
+                        detail: configStore.pendingRemoteDeletionError
+                            ?? "ローカル連携は停止済みですが、リレー上のデータ削除が完了していません。ネットワーク復旧後に再試行してください。"
+                    )
+                    Button(isRetryingDeletion ? "削除を再試行中..." : "リレーデータ削除を再試行") {
+                        Task {
+                            isRetryingDeletion = true
+                            defer { isRetryingDeletion = false }
+                            let outcome = await coordinator.retryPendingRemoteDeletion()
+                            applyRevocationOutcome(outcome)
+                        }
+                    }
+                    .buttonStyle(KMButtonStyle(role: .destructive))
+                    .disabled(isRetryingDeletion)
+
+                    Button("削除できないためローカル情報のみ破棄") {
+                        showAbandonDeleteConfirm = true
+                    }
+                    .buttonStyle(KMButtonStyle(role: .text))
+                    .disabled(isRetryingDeletion)
+                }
             }
 
             if permissionStore.killSwitchEnabled {
@@ -116,7 +163,7 @@ struct KMRelayHubView: View {
 
             if !coordinator.pendingItems.isEmpty {
                 Button("承認待ちの操作を確認する（\(coordinator.pendingItems.count) 件）") {
-                    coordinator.isApprovalSheetPresented = true
+                    coordinator.openApprovalSheet()
                 }
                 .buttonStyle(KMButtonStyle(role: .primary))
             }
@@ -164,8 +211,10 @@ struct KMRelayHubView: View {
                                 Task {
                                     do {
                                         try await trashService.restore(id: entry.id, into: repositories.transactions)
+                                        statusIsError = false
                                         statusMessage = "ゴミ箱から取引を復元しました。"
                                     } catch {
+                                        statusIsError = true
                                         statusMessage = error.localizedDescription
                                     }
                                 }
@@ -187,13 +236,28 @@ struct KMRelayHubView: View {
                 }
                 .buttonStyle(KMButtonStyle(role: .destructive))
             } else {
+                if let readinessError = configStore.securityReadinessError() {
+                    KMBanner(status: .warning, title: "連携を有効化する前の確認", detail: readinessError)
+                }
                 Button("明示的同意を確認して連携を有効化") {
                     showConsentSheet = true
                 }
                 .buttonStyle(KMButtonStyle(role: .primary))
+                .disabled(!configStore.canEnableRelay || configStore.pendingRemoteDeletion)
             }
         }
         .accessibilityIdentifier("relay.hub")
+    }
+
+    private func applyRevocationOutcome(_ outcome: KMRelayRevocationOutcome) {
+        switch outcome {
+        case .completed:
+            statusIsError = false
+            statusMessage = "同意を撤回し、リレー上のデータを削除しました。"
+        case .remoteDeletionPending(let reason, _):
+            statusIsError = true
+            statusMessage = "ローカル連携は停止しましたが、リレー側データの削除に失敗しました（\(reason)）。再試行してください。"
+        }
     }
 
     private func statusRow(label: String, value: String) -> some View {

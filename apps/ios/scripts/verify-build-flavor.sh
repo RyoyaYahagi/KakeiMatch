@@ -87,6 +87,18 @@ else
   pass "Info.plist KMStoreKitSandboxUI is the Boolean $sandbox_ui"
 fi
 
+plist_dump_all="$(plutil -p "$plist" 2>/dev/null || true)"
+if LC_ALL=C grep -q '"CFBundleURLSchemes"' <<<"$plist_dump_all" && LC_ALL=C grep -q '"kakeimatch"' <<<"$plist_dump_all"; then
+  pass "Info.plist CFBundleURLTypes includes kakeimatch scheme"
+else
+  fail "Info.plist CFBundleURLTypes is missing kakeimatch URL scheme"
+fi
+if LC_ALL=C grep -q '"UIBackgroundModes"' <<<"$plist_dump_all" && LC_ALL=C grep -q '"remote-notification"' <<<"$plist_dump_all"; then
+  pass "Info.plist UIBackgroundModes includes remote-notification"
+else
+  fail "Info.plist UIBackgroundModes is missing remote-notification"
+fi
+
 muse_hits="$(LC_ALL=C grep -a -o -E 'KMMuse(Export|Snapshot)[A-Za-z0-9_]*' "$dump" | sort -u | head -5 || true)"
 # Check both the extracted symbol/string dump and the raw binaries so UTF-8 Japanese literals
 # are found reliably (macOS `strings` only prints ASCII).

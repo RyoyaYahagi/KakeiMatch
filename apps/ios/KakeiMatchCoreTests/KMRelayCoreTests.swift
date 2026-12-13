@@ -356,4 +356,361 @@ struct KMRelayCoreTests {
         let dataSection = try #require(sections.first { $0.title == "データ" })
         #expect(dataSection.rows.contains { $0.destination == .relay && $0.value == "未設定" })
     }
+
+    // MARK: - Negative Tests (Blockers 1, 3, 4, 5, 6)
+
+    @Test("Blocker 1: DeepLink and host-change clear existing secrets and block unsafe submission")
+    func setupDraftClearsSecretsOnDeepLinkAndHostChange() throws {
+        var draft = KMRelaySetupDraft.loaded(
+            relayBaseURLString: "https://trusted.example.com",
+            authToken: "secret-auth-token",
+            e2eeKey: KMRelayCrypto.generateE2EEKeyBase64(),
+            hmacSecret: "hmac-secret-1234567890",
+            deploymentMode: .cloudflareWorkers,
+            notificationTransport: .ntfy,
+            ntfyBaseURLString: "https://ntfy.sh",
+            ntfyTopic: "topic-a"
+        )
+        let attackerURL = try #require(URL(string: "https://attacker.evil.example"))
+        draft.applyDeepLink(KMRelayPairRequest(relayURL: attackerURL, token: "pair-evil", tokenId: nil))
+        #expect(draft.relayURLInput == "https://attacker.evil.example")
+        #expect(draft.authTokenInput.isEmpty)
+        #expect(draft.e2eeKeyInput.isEmpty)
+        #expect(draft.hmacSecretInput.isEmpty)
+
+        // 手動でオリジン変更した場合も既存シークレットを自動クリア
+        var manualDraft = KMRelaySetupDraft.loaded(
+            relayBaseURLString: "https://trusted.example.com",
+            authToken: "secret-auth-token",
+            e2eeKey: KMRelayCrypto.generateE2EEKeyBase64(),
+            hmacSecret: "hmac-secret-1234567890",
+            deploymentMode: .homeHost,
+            notificationTransport: .ntfy,
+            ntfyBaseURLString: "https://ntfy.sh",
+            ntfyTopic: "topic-a"
+        )
+        manualDraft.handleRelayURLChanged("https://other-host.example.com")
+        #expect(manualDraft.authTokenInput.isEmpty)
+        #expect(manualDraft.e2eeKeyInput.isEmpty)
+        #expect(manualDraft.hmacSecretInput.isEmpty)
+
+        // 新ホストでペアリングトークンなしは拒否
+        manualDraft.hmacSecretInput = "new-hmac-secret-1234567890"
+        let existingURL = try #require(URL(string: "https://trusted.example.com"))
+        let hostChangeResult = manualDraft.validateForSubmission(
+            isCurrentlyPaired: true,
+            existingRelayURL: existingURL,
+            pendingRemoteDeletion: false
+        )
+        #expect(hostChangeResult == .failure(.pairingTokenRequiredForNewOrChangedHost))
+
+        // pendingRemoteDeletion 中は提出拒否
+        manualDraft.pairingTokenInput = "pair-ok"
+        let pendingDeleteResult = manualDraft.validateForSubmission(
+            isCurrentlyPaired: true,
+            existingRelayURL: existingURL,
+            pendingRemoteDeletion: true
+        )
+        #expect(pendingDeleteResult == .failure(.pendingRemoteDeletionBlocked))
+
+        // HMAC シークレット短すぎは拒否
+        manualDraft.hmacSecretInput = "short"
+        let shortHMACResult = manualDraft.validateForSubmission(
+            isCurrentlyPaired: true,
+            existingRelayURL: existingURL,
+            pendingRemoteDeletion: false
+        )
+        #expect(shortHMACResult == .failure(.missingOrInvalidHMACSecret))
+    }
+
+    @Test("Blocker 3: Snapshot filters strictly by read capabilities and enforces limits")
+    func snapshotEnforcesReadCapabilitiesAndLimits() throws {
+        let now = Date(timeIntervalSince1970: 1_775_980_800) // 2026-04-12T08:00:00Z
+        let account = KMAccount(id: "acc-1", name: "銀行", accountType: .bank, balanceYen: 50_000)
+        let category = KMCategory(id: "cat-1", name: "食費")
+        let recentTx = KMTransaction(
+            id: "tx-recent",
+            date: try KMDate("2026-04-01"),
+            amountYen: -1_200,
+            kind: .expense,
+            payeeName: "スーパー",
+            accountId: "acc-1",
+            categoryId: "cat-1"
+        )
+        let oldTx = KMTransaction(
+            id: "tx-old",
+            date: try KMDate("2024-01-01"),
+            amountYen: -3_000,
+            kind: .expense,
+            payeeName: "古い取引",
+            accountId: "acc-1",
+            categoryId: "cat-1"
+        )
+
+        // 全 read 能力 denied -> fail-closed
+        #expect(throws: KMRelaySnapshotError.noAllowedReadCapabilities) {
+            _ = try KMRelaySnapshotBuilder.makeSnapshot(
+                accounts: [account],
+                categories: [category],
+                transactions: [recentTx, oldTx],
+                allowedReadCapabilities: [],
+                generatedAt: now
+            )
+        }
+        let url = try #require(URL(string: "https://relay.example.com"))
+        #expect(!KMRelaySnapshotPushPolicy.shouldPush(
+            consentEnabled: true,
+            killSwitchEnabled: false,
+            isPaired: true,
+            baseURL: url,
+            deploymentMode: .homeHost,
+            hasE2EEKey: false,
+            hasHMACSecret: true,
+            pendingRemoteDeletion: false,
+            allowedReadCapabilities: [],
+            fingerprint: "fp-1",
+            lastPushedFingerprint: nil
+        ))
+        #expect(!KMRelaySnapshotPushPolicy.shouldPush(
+            consentEnabled: true,
+            killSwitchEnabled: false,
+            isPaired: true,
+            baseURL: url,
+            deploymentMode: .homeHost,
+            hasE2EEKey: false,
+            hasHMACSecret: false,
+            pendingRemoteDeletion: false,
+            allowedReadCapabilities: [.readCategories],
+            fingerprint: "fp-1",
+            lastPushedFingerprint: nil
+        ))
+
+        // readMonthly のみ許可: transactions は空、monthly は生成される
+        let monthlyOnly = try KMRelaySnapshotBuilder.makeSnapshot(
+            accounts: [account],
+            categories: [category],
+            transactions: [recentTx, oldTx],
+            allowedReadCapabilities: [.readMonthly],
+            generatedAt: now
+        )
+        #expect(monthlyOnly.transactions.isEmpty)
+        #expect(monthlyOnly.accounts.isEmpty)
+        #expect(monthlyOnly.categories.isEmpty)
+        #expect(monthlyOnly.summary == nil)
+        #expect(monthlyOnly.monthly.contains { $0.month == "2026-04" && $0.expenseYen == 1_200 })
+
+        // lookback / maxTransactions / maxPayloadBytes 上限
+        let limited = try KMRelaySnapshotBuilder.makeSnapshot(
+            accounts: [account],
+            categories: [category],
+            transactions: [recentTx, oldTx],
+            allowedReadCapabilities: [.readTransactions],
+            limits: KMRelaySnapshotLimits(
+                transactionLookbackMonths: 12,
+                maxTransactions: 1,
+                monthlyLookbackMonths: 12,
+                maxPayloadBytes: 2_097_152
+            ),
+            generatedAt: now
+        )
+        #expect(limited.transactions.map(\.id) == ["tx-recent"])
+        #expect(limited.truncation?.transactionsTruncated == true)
+        #expect(throws: KMRelaySnapshotError.payloadTooLarge(actualBytes: try KMRelaySnapshotBuilder.encodeJSONData(limited).count, maxBytes: 10)) {
+            _ = try KMRelaySnapshotBuilder.encodeJSONData(limited, maxBytes: 10)
+        }
+    }
+
+    @Test("Blocker 4 & 5: Approval digest detects tampering and crypto rejects invalid HMAC/AAD")
+    func approvalDigestAndCryptoNegativeCases() throws {
+        let baseEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-1",
+            issuedAt: "2026-04-12T08:00:00Z",
+            origin: "mcp",
+            type: "transaction.add",
+            payload: ["amountYen": .int(1_000)]
+        )
+        let tamperedEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-1",
+            issuedAt: "2026-04-12T08:00:00Z",
+            origin: "mcp",
+            type: "transaction.add",
+            payload: ["amountYen": .int(99_999)]
+        )
+        let itemA = KMRelayPendingItem(envelope: baseEnv, expiresAt: "2026-04-19T08:00:00Z", state: .pendingApproval)
+        let itemB = KMRelayPendingItem(envelope: tamperedEnv, expiresAt: "2026-04-19T08:00:00Z", state: .pendingApproval)
+        #expect(KMRelayApprovalDigest.digest(for: itemA) != KMRelayApprovalDigest.digest(for: itemB))
+
+        // HMAC 改ざん・期限切れ拒否
+        let now = Date(timeIntervalSince1970: 1_775_980_800)
+        let body = Data("{\"hello\":\"world\"}".utf8)
+        let secret = "super-secret-hmac-key-123456"
+        let validTs = String(Int(now.timeIntervalSince1970))
+        let validSig = KMRelayCrypto.hmacSHA256Hex(timestamp: validTs, body: body, secret: secret)
+        #expect(KMRelayCrypto.verifyHMACSHA256(timestamp: validTs, body: body, signatureHex: validSig, secret: secret, now: now))
+        #expect(!KMRelayCrypto.verifyHMACSHA256(timestamp: validTs, body: Data("tampered".utf8), signatureHex: validSig, secret: secret, now: now))
+        #expect(!KMRelayCrypto.verifyHMACSHA256(timestamp: String(Int(now.timeIntervalSince1970) - 600), body: body, signatureHex: validSig, secret: secret, now: now))
+
+        // E2EE AAD 不一致拒否
+        let key = KMRelayCrypto.generateE2EEKeyBase64()
+        let enc = try KMRelayCrypto.encrypt(plaintext: body, keyBase64: key, aad: "kakeimatch:command:v1:cmd-1")
+        #expect(throws: Error.self) {
+            _ = try KMRelayCrypto.decrypt(payload: enc, keyBase64: key, aad: "kakeimatch:command:v1:cmd-2")
+        }
+    }
+
+    @Test("Blocker 6: TransactionUpdatePlanner preserves transfer/split invariants and rejects corrupt updates")
+    func transactionUpdatePlannerNegativeCases() throws {
+        let now = Date(timeIntervalSince1970: 1_775_980_800)
+        let accounts = [
+            KMAccount(id: "acc-a", name: "口座A", accountType: .bank, balanceYen: 100_000),
+            KMAccount(id: "acc-b", name: "口座B", accountType: .bank, balanceYen: 50_000),
+            KMAccount(id: "acc-c", name: "口座C", accountType: .cash, balanceYen: 10_000),
+        ]
+        let categories = [
+            KMCategory(id: "cat-food", name: "食費"),
+            KMCategory(id: "cat-daily", name: "日用品"),
+        ]
+        let outLeg = KMTransaction(
+            id: "tr-out",
+            date: try KMDate("2026-04-10"),
+            amountYen: -10_000,
+            kind: .transfer,
+            payeeName: "口座B へ振替",
+            accountId: "acc-a",
+            transferAccountId: "acc-b",
+            transferId: "tr-in",
+            updatedAt: now
+        )
+        let inLeg = KMTransaction(
+            id: "tr-in",
+            date: try KMDate("2026-04-10"),
+            amountYen: 10_000,
+            kind: .transfer,
+            payeeName: "口座A から振替",
+            accountId: "acc-b",
+            transferAccountId: "acc-a",
+            transferId: "tr-out",
+            updatedAt: now
+        )
+
+        // 1) 入金側(inLeg)の金額・相手口座変更で符号(+15,000 / -15,000)とペア口座が保たれる
+        let inLegUpdate = KMRelayCommandEnvelope(
+            commandId: "cmd-tr-1",
+            issuedAt: "2026-04-12T08:00:00Z",
+            origin: "mcp",
+            type: "transaction.update",
+            payload: [
+                "id": .string("tr-in"),
+                "amountYen": .int(15_000),
+                "transferAccountId": .string("acc-c"),
+            ]
+        )
+        let trPlan = try KMRelayTransactionUpdatePlanner.plan(
+            envelope: inLegUpdate,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: [outLeg, inLeg],
+            now: now,
+            requireOptimisticLock: false
+        ).get()
+        #expect(trPlan.after.amountYen == 15_000)
+        #expect(trPlan.peerAfter?.amountYen == -15_000)
+        #expect(trPlan.after.transferAccountId == "acc-c")
+        #expect(trPlan.peerAfter?.accountId == "acc-c")
+
+        // 2) 振替に対する自己振替・categoryId指定は拒否
+        let selfTransferEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-tr-self",
+            issuedAt: "2026-04-12T08:00:00Z",
+            origin: "mcp",
+            type: "transaction.update",
+            payload: ["id": .string("tr-out"), "transferAccountId": .string("acc-a")]
+        )
+        if case .failure(let err) = KMRelayTransactionUpdatePlanner.plan(
+            envelope: selfTransferEnv,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: [outLeg, inLeg],
+            now: now,
+            requireOptimisticLock: false
+        ) {
+            #expect(err.code == .INVALID_ARGUMENT)
+        } else {
+            Issue.record("自己振替は拒否されるべき")
+        }
+
+        let transferCatEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-tr-cat",
+            issuedAt: "2026-04-12T08:00:00Z",
+            origin: "mcp",
+            type: "transaction.update",
+            payload: ["id": .string("tr-out"), "categoryId": .string("cat-food")]
+        )
+        if case .failure(let err) = KMRelayTransactionUpdatePlanner.plan(
+            envelope: transferCatEnv,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: [outLeg, inLeg],
+            now: now,
+            requireOptimisticLock: false
+        ) {
+            #expect(err.code == .INVALID_ARGUMENT)
+        } else {
+            Issue.record("振替への categoryId 指定は拒否されるべき")
+        }
+
+        // 3) 分割取引の amountYen 単独変更（合計不整合）や splits: null 暗黙削除を拒否
+        let splitTx = KMTransaction(
+            id: "tx-split",
+            date: try KMDate("2026-04-10"),
+            amountYen: -2_000,
+            kind: .expense,
+            accountId: "acc-a",
+            isSplit: true,
+            splits: [
+                KMTransactionSplit(id: "sp-1", categoryId: "cat-food", amountYen: 1_200, memo: "食材"),
+                KMTransactionSplit(id: "sp-2", categoryId: "cat-daily", amountYen: 800, memo: "洗剤"),
+            ],
+            updatedAt: now
+        )
+        let mismatchAmtEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-sp-amt",
+            issuedAt: "2026-04-12T08:00:00Z",
+            origin: "mcp",
+            type: "transaction.update",
+            payload: ["id": .string("tx-split"), "amountYen": .int(2_500)]
+        )
+        if case .failure(let err) = KMRelayTransactionUpdatePlanner.plan(
+            envelope: mismatchAmtEnv,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: [splitTx],
+            now: now,
+            requireOptimisticLock: false
+        ) {
+            #expect(err.code == .INVALID_ARGUMENT)
+        } else {
+            Issue.record("分割取引の合計不整合更新は拒否されるべき")
+        }
+
+        let wipeSplitsEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-sp-null",
+            issuedAt: "2026-04-12T08:00:00Z",
+            origin: "mcp",
+            type: "transaction.update",
+            payload: ["id": .string("tx-split"), "splits": .null]
+        )
+        if case .failure(let err) = KMRelayTransactionUpdatePlanner.plan(
+            envelope: wipeSplitsEnv,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: [splitTx],
+            now: now,
+            requireOptimisticLock: false
+        ) {
+            #expect(err.code == .INVALID_ARGUMENT)
+        } else {
+            Issue.record("分割取引の splits: null 暗黙削除は拒否されるべき")
+        }
+    }
 }

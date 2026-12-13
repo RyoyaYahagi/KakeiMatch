@@ -66,6 +66,36 @@ import Foundation
         guard let primary = rows.first else {
             throw KMDataError.invalidData("保存する取引が空です。")
         }
+        let rowsById = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        for row in rows {
+            if row.kind == .transfer {
+                guard let peerId = row.transferId,
+                      let peer = rowsById[peerId],
+                      peer.kind == .transfer,
+                      peer.transferId == row.id,
+                      peer.accountId != row.accountId,
+                      peer.transferAccountId == row.accountId,
+                      peer.amountYen == -row.amountYen,
+                      peer.date == row.date,
+                      row.categoryId == nil,
+                      row.isSplit != true,
+                      (row.splits ?? []).isEmpty
+                else {
+                    throw KMDataError.invalidData("振替ペアの不変条件を満たさない取引は保存できません。")
+                }
+            }
+            if row.isSplit == true || !(row.splits ?? []).isEmpty {
+                let splits = row.splits ?? []
+                guard row.kind == .expense,
+                      row.categoryId == nil,
+                      (2...101).contains(splits.count),
+                      splits.allSatisfy({ $0.amountYen < 0 }),
+                      splits.reduce(0, { $0 + $1.amountYen }) == row.amountYen
+                else {
+                    throw KMDataError.invalidData("分割取引の不変条件（支出・親カテゴリなし・2〜101件・合計一致）を満たさないため保存できません。")
+                }
+            }
+        }
         for payee in payees {
             commitPayee(payee)
         }

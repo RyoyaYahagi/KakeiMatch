@@ -3,6 +3,7 @@ import SwiftUI
 /// 13 能力の個別権限設定（D1 選択制限＋キルスイッチ）
 struct KMRelayPermissionsView: View {
     var onBack: () -> Void
+    @Environment(\.repositories) private var repositories
     @State private var permissionStore = KMRelayPermissionStore.shared
     @State private var configStore = KMRelayConfigurationStore.shared
     @State private var coordinator = KMRelayApprovalCoordinator.shared
@@ -97,7 +98,9 @@ struct KMRelayPermissionsView: View {
                             get: { permissionStore.level(for: capability) },
                             set: { newLevel in
                                 permissionStore.setLevel(newLevel, for: capability)
-                                Task { await syncToRelay() }
+                                Task {
+                                    await syncToRelay(refreshSnapshot: capability.kind == .read)
+                                }
                             }
                         )) {
                             ForEach(capability.selectableLevels) { level in
@@ -105,7 +108,7 @@ struct KMRelayPermissionsView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .disabled(!permissionStore.consentEnabled || permissionStore.killSwitchEnabled)
+                        .disabled(!permissionStore.consentEnabled || permissionStore.killSwitchEnabled || configStore.pendingRemoteDeletion)
                     }
                     if capability != capabilities.last {
                         Divider()
@@ -118,17 +121,24 @@ struct KMRelayPermissionsView: View {
         }
     }
 
-    private func syncToRelay() async {
-        guard let baseURL = configStore.validatedRelayBaseURL, configStore.isPaired else { return }
+    private func syncToRelay(refreshSnapshot: Bool = false) async {
+        guard !configStore.pendingRemoteDeletion,
+              let baseURL = configStore.validatedRelayBaseURL,
+              configStore.isPaired
+        else { return }
         do {
             try await KMRelayAPIClient.shared.syncPermissions(
                 baseURL: baseURL,
                 authToken: configStore.readAuthToken(),
                 consentEnabled: permissionStore.consentEnabled,
                 killSwitch: permissionStore.killSwitchEnabled,
-                permissions: permissionStore.permissionsPayloadForRelay()
+                permissions: permissionStore.permissionsPayloadForRelay(),
+                hmacSecret: configStore.readHMACSecret()
             )
             syncError = nil
+            if refreshSnapshot, let repositories {
+                _ = await KMRelaySnapshotPusher.shared.pushIfNeeded(repositories: repositories, force: true)
+            }
         } catch {
             syncError = error.localizedDescription
         }

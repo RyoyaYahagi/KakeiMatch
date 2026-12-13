@@ -442,18 +442,97 @@ struct KMRelayPendingItem: Codable, Equatable, Identifiable, Sendable {
     let envelope: KMRelayCommandEnvelope
     let expiresAt: String
     let state: KMRelayCommandStatus
+    let signature: String?
+    let signatureTimestamp: String?
+    let encryptedEnvelope: KMRelayEncryptedEnvelope?
+    let outerCommandId: String?
+    let signedBodyData: Data?
 
     var id: String { envelope.commandId }
 
     init(
         envelope: KMRelayCommandEnvelope,
         expiresAt: String,
-        state: KMRelayCommandStatus = .pendingApproval
+        state: KMRelayCommandStatus = .pendingApproval,
+        signature: String? = nil,
+        signatureTimestamp: String? = nil,
+        encryptedEnvelope: KMRelayEncryptedEnvelope? = nil,
+        outerCommandId: String? = nil,
+        signedBodyData: Data? = nil
     ) {
         self.envelope = envelope
         self.expiresAt = expiresAt
         self.state = state
+        self.signature = signature
+        self.signatureTimestamp = signatureTimestamp
+        self.encryptedEnvelope = encryptedEnvelope
+        self.outerCommandId = outerCommandId
+        self.signedBodyData = signedBodyData
     }
+}
+
+/// 承認シート表示時点のコマンド指紋（TOCTOU 防止用：ID だけでなく内容・冪等キー・期限を固定）
+struct KMRelayApprovalDigest: Equatable, Hashable, Sendable {
+    let commandId: String
+    let payloadHash: String
+    let idempotencyKey: String?
+    let expiresAt: String
+
+    init(item: KMRelayPendingItem) {
+        self.commandId = item.envelope.commandId
+        self.payloadHash = item.envelope.canonicalPayloadHash()
+        self.idempotencyKey = item.envelope.idempotencyKey
+        self.expiresAt = item.expiresAt
+    }
+
+    init(commandId: String, payloadHash: String, idempotencyKey: String?, expiresAt: String) {
+        self.commandId = commandId
+        self.payloadHash = payloadHash
+        self.idempotencyKey = idempotencyKey
+        self.expiresAt = expiresAt
+    }
+}
+
+/// 承認シート表示時点のコマンド集合を固定する不変セッション
+struct KMRelayApprovalSession: Equatable, Sendable {
+    let id: UUID
+    let capturedAt: Date
+    let items: [KMRelayPendingItem]
+    let digestsByCommandId: [String: KMRelayApprovalDigest]
+    let highlightedCommandId: String?
+
+    init(
+        id: UUID = UUID(),
+        capturedAt: Date = Date(),
+        items: [KMRelayPendingItem],
+        highlightedCommandId: String? = nil
+    ) {
+        self.id = id
+        self.capturedAt = capturedAt
+        self.items = items
+        self.digestsByCommandId = Dictionary(
+            uniqueKeysWithValues: items.map { ($0.id, KMRelayApprovalDigest(item: $0)) }
+        )
+        self.highlightedCommandId = highlightedCommandId
+    }
+
+    func removing(commandIds: Set<String>) -> KMRelayApprovalSession {
+        KMRelayApprovalSession(
+            id: id,
+            capturedAt: capturedAt,
+            items: items.filter { !commandIds.contains($0.id) },
+            highlightedCommandId: highlightedCommandId.flatMap { commandIds.contains($0) ? nil : $0 }
+        )
+    }
+}
+
+/// Workers+D1 E2EE 送信用の暗号化済みコマンド結果ワイヤ DTO（平文ペイロードをリレーに残さない）
+struct KMRelayEncryptedCommandResultWire: Codable, Equatable, Sendable {
+    let commandId: String
+    let idempotencyKey: String?
+    let status: KMRelayCommandStatus
+    let processedAt: String
+    let encryptedEnvelope: KMRelayEncryptedEnvelope
 }
 
 /// 監査ログ1件

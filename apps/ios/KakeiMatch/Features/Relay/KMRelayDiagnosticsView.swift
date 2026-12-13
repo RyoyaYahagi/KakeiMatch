@@ -30,6 +30,7 @@ struct KMRelayDiagnosticsView: View {
             VStack(alignment: .leading, spacing: KMSpacing.space2) {
                 diagRow("リレー URL", configStore.relayBaseURLString.isEmpty ? "未設定" : configStore.relayBaseURLString)
                 diagRow("配置モード", configStore.deploymentMode.displayName)
+                diagRow("HMAC 署名鍵", configStore.hasValidHMACSecret ? "設定済み" : "未設定")
                 diagRow("E2EE 鍵", configStore.hasValidE2EEKey ? "設定済み" : "未設定")
                 diagRow("最終スナップショット送信", configStore.lastSnapshotPushedAt?.formatted(date: .abbreviated, time: .shortened) ?? "未送信")
                 if let diag = diagnostics {
@@ -51,13 +52,13 @@ struct KMRelayDiagnosticsView: View {
                 Task { await runDiagnostics() }
             }
             .buttonStyle(KMButtonStyle(role: .primary))
-            .disabled(isChecking)
+            .disabled(isChecking || configStore.pendingRemoteDeletion)
 
             Button(isPushing ? "送信中..." : "最小化スナップショットを今すぐ送信") {
                 Task { await pushNow() }
             }
             .buttonStyle(KMButtonStyle(role: .secondary))
-            .disabled(isPushing)
+            .disabled(isPushing || configStore.pendingRemoteDeletion)
         }
         .accessibilityIdentifier("relay.diagnostics")
     }
@@ -76,6 +77,11 @@ struct KMRelayDiagnosticsView: View {
     }
 
     private func runDiagnostics() async {
+        guard !configStore.pendingRemoteDeletion else {
+            isError = true
+            message = "リレー側データ削除が未完了のため診断を実行できません。"
+            return
+        }
         guard let baseURL = configStore.validatedRelayBaseURL else {
             isError = true
             message = "リレー URL が未設定です。"
@@ -86,7 +92,8 @@ struct KMRelayDiagnosticsView: View {
         do {
             let result = try await KMRelayAPIClient.shared.checkDiagnostics(
                 baseURL: baseURL,
-                authToken: configStore.readAuthToken()
+                authToken: configStore.readAuthToken(),
+                hmacSecret: configStore.readHMACSecret()
             )
             diagnostics = result
             configStore.lastDiagnosticsAt = Date()
@@ -100,6 +107,11 @@ struct KMRelayDiagnosticsView: View {
 
     private func pushNow() async {
         guard let repositories else { return }
+        guard !configStore.pendingRemoteDeletion else {
+            isError = true
+            message = "リレー側データ削除が未完了のため送信できません。"
+            return
+        }
         isPushing = true
         defer { isPushing = false }
         let result = await KMRelaySnapshotPusher.shared.pushIfNeeded(repositories: repositories, force: true)
@@ -109,7 +121,7 @@ struct KMRelayDiagnosticsView: View {
             message = "最小化スナップショットを送信しました（取引 \(count) 件）。"
         case .skipped:
             isError = true
-            message = "送信条件（明示的同意・ペアリング・E2EE鍵等）を満たしていないためスキップされました。"
+            message = "送信条件（明示的同意・ペアリング・許可済み読み取り権限・HMAC/E2EE鍵）を満たしていないためスキップされました。"
         case .failed(let detail):
             isError = true
             message = "送信に失敗しました: \(detail)"

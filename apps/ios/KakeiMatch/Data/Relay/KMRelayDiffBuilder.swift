@@ -65,6 +65,8 @@ enum KMRelayDiffBuilder {
             return buildTransactionUpdate(
                 envelope: envelope,
                 title: title,
+                accounts: accounts,
+                categories: categories,
                 transactions: transactions,
                 accountNameById: accountNameById,
                 categoryNameById: categoryNameById,
@@ -253,6 +255,8 @@ enum KMRelayDiffBuilder {
     private static func buildTransactionUpdate(
         envelope: KMRelayCommandEnvelope,
         title: String,
+        accounts: [KMAccount],
+        categories: [KMCategory],
         transactions: [KMTransaction],
         accountNameById: [String: String],
         categoryNameById: [String: String],
@@ -261,89 +265,56 @@ enum KMRelayDiffBuilder {
         let p = envelope.payload
         let txId = p["id"]?.stringValue ?? ""
         let existing = transactions.first { $0.id == txId }
-        var changes: [KMRelayDiffChange] = []
-
-        if let newDate = p["date"]?.stringValue {
-            changes.append(KMRelayDiffChange(label: "日付", before: existing?.date.rawValue, after: newDate))
-        }
-        if let newAmount = p["amountYen"]?.intValue {
-            changes.append(KMRelayDiffChange(
-                label: "金額",
-                before: existing.map { formatYen(abs($0.amountYen)) },
-                after: formatYen(newAmount)
-            ))
-        }
-        if let newAccountId = p["accountId"]?.stringValue {
-            changes.append(KMRelayDiffChange(
-                label: "口座",
-                before: existing.map { accountNameById[$0.accountId] ?? $0.accountId },
-                after: accountNameById[newAccountId] ?? newAccountId
-            ))
-        }
-        if let newTransferId = p["transferAccountId"]?.stringValue {
-            changes.append(KMRelayDiffChange(
-                label: "振替先口座",
-                before: existing?.transferAccountId.map { accountNameById[$0] ?? $0 },
-                after: accountNameById[newTransferId] ?? newTransferId
-            ))
-        }
-        if let catVal = p["categoryId"] {
-            let afterLabel = catVal.stringValue.map { categoryNameById[$0] ?? $0 } ?? "なし"
-            let beforeLabel = existing?.categoryId.map { categoryNameById[$0] ?? $0 } ?? "なし"
-            changes.append(KMRelayDiffChange(label: "カテゴリ", before: beforeLabel, after: afterLabel))
-        }
-        if let payeeVal = p["payeeName"] {
-            changes.append(KMRelayDiffChange(
-                label: "支払先",
-                before: existing?.payeeName ?? "なし",
-                after: payeeVal.stringValue ?? "なし"
-            ))
-        }
-        if let memoVal = p["memo"] {
-            changes.append(KMRelayDiffChange(
-                label: "メモ",
-                before: existing?.memo ?? "",
-                after: memoVal.stringValue ?? ""
-            ))
-        }
-        if let excluded = p["excludedFromSpending"]?.boolValue {
-            changes.append(KMRelayDiffChange(
-                label: "支出集計除外",
-                before: (existing?.excludedFromSpending == true) ? "除外する" : "含める",
-                after: excluded ? "除外する" : "含める"
-            ))
-        }
-
-        let splits = parseSplitRows(p["splits"]?.arrayValue, categoryNameById: categoryNameById)
-
-        let effectiveType = existing?.kind.rawValue ?? "expense"
-        let effectiveDate = p["date"]?.stringValue ?? existing?.date.rawValue ?? ""
-        let effectiveAmount = p["amountYen"]?.intValue ?? existing.map { abs($0.amountYen) } ?? 0
-        let effectiveAccount = p["accountId"]?.stringValue ?? existing?.accountId ?? ""
-        let effectivePayee = p["payeeName"]?.stringValue ?? existing?.payeeName
-        let warning: KMRelayWarningObject? = effectiveAmount > 0 ? detectDuplicateWarning(
-            type: effectiveType,
-            date: effectiveDate,
-            amountYen: effectiveAmount,
-            accountId: effectiveAccount,
-            payeeName: effectivePayee,
-            excludingTransactionId: txId,
-            excludingCommandId: envelope.commandId,
-            transactions: transactions,
-            pendingEnvelopes: pendingEnvelopes
-        ) : nil
-
         let subtitle = existing.map { "\($0.date.rawValue) ・ \(formatYen(abs($0.amountYen))) ・ \($0.payeeName ?? txId)" } ?? "取引 ID: \(txId)"
-        return KMRelayDiffSummary(
-            id: envelope.commandId,
-            title: title,
-            subtitle: subtitle,
-            isDestructive: false,
-            changes: changes,
-            splits: splits,
-            duplicateWarning: warning,
-            notes: []
+
+        let planResult = KMRelayTransactionUpdatePlanner.plan(
+            envelope: envelope,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: transactions,
+            now: Date(),
+            requireOptimisticLock: false
         )
+
+        switch planResult {
+        case .failure(let err):
+            return KMRelayDiffSummary(
+                id: envelope.commandId,
+                title: title,
+                subtitle: subtitle,
+                isDestructive: false,
+                changes: [],
+                splits: existingSplitRows(existing?.splits, categoryNameById: categoryNameById),
+                duplicateWarning: nil,
+                notes: ["適用不可（\(err.code.rawValue)）: \(err.message)"]
+            )
+        case .success(let plan):
+            let after = plan.after
+            let effectivePayee = p.keys.contains("payeeName") ? after.payeeName : existing?.payeeName
+            let warning: KMRelayWarningObject? = abs(after.amountYen) > 0 ? detectDuplicateWarning(
+                type: after.kind.rawValue,
+                date: after.date.rawValue,
+                amountYen: abs(after.amountYen),
+                accountId: after.accountId,
+                payeeName: effectivePayee,
+                excludingTransactionId: txId,
+                excludingCommandId: envelope.commandId,
+                transactions: transactions,
+                pendingEnvelopes: pendingEnvelopes
+            ) : nil
+
+            let displaySplits = existingSplitRows(after.splits, categoryNameById: categoryNameById)
+            return KMRelayDiffSummary(
+                id: envelope.commandId,
+                title: title,
+                subtitle: subtitle,
+                isDestructive: false,
+                changes: plan.changes,
+                splits: displaySplits,
+                duplicateWarning: warning,
+                notes: plan.notes
+            )
+        }
     }
 
     private static func buildTransactionDelete(
@@ -492,6 +463,23 @@ enum KMRelayDiffBuilder {
 
     // MARK: - Formatting Helpers
 
+    private static func existingSplitRows(
+        _ splits: [KMTransactionSplit]?,
+        categoryNameById: [String: String]
+    ) -> [KMRelayDiffSplitRow] {
+        guard let splits, !splits.isEmpty else { return [] }
+        return splits.enumerated().map { index, split in
+            let catLabel = split.categoryId.map { categoryNameById[$0] ?? $0 } ?? "未分類"
+            let detailParts = [split.payeeName, split.memo].compactMap { $0 }.filter { !$0.isEmpty }
+            return KMRelayDiffSplitRow(
+                id: "split-\(index)-\(split.id)",
+                categoryLabel: catLabel,
+                amountLabel: formatYen(abs(split.amountYen)),
+                memo: detailParts.isEmpty ? nil : detailParts.joined(separator: " / ")
+            )
+        }
+    }
+
     private static func parseSplitRows(
         _ rawSplits: [KMRelayJSONValue]?,
         categoryNameById: [String: String]
@@ -502,12 +490,14 @@ enum KMRelayDiffBuilder {
             let amount = dict["amountYen"]?.intValue ?? 0
             let catId = dict["categoryId"]?.stringValue
             let catLabel = catId.map { categoryNameById[$0] ?? $0 } ?? "未分類"
-            let memo = dict["memo"]?.stringValue
+            let detailParts = [dict["payeeName"]?.stringValue, dict["memo"]?.stringValue]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
             return KMRelayDiffSplitRow(
                 id: "split-\(index)-\(catLabel)-\(amount)",
                 categoryLabel: catLabel,
                 amountLabel: formatYen(amount),
-                memo: memo
+                memo: detailParts.isEmpty ? nil : detailParts.joined(separator: " / ")
             )
         }
     }
@@ -521,11 +511,498 @@ enum KMRelayDiffBuilder {
         }
     }
 
-    private static func formatYen(_ amount: Int) -> String {
+    static func formatYen(_ amount: Int) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.locale = Locale(identifier: "ja_JP")
         let formatted = formatter.string(from: NSNumber(value: amount)) ?? String(amount)
         return "¥\(formatted)"
+    }
+}
+
+// MARK: - Single Source of Truth Planner for transaction.update (DiffBuilder & CommandApplier)
+
+struct KMRelayTransactionUpdatePlan: Equatable, Sendable {
+    let before: KMTransaction
+    let after: KMTransaction
+    let peerBefore: KMTransaction?
+    let peerAfter: KMTransaction?
+    let changes: [KMRelayDiffChange]
+    let notes: [String]
+}
+
+enum KMRelayTransactionUpdatePlanner {
+    static let mutableKeys: Set<String> = [
+        "date", "amountYen", "accountId", "transferAccountId",
+        "categoryId", "payeeName", "memo", "excludedFromSpending", "splits",
+    ]
+
+    static func plan(
+        envelope: KMRelayCommandEnvelope,
+        accounts: [KMAccount],
+        categories: [KMCategory],
+        existingTransactions: [KMTransaction],
+        now: Date = Date(),
+        requireOptimisticLock: Bool = true
+    ) -> Result<KMRelayTransactionUpdatePlan, KMRelayErrorObject> {
+        if requireOptimisticLock {
+            guard let baseUpdatedAt = envelope.baseUpdatedAt, !baseUpdatedAt.isEmpty else {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "transaction.update では baseUpdatedAt が必須です。"
+                ))
+            }
+        }
+
+        let p = envelope.payload
+        guard let txId = p["id"]?.stringValue, !txId.isEmpty else {
+            return .failure(KMRelayErrorObject(
+                code: .INVALID_ARGUMENT,
+                message: "更新対象の取引 id を指定してください。"
+            ))
+        }
+        if p["type"] != nil {
+            return .failure(KMRelayErrorObject(
+                code: .INVALID_ARGUMENT,
+                message: "取引種別（type）は変更できません。"
+            ))
+        }
+        guard p.keys.contains(where: { mutableKeys.contains($0) }) else {
+            return .failure(KMRelayErrorObject(
+                code: .INVALID_ARGUMENT,
+                message: "変更対象フィールドを1つ以上指定してください。"
+            ))
+        }
+
+        guard let existing = existingTransactions.first(where: { $0.id == txId }) else {
+            return .failure(KMRelayErrorObject(
+                code: .NOT_FOUND,
+                message: "指定された取引（\(txId)）が見つかりません。"
+            ))
+        }
+
+        if requireOptimisticLock, let baseUpdatedAt = envelope.baseUpdatedAt {
+            guard matchesOptimisticLock(current: existing.updatedAt, expected: baseUpdatedAt) else {
+                return .failure(KMRelayErrorObject(
+                    code: .CONFLICT,
+                    message: "取引が他の操作で更新されています（baseUpdatedAt 不一致）。"
+                ))
+            }
+        }
+
+        let accountById = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
+        let categoryById = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+
+        var target = existing
+        var changes: [KMRelayDiffChange] = []
+        var notes: [String] = []
+
+        let isExistingSplit = existing.isSplit == true || !(existing.splits ?? []).isEmpty
+        let hasReconciledLock = existing.reconciled == true
+            || (existing.splits ?? []).contains { $0.reconciled == true }
+        let isReceiptLinked = existing.importedId?.hasPrefix("kakeimatch:") == true
+
+        var peerBefore: KMTransaction?
+        var peerAfter: KMTransaction?
+        if existing.kind == .transfer {
+            guard let peerId = existing.transferId,
+                  let peer = existingTransactions.first(where: { $0.id == peerId }),
+                  peer.kind == .transfer,
+                  peer.transferId == existing.id,
+                  peer.accountId != existing.accountId,
+                  peer.transferAccountId == existing.accountId,
+                  peer.amountYen == -existing.amountYen,
+                  peer.date == existing.date,
+                  existing.isSplit != true,
+                  peer.isSplit != true
+            else {
+                return .failure(KMRelayErrorObject(
+                    code: .CONFLICT,
+                    message: "振替ペアの整合性が崩れているため更新できません。"
+                ))
+            }
+            peerBefore = peer
+            peerAfter = peer
+        }
+
+        if existing.kind == .transfer {
+            if p["categoryId"] != nil {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "振替取引（transfer）では categoryId を指定できません。"
+                ))
+            }
+            if p["payeeName"] != nil {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "振替取引（transfer）では payeeName を直接変更できません。"
+                ))
+            }
+            if p["splits"] != nil {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "振替取引（transfer）では splits を指定できません。"
+                ))
+            }
+        } else if p["transferAccountId"] != nil {
+            return .failure(KMRelayErrorObject(
+                code: .INVALID_ARGUMENT,
+                message: "通常取引では transferAccountId を指定できません。"
+            ))
+        }
+
+        let requestsStructuralChange = p["amountYen"] != nil || p["categoryId"] != nil || p["splits"] != nil
+        if requestsStructuralChange && (hasReconciledLock || isReceiptLinked) {
+            return .failure(KMRelayErrorObject(
+                code: .CONFLICT,
+                message: "照合済みまたはレシート紐付きの取引は金額・カテゴリ・分割を変更できません。"
+            ))
+        }
+
+        if let rawDate = p["date"] {
+            guard let s = rawDate.stringValue, let d = try? KMDate(s) else {
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "date が不正です。"))
+            }
+            target.date = d
+            changes.append(KMRelayDiffChange(label: "日付", before: existing.date.rawValue, after: d.rawValue))
+        }
+
+        if let rawAmount = p["amountYen"] {
+            guard let amt = rawAmount.intValue, amt >= 1, (try? KMYen.checked(amt)) != nil else {
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "amountYen は 1 以上の整数で指定してください。"))
+            }
+            let signedAmount: Int
+            switch target.kind {
+            case .income:
+                signedAmount = amt
+            case .expense:
+                signedAmount = -amt
+            case .transfer:
+                signedAmount = existing.amountYen >= 0 ? amt : -amt
+            }
+            target.amountYen = signedAmount
+            changes.append(KMRelayDiffChange(
+                label: "金額",
+                before: KMRelayDiffBuilder.formatYen(abs(existing.amountYen)),
+                after: KMRelayDiffBuilder.formatYen(amt)
+            ))
+        }
+
+        var resolvedAccountId = existing.accountId
+        if let rawAcc = p["accountId"] {
+            guard let accId = rawAcc.stringValue, !accId.isEmpty else {
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "accountId が不正です。"))
+            }
+            guard let acc = accountById[accId] else {
+                return .failure(KMRelayErrorObject(code: .NOT_FOUND, message: "口座が見つかりません。"))
+            }
+            if acc.closed {
+                return .failure(KMRelayErrorObject(code: .CONFLICT, message: "閉鎖済み口座は指定できません。"))
+            }
+            resolvedAccountId = accId
+            target.accountId = accId
+            changes.append(KMRelayDiffChange(
+                label: "口座",
+                before: accountById[existing.accountId]?.name ?? existing.accountId,
+                after: acc.name
+            ))
+        }
+
+        if existing.kind == .transfer {
+            var resolvedTransferAccountId = existing.transferAccountId ?? peerBefore?.accountId ?? ""
+            if let rawTransferAcc = p["transferAccountId"] {
+                guard let transferAccId = rawTransferAcc.stringValue, !transferAccId.isEmpty else {
+                    return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "transferAccountId が不正です。"))
+                }
+                guard let transferAcc = accountById[transferAccId] else {
+                    return .failure(KMRelayErrorObject(code: .NOT_FOUND, message: "振替先口座が見つかりません。"))
+                }
+                if transferAcc.closed {
+                    return .failure(KMRelayErrorObject(code: .CONFLICT, message: "閉鎖済み口座を振替先に指定できません。"))
+                }
+                resolvedTransferAccountId = transferAccId
+                changes.append(KMRelayDiffChange(
+                    label: "振替先口座",
+                    before: existing.transferAccountId.map { accountById[$0]?.name ?? $0 },
+                    after: transferAcc.name
+                ))
+            }
+            guard !resolvedTransferAccountId.isEmpty, resolvedAccountId != resolvedTransferAccountId else {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "振替元と振替先に同一口座は指定できません。"
+                ))
+            }
+            target.transferAccountId = resolvedTransferAccountId
+            if let transferAcc = accountById[resolvedTransferAccountId] {
+                target.payeeName = transferAcc.name
+            }
+            if var peer = peerAfter {
+                peer.accountId = resolvedTransferAccountId
+                peer.transferAccountId = resolvedAccountId
+                if let sourceAcc = accountById[resolvedAccountId] {
+                    peer.payeeName = sourceAcc.name
+                }
+                peerAfter = peer
+            }
+        }
+
+        if let rawExcluded = p["excludedFromSpending"] {
+            guard !rawExcluded.isNull, let boolVal = rawExcluded.boolValue else {
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "excludedFromSpending は真偽値で指定してください。"))
+            }
+            if boolVal && (target.kind == .income || target.kind == .transfer) {
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "income / transfer で excludedFromSpending: true は指定できません。"))
+            }
+            target.excludedFromSpending = boolVal
+            changes.append(KMRelayDiffChange(
+                label: "支出集計除外",
+                before: (existing.excludedFromSpending == true) ? "除外する" : "含める",
+                after: boolVal ? "除外する" : "含める"
+            ))
+        }
+
+        if let rawPayee = p["payeeName"] {
+            switch parseOptionalString(rawPayee, maxUTF16: 200, fieldName: "payeeName") {
+            case .success(let val):
+                target.payeeName = val
+                target.payeeId = nil
+                changes.append(KMRelayDiffChange(
+                    label: "支払先",
+                    before: existing.payeeName ?? "なし",
+                    after: val ?? "なし"
+                ))
+            case .failure(let msg):
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: msg))
+            }
+        }
+
+        if let rawMemo = p["memo"] {
+            switch parseOptionalString(rawMemo, maxUTF16: 2000, fieldName: "memo") {
+            case .success(let val):
+                target.memo = val
+                changes.append(KMRelayDiffChange(
+                    label: "メモ",
+                    before: existing.memo ?? "",
+                    after: val ?? ""
+                ))
+            case .failure(let msg):
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: msg))
+            }
+        }
+
+        if let rawCat = p["categoryId"] {
+            if rawCat.isNull {
+                target.categoryId = nil
+                target.categoryName = nil
+                changes.append(KMRelayDiffChange(
+                    label: "カテゴリ",
+                    before: existing.categoryId.map { categoryById[$0]?.name ?? $0 } ?? "なし",
+                    after: "なし"
+                ))
+            } else if let catId = rawCat.stringValue, !catId.isEmpty {
+                guard let cat = categoryById[catId] else {
+                    return .failure(KMRelayErrorObject(code: .NOT_FOUND, message: "カテゴリが見つかりません。"))
+                }
+                target.categoryId = catId
+                target.categoryName = cat.name
+                changes.append(KMRelayDiffChange(
+                    label: "カテゴリ",
+                    before: existing.categoryId.map { categoryById[$0]?.name ?? $0 } ?? "なし",
+                    after: cat.name
+                ))
+            } else {
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "categoryId が不正です。"))
+            }
+        }
+
+        if let rawSplits = p["splits"] {
+            if rawSplits.isNull {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "transaction.update で splits に null を指定して分割を消去することはできません。"
+                ))
+            }
+            guard let rawArray = rawSplits.arrayValue else {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "splits は配列で指定してください。"
+                ))
+            }
+            if rawArray.isEmpty {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "transaction.update で空の splits を指定して分割を消去することはできません。"
+                ))
+            }
+            switch validateSplitsArray(
+                rawArray,
+                kind: target.kind,
+                parentAmountYen: abs(target.amountYen),
+                parentCategoryId: target.categoryId,
+                categoryById: categoryById
+            ) {
+            case .success(let newSplits):
+                let beforeCount = existing.splits?.count ?? 0
+                target.splits = newSplits
+                target.isSplit = true
+                changes.append(KMRelayDiffChange(
+                    label: "分割明細",
+                    before: beforeCount > 0 ? "\(beforeCount) 件" : "なし",
+                    after: "\(newSplits.count) 件"
+                ))
+                notes.append("分割明細を \(newSplits.count) 件に更新します。")
+            case .failure(let err):
+                return .failure(err)
+            }
+        } else if isExistingSplit {
+            if target.categoryId != nil {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "分割取引では親の categoryId を設定できません。"
+                ))
+            }
+            let existingSplitTotal = (existing.splits ?? []).reduce(0) { $0 + abs($1.amountYen) }
+            if abs(target.amountYen) != existingSplitTotal {
+                return .failure(KMRelayErrorObject(
+                    code: .INVALID_ARGUMENT,
+                    message: "分割取引の金額（\(abs(target.amountYen))円）を変更する場合は、合計が一致する splits も同時に指定してください。"
+                ))
+            }
+        }
+
+        target.updatedAt = now
+        if var peer = peerAfter {
+            peer.date = target.date
+            peer.amountYen = -target.amountYen
+            peer.memo = target.memo
+            peer.updatedAt = now
+            peerAfter = peer
+            notes.append("振替のため、対応する入金側／出金側ペア2行を連動して更新します。")
+        }
+
+        return .success(KMRelayTransactionUpdatePlan(
+            before: existing,
+            after: target,
+            peerBefore: peerBefore,
+            peerAfter: peerAfter,
+            changes: changes,
+            notes: notes
+        ))
+    }
+
+    private enum StringParseOutcome {
+        case success(String?)
+        case failure(String)
+    }
+
+    private static func parseOptionalString(_ value: KMRelayJSONValue?, maxUTF16: Int, fieldName: String) -> StringParseOutcome {
+        guard let value, !value.isNull else {
+            return .success(nil)
+        }
+        guard let str = value.stringValue else {
+            return .failure("\(fieldName) は文字列で指定してください。")
+        }
+        guard str.utf16.count <= maxUTF16 else {
+            return .failure("\(fieldName) は \(maxUTF16) 文字以内で指定してください。")
+        }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .success(trimmed.isEmpty ? nil : trimmed)
+    }
+
+    private static func validateSplitsArray(
+        _ rawArray: [KMRelayJSONValue],
+        kind: KMTransactionKind,
+        parentAmountYen: Int,
+        parentCategoryId: String?,
+        categoryById: [String: KMCategory]
+    ) -> Result<[KMTransactionSplit], KMRelayErrorObject> {
+        guard kind == .expense else {
+            return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "splits は支出（expense）のみ指定できます。"))
+        }
+        if parentCategoryId != nil {
+            return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "splits 指定時は親の categoryId を指定できません。"))
+        }
+        guard rawArray.count >= 2 else {
+            return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "splits は 2 件以上で指定してください（1 件のみは禁止）。"))
+        }
+        guard rawArray.count <= 101 else {
+            return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "splits の件数上限は 101 件です。"))
+        }
+
+        var splits: [KMTransactionSplit] = []
+        var total = 0
+        for item in rawArray {
+            guard let dict = item.objectValue else {
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "splits の各要素はオブジェクトで指定してください。"))
+            }
+            guard let childAmt = dict["amountYen"]?.intValue,
+                  childAmt >= 1,
+                  let checked = try? KMYen.checked(childAmt),
+                  let nextTotal = try? KMYen.add(total, checked)
+            else {
+                return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "splits の各 amountYen は 1 以上の安全な整数で指定してください。"))
+            }
+            total = nextTotal
+
+            let childCategoryId: String?
+            if let rawCat = dict["categoryId"], !rawCat.isNull {
+                guard let catId = rawCat.stringValue, !catId.isEmpty else {
+                    return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: "splits の categoryId が不正です。"))
+                }
+                guard categoryById[catId] != nil else {
+                    return .failure(KMRelayErrorObject(code: .NOT_FOUND, message: "splits 内のカテゴリ（\(catId)）が見つかりません。"))
+                }
+                childCategoryId = catId
+            } else {
+                childCategoryId = nil
+            }
+
+            let childPayee: String?
+            switch parseOptionalString(dict["payeeName"], maxUTF16: 200, fieldName: "splits[].payeeName") {
+            case .success(let v): childPayee = v
+            case .failure(let msg): return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: msg))
+            }
+
+            let childMemo: String?
+            switch parseOptionalString(dict["memo"], maxUTF16: 2000, fieldName: "splits[].memo") {
+            case .success(let v): childMemo = v
+            case .failure(let msg): return .failure(KMRelayErrorObject(code: .INVALID_ARGUMENT, message: msg))
+            }
+
+            splits.append(KMTransactionSplit(
+                id: UUID().uuidString,
+                categoryId: childCategoryId,
+                amountYen: -checked,
+                memo: childMemo,
+                payeeName: childPayee
+            ))
+        }
+
+        guard total == parentAmountYen else {
+            return .failure(KMRelayErrorObject(
+                code: .INVALID_ARGUMENT,
+                message: "splits の金額合計（\(total)円）が親取引の金額（\(parentAmountYen)円）と一致しません。"
+            ))
+        }
+
+        return .success(splits)
+    }
+
+    private static func matchesOptimisticLock(current: Date?, expected: String) -> Bool {
+        guard let expectedDate = parseISO8601(expected) else { return false }
+        guard let current else { return false }
+        return abs(current.timeIntervalSince(expectedDate)) < 1.0
+    }
+
+    private static func parseISO8601(_ raw: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: raw) {
+            return date
+        }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: raw)
     }
 }

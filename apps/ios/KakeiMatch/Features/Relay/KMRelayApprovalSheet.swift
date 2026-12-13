@@ -8,6 +8,21 @@ struct KMRelayApprovalSheet: View {
     @State private var selectedIds: Set<String> = []
     @State private var diffsByCommandId: [String: KMRelayDiffSummary] = [:]
 
+    private var displayedItems: [KMRelayPendingItem] {
+        coordinator.activeApprovalSession?.items ?? []
+    }
+
+    private var selectedDigests: [String: String] {
+        guard let session = coordinator.activeApprovalSession else { return [:] }
+        var result: [String: String] = [:]
+        for item in session.items where selectedIds.contains(item.id) {
+            if let digest = session.digestsByCommandId[item.id] {
+                result[item.id] = digest
+            }
+        }
+        return result
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -16,17 +31,44 @@ struct KMRelayApprovalSheet: View {
                         KMBanner(status: .danger, title: "承認エラー", detail: error)
                     }
 
-                    if coordinator.pendingItems.isEmpty {
+                    if coordinator.newlyArrivedCountDuringSession > 0 {
+                        VStack(alignment: .leading, spacing: KMSpacing.space2) {
+                            KMBanner(
+                                status: .warning,
+                                title: "新しい操作が \(coordinator.newlyArrivedCountDuringSession) 件届いています",
+                                detail: "表示中の選択には自動追加されません。内容を確認する場合は一覧を更新してください。"
+                            )
+                            Button("一覧を更新して新着を確認") {
+                                coordinator.reloadApprovalSession()
+                                selectedIds = []
+                                Task { await rebuildDiffs() }
+                            }
+                            .buttonStyle(KMButtonStyle(role: .secondary))
+                        }
+                    }
+
+                    if displayedItems.isEmpty {
                         Text("承認待ちの操作はありません。")
                             .font(KMTypography.body(14))
                             .foregroundStyle(KMColor.muted)
                             .padding(.vertical, KMSpacing.space6)
                     } else {
-                        Text("変更前後の実差分を確認し、Face ID で承認または却下してください。")
-                            .font(KMTypography.body(13))
-                            .foregroundStyle(KMColor.muted)
+                        HStack {
+                            Text("承認する操作を選択し、Face ID で承認または却下してください。")
+                                .font(KMTypography.body(13))
+                                .foregroundStyle(KMColor.muted)
+                            Spacer()
+                            Button(selectedIds.count == displayedItems.count ? "全解除" : "全選択") {
+                                if selectedIds.count == displayedItems.count {
+                                    selectedIds = []
+                                } else {
+                                    selectedIds = Set(displayedItems.map(\.id))
+                                }
+                            }
+                            .font(KMTypography.body(12, weight: .bold))
+                        }
 
-                        ForEach(coordinator.pendingItems) { item in
+                        ForEach(displayedItems) { item in
                             pendingCard(item)
                         }
                     }
@@ -34,50 +76,64 @@ struct KMRelayApprovalSheet: View {
                 .padding(KMSpacing.space4)
             }
             .background(KMColor.bg)
-            .navigationTitle("AI 操作の承認（\(coordinator.pendingItems.count) 件）")
+            .navigationTitle("AI 操作の承認（\(displayedItems.count) 件）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("閉じる") { dismiss() }
+                    Button("閉じる") {
+                        coordinator.closeApprovalSheet()
+                        dismiss()
+                    }
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if !coordinator.pendingItems.isEmpty {
+                if let session = coordinator.activeApprovalSession, !displayedItems.isEmpty {
+                    let digests = selectedDigests
                     VStack(spacing: KMSpacing.space2) {
-                        let targetIds = selectedIds.isEmpty
-                            ? coordinator.pendingItems.map(\.id)
-                            : coordinator.pendingItems.map(\.id).filter { selectedIds.contains($0) }
-
-                        Button("Face ID で \(targetIds.count) 件を承認して適用") {
-                            guard let repositories else { return }
+                        Button("Face ID で選択中 \(digests.count) 件を承認して適用") {
+                            guard let repositories, !digests.isEmpty else { return }
                             Task {
-                                _ = await coordinator.approve(commandIds: targetIds, repositories: repositories)
-                                selectedIds.subtract(targetIds)
+                                _ = await coordinator.approve(
+                                    sessionId: session.id,
+                                    selectedDigests: digests,
+                                    repositories: repositories
+                                )
+                                selectedIds.subtract(digests.keys)
                             }
                         }
                         .buttonStyle(KMButtonStyle(role: .primary))
-                        .disabled(coordinator.isLoading || targetIds.isEmpty)
+                        .disabled(coordinator.isLoading || coordinator.isAuthenticating || digests.isEmpty)
 
-                        Button("選択中（\(targetIds.count) 件）を却下") {
+                        Button("選択中（\(digests.count) 件）を却下") {
+                            guard !digests.isEmpty else { return }
                             Task {
-                                _ = await coordinator.reject(commandIds: targetIds)
-                                selectedIds.subtract(targetIds)
+                                _ = await coordinator.reject(
+                                    sessionId: session.id,
+                                    selectedDigests: digests
+                                )
+                                selectedIds.subtract(digests.keys)
                             }
                         }
                         .buttonStyle(KMButtonStyle(role: .destructive))
-                        .disabled(coordinator.isLoading || targetIds.isEmpty)
+                        .disabled(coordinator.isLoading || coordinator.isAuthenticating || digests.isEmpty)
                     }
                     .padding(KMSpacing.space4)
                     .background(KMColor.surface)
                 }
             }
             .task {
-                selectedIds = Set(coordinator.pendingItems.map(\.id))
+                if coordinator.activeApprovalSession == nil && !coordinator.pendingItems.isEmpty {
+                    coordinator.openApprovalSheet()
+                }
+                selectedIds = []
                 await rebuildDiffs()
             }
-            .onChange(of: coordinator.pendingItems) { _, newItems in
-                selectedIds = Set(newItems.map(\.id))
+            .onChange(of: coordinator.activeApprovalSession?.id) { _, _ in
+                selectedIds = []
                 Task { await rebuildDiffs() }
+            }
+            .onDisappear {
+                coordinator.closeApprovalSheet()
             }
         }
         .accessibilityIdentifier("relay.approvalSheet")
@@ -192,10 +248,11 @@ struct KMRelayApprovalSheet: View {
         let accounts = (try? await repositories.accounts.accounts(includeClosed: true)) ?? []
         let categories = (try? await repositories.categories.categories(includeHidden: true)) ?? []
         let budgetSettings = try? await repositories.budgets.budgetSettings()
-        let allPending = coordinator.pendingItems.map(\.envelope)
+        let sessionItems = displayedItems
+        let allPending = sessionItems.map(\.envelope)
 
         var built: [String: KMRelayDiffSummary] = [:]
-        for item in coordinator.pendingItems {
+        for item in sessionItems {
             built[item.id] = KMRelayDiffBuilder.build(
                 envelope: item.envelope,
                 transactions: transactions,
