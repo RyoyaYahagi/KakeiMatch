@@ -2519,9 +2519,9 @@ private extension KMSwiftDataStore {
         try syncDeltaCollection(
             in: context,
             delta: delta.payees,
-            modelKey: \.recordId,
+            modelKey: { (row: SDPayee) in row.recordId },
             modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
+            mergeDuplicate: { (winner: SDPayee, loser: SDPayee) in
                 var changed = false
                 if winner.name.isEmpty && !loser.name.isEmpty {
                     winner.name = loser.name
@@ -2533,7 +2533,7 @@ private extension KMSwiftDataStore {
                 }
                 if changed { winner.updatedAt = now }
             },
-            makeModel: { item in
+            makeModel: { item -> SDPayee in
                 let payee = item.value
                 return SDPayee(
                     recordId: payee.id,
@@ -2543,7 +2543,7 @@ private extension KMSwiftDataStore {
                     updatedAt: now
                 )
             },
-            updateIfChanged: { row, item in
+            updateIfChanged: { (row: SDPayee, item) in
                 let payee = item.value
                 var changed = false
                 changed = assignIfChanged(&row.name, to: payee.name) || changed
@@ -2781,14 +2781,14 @@ private extension KMSwiftDataStore {
         try syncDeltaCollection(
             in: context,
             delta: delta.suspected,
-            modelKey: \.recordId,
+            modelKey: { (row: SDSuspectedStatement) in row.recordId },
             modelUpdatedAt: \.markedAt,
-            mergeDuplicate: { winner, loser in
+            mergeDuplicate: { (winner: SDSuspectedStatement, loser: SDSuspectedStatement) in
                 if loser.markedAt > winner.markedAt {
                     winner.markedAt = loser.markedAt
                 }
             },
-            makeModel: { item in
+            makeModel: { item -> SDSuspectedStatement in
                 let suspected = item.value
                 return SDSuspectedStatement(
                     recordId: suspected.statementId,
@@ -2797,7 +2797,7 @@ private extension KMSwiftDataStore {
                     markedAt: suspected.markedAt
                 )
             },
-            updateIfChanged: { row, item in
+            updateIfChanged: { (row: SDSuspectedStatement, item) in
                 let suspected = item.value
                 assignIfChanged(&row.statementId, to: suspected.statementId)
                 assignIfChanged(&row.markedAt, to: suspected.markedAt)
@@ -3702,7 +3702,7 @@ private extension KMSwiftDataStore {
         if out.registration.actualTransactionId == nil {
             out.registration.actualTransactionId = loser.registration.actualTransactionId
         }
-        if out.registration.status != .registered && loser.registration.status == .registered {
+        if out.registration.status != .applied && loser.registration.status == .applied {
             out.registration = loser.registration
         }
         return out
