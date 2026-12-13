@@ -600,7 +600,19 @@ enum KMRelayTransactionUpdatePlanner {
         let isExistingSplit = existing.isSplit == true || !(existing.splits ?? []).isEmpty
         let hasReconciledLock = existing.reconciled == true
             || (existing.splits ?? []).contains { $0.reconciled == true }
-        let isReceiptLinked = existing.importedId?.hasPrefix("kakeimatch:") == true
+        // Relay/CLI・手動入力・手動振替の取引は構造変更を許可し、それ以外の `kakeimatch:` プレフィックス
+        // （レシート `kakeimatch:<receiptId>` / `kakeimatch:receipt:`、明細・給与・定期等）は保護を維持する
+        let isReceiptLinked: Bool = {
+            guard let importedId = existing.importedId, importedId.hasPrefix("kakeimatch:") else {
+                return false
+            }
+            let editablePrefixes = [
+                "kakeimatch:cli:",
+                "kakeimatch:manual:",
+                "kakeimatch:transfer:",
+            ]
+            return !editablePrefixes.contains { importedId.hasPrefix($0) }
+        }()
 
         var peerBefore: KMTransaction?
         var peerAfter: KMTransaction?

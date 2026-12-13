@@ -713,4 +713,159 @@ struct KMRelayCoreTests {
             Issue.record("分割取引の splits: null 暗黙削除は拒否されるべき")
         }
     }
+
+    @Test("Blocker 6: TransactionUpdatePlanner allows CLI/manual/transfer importedIds and locks receipt/system importedIds")
+    func transactionUpdatePlannerImportedIdNamespaceLock() throws {
+        let now = Date(timeIntervalSince1970: 1_797_120_000)
+        let accounts = [
+            KMAccount(id: "bank", name: "銀行", accountType: .bank, balanceYen: 100_000),
+            KMAccount(id: "cash", name: "現金", accountType: .cash, balanceYen: 20_000),
+        ]
+        let categories = [
+            KMCategory(id: "food", name: "食費"),
+        ]
+
+        // 1) Relay/CLI 作成の振替ペア (`kakeimatch:cli:...`) は金額更新を許可
+        let cliOut = KMTransaction(
+            id: "tr-out",
+            date: try KMDate("2026-12-12"),
+            amountYen: -5_000,
+            kind: .transfer,
+            payeeName: "現金 へ振替",
+            accountId: "bank",
+            importedId: "kakeimatch:cli:idem-tr-add:out",
+            transferAccountId: "cash",
+            transferId: "tr-in",
+            updatedAt: now
+        )
+        let cliIn = KMTransaction(
+            id: "tr-in",
+            date: try KMDate("2026-12-12"),
+            amountYen: 5_000,
+            kind: .transfer,
+            payeeName: "銀行 から振替",
+            accountId: "cash",
+            importedId: "kakeimatch:cli:idem-tr-add:in",
+            transferAccountId: "bank",
+            transferId: "tr-out",
+            updatedAt: now
+        )
+        let cliUpdateEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-cli-tr-upd",
+            issuedAt: "2026-12-12T00:01:00Z",
+            origin: "mcp",
+            type: "transaction.update",
+            payload: ["id": .string("tr-in"), "amountYen": .int(7_500)]
+        )
+        let cliPlan = try KMRelayTransactionUpdatePlanner.plan(
+            envelope: cliUpdateEnv,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: [cliOut, cliIn],
+            now: now,
+            requireOptimisticLock: false
+        ).get()
+        #expect(cliPlan.after.amountYen == 7_500)
+        #expect(cliPlan.peerAfter?.amountYen == -7_500)
+
+        // 2) 手動入力 (`kakeimatch:manual:...`) も構造変更を許可
+        let manualTx = KMTransaction(
+            id: "tx-manual",
+            date: try KMDate("2026-12-12"),
+            amountYen: -1_000,
+            kind: .expense,
+            accountId: "cash",
+            categoryId: "food",
+            importedId: "kakeimatch:manual:11111111-1111-1111-1111-111111111111",
+            updatedAt: now
+        )
+        let manualUpdateEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-manual-upd",
+            issuedAt: "2026-12-12T00:01:00Z",
+            origin: "mcp",
+            type: "transaction.update",
+            payload: ["id": .string("tx-manual"), "amountYen": .int(1_500)]
+        )
+        let manualPlan = try KMRelayTransactionUpdatePlanner.plan(
+            envelope: manualUpdateEnv,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: [manualTx],
+            now: now,
+            requireOptimisticLock: false
+        ).get()
+        #expect(manualPlan.after.amountYen == -1_500)
+
+        // 3) レシート・明細・給与・定期スケジュールは引き続き .CONFLICT で保護
+        let protectedImportedIds = [
+            "kakeimatch:receipt-abc",
+            "kakeimatch:receipt:r-1",
+            "kakeimatch:statement:s-1",
+            "kakeimatch:payroll:11111111-1111-1111-1111-111111111111",
+            "kakeimatch:schedule:sched-1:2026-12-12",
+        ]
+        for (idx, importedId) in protectedImportedIds.enumerated() {
+            let tx = KMTransaction(
+                id: "tx-prot-\(idx)",
+                date: try KMDate("2026-12-12"),
+                amountYen: -1_000,
+                kind: .expense,
+                accountId: "cash",
+                categoryId: "food",
+                importedId: importedId,
+                updatedAt: now
+            )
+            let env = KMRelayCommandEnvelope(
+                commandId: "cmd-prot-\(idx)",
+                issuedAt: "2026-12-12T00:01:00Z",
+                origin: "mcp",
+                type: "transaction.update",
+                payload: ["id": .string(tx.id), "amountYen": .int(2_000)]
+            )
+            if case .failure(let err) = KMRelayTransactionUpdatePlanner.plan(
+                envelope: env,
+                accounts: accounts,
+                categories: categories,
+                existingTransactions: [tx],
+                now: now,
+                requireOptimisticLock: false
+            ) {
+                #expect(err.code == .CONFLICT)
+            } else {
+                Issue.record("保護対象 importedId (\(importedId)) の金額変更は .CONFLICT で拒否されるべき")
+            }
+        }
+
+        // 4) Relay/CLI 取引であっても reconciled == true なら .CONFLICT で保護
+        let reconciledCliTx = KMTransaction(
+            id: "tx-cli-rec",
+            date: try KMDate("2026-12-12"),
+            amountYen: -1_000,
+            kind: .expense,
+            accountId: "cash",
+            categoryId: "food",
+            importedId: "kakeimatch:cli:idem-rec",
+            reconciled: true,
+            updatedAt: now
+        )
+        let recEnv = KMRelayCommandEnvelope(
+            commandId: "cmd-cli-rec",
+            issuedAt: "2026-12-12T00:01:00Z",
+            origin: "mcp",
+            type: "transaction.update",
+            payload: ["id": .string("tx-cli-rec"), "amountYen": .int(2_000)]
+        )
+        if case .failure(let err) = KMRelayTransactionUpdatePlanner.plan(
+            envelope: recEnv,
+            accounts: accounts,
+            categories: categories,
+            existingTransactions: [reconciledCliTx],
+            now: now,
+            requireOptimisticLock: false
+        ) {
+            #expect(err.code == .CONFLICT)
+        } else {
+            Issue.record("照合済み CLI 取引の金額変更は .CONFLICT で拒否されるべき")
+        }
+    }
 }
