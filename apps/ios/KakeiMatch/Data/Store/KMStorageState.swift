@@ -101,11 +101,16 @@ struct KMStorageState: Codable, Equatable, Sendable {
     func switchingSwiftDataStore(
         to newStoreId: UUID,
         at timestamp: Date = Date(),
-        resetCloudKitGate: Bool = true
+        resetCloudKitGate: Bool = true,
+        swapLegacyProfileIds: Bool = false
     ) -> KMStorageState {
         var next = self
         next.previousSwiftDataStoreId = self.swiftDataStoreId
         next.swiftDataStoreId = newStoreId
+        if swapLegacyProfileIds {
+            next.legacyProfileId = self.legacyPreviousProfileId
+            next.legacyPreviousProfileId = self.legacyProfileId
+        }
         if resetCloudKitGate && next.cloudKitGate == .eligible {
             next.cloudKitGate = .disabled
         }

@@ -1347,7 +1347,7 @@ import SwiftData
         let sdRuns = deduplicated(
             try context.fetch(FetchDescriptor<SDReconciliationRun>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.createdAt
+            updatedAt: \.completedAt
         )
         let runs = try sdRuns.map { try decoder.decode(KMReconciliationRun.self, from: $0.payloadJSON) }
 
@@ -1745,17 +1745,18 @@ import SwiftData
                 )
             }
 
+            let currentState = (try KMStorageState.load(from: baseDirectory)) ?? storageState
             let newStoreId = UUID()
             let targetDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: newStoreId)
             var pointerCommitted = false
             do {
-                try Self.writeStagingSnapshot(importedSnapshot, legacyProfileId: storageState.legacyProfileId, to: targetDir)
+                try Self.writeStagingSnapshot(importedSnapshot, legacyProfileId: currentState.legacyProfileId, to: targetDir)
                 let readback = try Self.readStagingSnapshot(from: targetDir)
                 let report = try KMMigrationVerifier.verify(source: importedSnapshot, target: readback)
                 guard report.passed else {
                     throw KMDataError.invalidData("復元した記録の読み戻し照合に失敗しました。")
                 }
-                let nextState = storageState.switchingSwiftDataStore(to: newStoreId)
+                let nextState = currentState.switchingSwiftDataStore(to: newStoreId)
                 try commitStateAndSwitchContainer(to: newStoreId, state: nextState)
                 pointerCommitted = true
             } catch {
@@ -1770,9 +1771,10 @@ import SwiftData
     func returnToPreviousProfile() async throws {
         try await serialized {
             defer { discardCache() }
+            let currentState = (try KMStorageState.load(from: baseDirectory)) ?? storageState
             let currentDevice = try Self.readSnapshot(in: ModelContext(container)).settings
 
-            if let previousId = storageState.previousSwiftDataStoreId,
+            if let previousId = currentState.previousSwiftDataStoreId,
                KMSwiftDataMigrator.hasCompleteSwiftDataStore(baseDirectory: baseDirectory, storeId: previousId) {
                 let prevDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: previousId)
                 try Self.syncDeviceSettings(
@@ -1780,16 +1782,24 @@ import SwiftData
                     receiptMaskingEnabled: currentDevice.receiptMaskingEnabled,
                     in: prevDir
                 )
-                let nextState = storageState.switchingSwiftDataStore(to: previousId)
+                let nextState = currentState.switchingSwiftDataStore(to: previousId, swapLegacyProfileIds: true)
                 try commitStateAndSwitchContainer(to: previousId, state: nextState)
                 return
             }
 
             // Lazy fallback for stores migrated before `previous` profile migration was added.
-            guard let legacyPrevious = legacyPreviousSQLiteURL(for: storageState) else {
+            guard let legacyPrevious = legacyPreviousSQLiteURL(for: currentState) else {
                 throw KMDataError.notFound("変更前の家計簿がありません。")
             }
-            var prevSnapshot = try KMLegacySQLiteReader.read(snapshotSQLiteURL: legacyPrevious.sqliteURL)
+            let tempStagingDir = baseDirectory
+                .appendingPathComponent(KMSwiftDataMigrator.stagingRootName, isDirectory: true)
+                .appendingPathComponent("previous-fallback-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempStagingDir) }
+            let snapshotSQLiteURL = try KMLegacySQLiteReader.extractSnapshotDatabase(
+                from: legacyPrevious.sqliteURL,
+                stagingDirectory: tempStagingDir
+            )
+            var prevSnapshot = try KMLegacySQLiteReader.read(snapshotSQLiteURL: snapshotSQLiteURL)
             prevSnapshot.settings.theme = currentDevice.theme
             prevSnapshot.settings.receiptMaskingEnabled = currentDevice.receiptMaskingEnabled
 
@@ -1803,7 +1813,9 @@ import SwiftData
                 guard report.passed else {
                     throw KMDataError.invalidData("変更前の家計簿の読み戻し照合に失敗しました。")
                 }
-                let nextState = storageState.switchingSwiftDataStore(to: migratedPrevId)
+                var nextState = currentState.switchingSwiftDataStore(to: migratedPrevId)
+                nextState.legacyPreviousProfileId = currentState.legacyProfileId
+                nextState.legacyProfileId = legacyPrevious.id
                 try commitStateAndSwitchContainer(to: migratedPrevId, state: nextState)
                 pointerCommitted = true
             } catch {

@@ -12,6 +12,16 @@ import Testing
         return dir
     }
 
+    /// Encodes a `PersistentIdentifier` while its `ModelContainer` is alive so identity comparisons
+    /// across reopened containers verify the underlying store UUID, entity, and primary key rather
+    /// than coordinator-scoped `NSManagedObjectID` pointer identity.
+    private func stablePersistentKey(_ id: PersistentIdentifier) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(id)
+        return String(decoding: data, as: UTF8.self)
+    }
+
     private func digestOfFiles(in baseDirectory: URL, profileId: UUID) throws -> [String: (Int, String)] {
         let fm = FileManager.default
         var result: [String: (Int, String)] = [:]
@@ -397,7 +407,7 @@ import Testing
         let secondTempDir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: secondTempDir) }
         let (secondSeedStore, secondSeedProfileId) = try await seedLegacyStore(in: secondTempDir)
-        _ = try await secondSeedStore.saveManual(.init(
+        let switchedTx = try await secondSeedStore.saveManual(.init(
             kind: .expense,
             amountYen: 4_321,
             date: KMDate(rawValue: "2026-10-20"),
@@ -407,6 +417,7 @@ import Testing
             memo: "切替後取引",
             importedId: "mig-switch-1"
         ))
+        #expect(switchedTx.amountYen == -4_321)
         let secondProfileId = UUID()
         try FileManager.default.copyItem(
             at: secondTempDir.appendingPathComponent(secondSeedProfileId.uuidString, isDirectory: true),
@@ -439,7 +450,12 @@ import Testing
         #expect(report.passed)
         let sdStore = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
         let txs = try await sdStore.transactions(matching: .init(limit: nil, includeIncomingTransfers: true))
-        #expect(txs.contains { $0.payeeName == "合成切替先ストア" && $0.amountYen == 4_321 })
+        #expect(txs.contains {
+            $0.id == switchedTx.id
+                && $0.payeeName == "合成切替先ストア"
+                && $0.kind == .expense
+                && $0.amountYen == -4_321
+        })
         #expect(sdStore.hasPreviousProfile)
     }
 
@@ -451,7 +467,7 @@ import Testing
 
         // Seed initial legacy household ("前の家計簿")
         let (legacyStore, firstProfileId) = try await seedLegacyStore(in: dir)
-        _ = try await legacyStore.saveManual(.init(
+        let prevSaved = try await legacyStore.saveManual(.init(
             kind: .expense,
             amountYen: 7_777,
             date: KMDate(rawValue: "2026-10-18"),
@@ -461,6 +477,7 @@ import Testing
             memo: "復元対象",
             importedId: "prev-unique-1"
         ))
+        #expect(prevSaved.amountYen == -7_777)
 
         // Build a second native backup and import it into legacyStore so active.json.previous == firstProfileId
         let otherDir = try makeTempDir()
@@ -516,8 +533,15 @@ import Testing
         #expect(!beforeRestore.contains { $0.payeeName == "合成前の家計簿ショップ" })
 
         try await sdStore.returnToPreviousProfile()
+        let stateAfterRestore = try #require(try KMStorageState.load(from: dir))
+        #expect(stateAfterRestore.legacyProfileId == firstProfileId)
         let afterRestore = try await sdStore.transactions(matching: .init(limit: nil, includeIncomingTransfers: true))
-        #expect(afterRestore.contains { $0.payeeName == "合成前の家計簿ショップ" && $0.amountYen == 7_777 })
+        #expect(afterRestore.contains {
+            $0.id == prevSaved.id
+                && $0.payeeName == "合成前の家計簿ショップ"
+                && $0.kind == .expense
+                && $0.amountYen == -7_777
+        })
         #expect(!afterRestore.contains { $0.payeeName == "合成新しい家計簿ショップ" })
 
         // Toggling back returns to the newer household
@@ -542,10 +566,10 @@ import Testing
 
         let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
         func fetchPersistentIds() throws -> (
-            tx: [String: PersistentIdentifier],
-            acc: [String: PersistentIdentifier],
-            meta: PersistentIdentifier?,
-            device: PersistentIdentifier?
+            tx: [String: String],
+            acc: [String: String],
+            meta: String?,
+            device: String?
         ) {
             let syncConfig = KMCloudKitGate.makeSyncConfiguration(
                 storeDirectory: storeDir,
@@ -558,11 +582,11 @@ import Testing
             let ctx = ModelContext(container)
             let txs = try ctx.fetch(FetchDescriptor<SDTransaction>())
             let accs = try ctx.fetch(FetchDescriptor<SDAccount>())
-            let meta = try ctx.fetch(FetchDescriptor<SDHouseholdMeta>()).first?.persistentModelID
-            let dev = try ctx.fetch(FetchDescriptor<SDLocalDeviceSettings>()).first?.persistentModelID
+            let meta = try ctx.fetch(FetchDescriptor<SDHouseholdMeta>()).first.map { try stablePersistentKey($0.persistentModelID) }
+            let dev = try ctx.fetch(FetchDescriptor<SDLocalDeviceSettings>()).first.map { try stablePersistentKey($0.persistentModelID) }
             return (
-                Dictionary(uniqueKeysWithValues: txs.map { ($0.recordId, $0.persistentModelID) }),
-                Dictionary(uniqueKeysWithValues: accs.map { ($0.recordId, $0.persistentModelID) }),
+                Dictionary(uniqueKeysWithValues: try txs.map { ($0.recordId, try stablePersistentKey($0.persistentModelID)) }),
+                Dictionary(uniqueKeysWithValues: try accs.map { ($0.recordId, try stablePersistentKey($0.persistentModelID)) }),
                 meta,
                 dev
             )
@@ -696,7 +720,7 @@ import Testing
         ))
 
         // Capture remote-only transaction PersistentIdentifier before additive merge
-        func fetchSyncTransactions(in storeDirectory: URL) throws -> [String: (amount: Int, pid: PersistentIdentifier)] {
+        func fetchSyncTransactions(in storeDirectory: URL) throws -> [String: (amount: Int, pid: String)] {
             let syncConfig = KMCloudKitGate.makeSyncConfiguration(
                 storeDirectory: storeDirectory,
                 role: .migrationStaging,
@@ -705,7 +729,7 @@ import Testing
             )
             let container = try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
             let rows = try ModelContext(container).fetch(FetchDescriptor<SDTransaction>())
-            return Dictionary(uniqueKeysWithValues: rows.map { ($0.recordId, ($0.amountYen, $0.persistentModelID)) })
+            return Dictionary(uniqueKeysWithValues: try rows.map { ($0.recordId, ($0.amountYen, try stablePersistentKey($0.persistentModelID))) })
         }
 
         let remoteBefore = try fetchSyncTransactions(in: remoteStoreDir)
@@ -716,9 +740,9 @@ import Testing
         try KMSwiftDataStore.mergeSyncRecords(from: localStoreDir, into: remoteStoreDir)
 
         let remoteAfter = try fetchSyncTransactions(in: remoteStoreDir)
-        #expect(remoteAfter[remoteOnlyTx.id]?.amount == 6_540)
+        #expect(remoteAfter[remoteOnlyTx.id]?.amount == -6_540)
         #expect(remoteAfter[remoteOnlyTx.id]?.pid == remoteOnlyPIDBefore)
-        #expect(remoteAfter[localOnlyTx.id]?.amount == 2_100)
+        #expect(remoteAfter[localOnlyTx.id]?.amount == -2_100)
 
         // Also verify steady-state commitWorkingCopy preserves a remote-only row injected directly into household-sync.store
         let syncConfig = KMCloudKitGate.makeSyncConfiguration(

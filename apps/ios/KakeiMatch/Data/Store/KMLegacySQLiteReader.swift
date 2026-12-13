@@ -366,10 +366,11 @@ enum KMLegacyActivePointerSnapshot: Equatable, Sendable {
     )
 }
 
-/// Live source fingerprint combining `active.json` and SQLite `control.revision`.
+/// Live source fingerprint combining `active.json` and SQLite `control.revision` for current/previous profiles.
 struct KMLegacySourceFingerprint: Equatable, Sendable {
     var activePointer: KMLegacyActivePointerSnapshot
     var controlRevision: Int?
+    var previousControlRevision: Int? = nil
 }
 
 extension KMLegacySQLiteReader {
@@ -434,9 +435,20 @@ extension KMLegacySQLiteReader {
             .appendingPathComponent("household.sqlite")
         let revision = try readControlRevision(from: liveSQLiteURL)
 
+        var previousRevision: Int?
+        if let previousId = pointer.previous, previousId != pointer.current {
+            let previousSQLiteURL = baseDirectory
+                .appendingPathComponent(previousId.uuidString, isDirectory: true)
+                .appendingPathComponent("household.sqlite")
+            if fm.fileExists(atPath: previousSQLiteURL.path) {
+                previousRevision = try readControlRevision(from: previousSQLiteURL)
+            }
+        }
+
         return KMLegacySourceFingerprint(
             activePointer: pointerSnapshot,
-            controlRevision: revision
+            controlRevision: revision,
+            previousControlRevision: previousRevision
         )
     }
 }
