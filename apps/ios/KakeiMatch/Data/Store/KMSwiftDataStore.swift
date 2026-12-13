@@ -343,13 +343,14 @@ import SwiftData
         updateIfChanged: (Model, Target) throws -> Void
     ) throws {
         let existingRows = try context.fetch(FetchDescriptor<Model>())
-        let preferred: (Model, Model) -> Bool = isPreferred ?? { modelUpdatedAt($0) > modelUpdatedAt($1) }
         var existingByKey = try resolveDuplicates(
             existingRows,
             in: context,
             deletionPolicy: deletionPolicy,
             modelKey: modelKey,
-            isPreferred: preferred,
+            isPreferred: { lhs, rhs in
+                isPreferred?(lhs, rhs) ?? (modelUpdatedAt(lhs) > modelUpdatedAt(rhs))
+            },
             mergeDuplicate: mergeDuplicate
         )
 
@@ -395,13 +396,14 @@ import SwiftData
     ) throws {
         guard !delta.isEmpty else { return }
         let existingRows = try context.fetch(FetchDescriptor<Model>())
-        let preferred: (Model, Model) -> Bool = isPreferred ?? { modelUpdatedAt($0) > modelUpdatedAt($1) }
         var existingByKey = try resolveDuplicates(
             existingRows,
             in: context,
             deletionPolicy: .removeExplicit(delta.deletions),
             modelKey: modelKey,
-            isPreferred: preferred,
+            isPreferred: { lhs, rhs in
+                isPreferred?(lhs, rhs) ?? (modelUpdatedAt(lhs) > modelUpdatedAt(rhs))
+            },
             mergeDuplicate: mergeDuplicate
         )
 
