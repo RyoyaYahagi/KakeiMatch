@@ -114,6 +114,45 @@ enum KMRelayCrypto {
         }
     }
 
+    /// タイムスタンプ＋正規化ボディに対する HMAC-SHA256 署名（小文字 hex）を生成する
+    static func hmacSHA256Hex(
+        timestamp: String,
+        body: Data,
+        secret: String
+    ) -> String {
+        guard !secret.isEmpty else { return "" }
+        let key = SymmetricKey(data: Data(secret.utf8))
+        let message = canonicalSigningString(method: "", path: "", timestamp: timestamp, body: body)
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: key)
+        return mac.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// タイムスタンプ窓（既定 300 秒）と HMAC-SHA256 署名を定数時間比較で検証する
+    static func verifyHMACSHA256(
+        timestamp: String,
+        body: Data,
+        signatureHex: String,
+        secret: String,
+        now: Date = Date(),
+        maxSkewSeconds: TimeInterval = defaultTimestampWindowSeconds
+    ) -> Bool {
+        do {
+            try verifyHMAC(
+                method: "",
+                path: "",
+                timestamp: timestamp,
+                body: body,
+                signature: signatureHex,
+                secret: secret,
+                now: now,
+                maxSkewSeconds: maxSkewSeconds
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // MARK: - AES-256-GCM E2EE
 
     /// 256-bit (32 バイト) のランダム E2EE 鍵を Base64 で生成する

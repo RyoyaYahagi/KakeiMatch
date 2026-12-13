@@ -783,11 +783,13 @@ struct KMRelayIntegrationTests {
         let unsignedEnv = makeEnvelope(
             commandId: "cmd-unsigned",
             type: "transaction.add",
+            idempotencyKey: "idem-unsigned",
             payload: ["type": .string("expense"), "date": .string("2026-12-12"), "amountYen": .int(500), "accountId": .string("cash")]
         )
         let plaintextEnv = makeEnvelope(
             commandId: "cmd-plaintext",
             type: "transaction.add",
+            idempotencyKey: "idem-plaintext",
             payload: ["type": .string("expense"), "date": .string("2026-12-12"), "amountYen": .int(500), "accountId": .string("cash")]
         )
         // 2) 正当に暗号化＋HMAC署名されたコマンドは復号されて承認キューに入り、結果も暗号化送信される
@@ -833,9 +835,9 @@ struct KMRelayIntegrationTests {
         #expect(results.first?.status == .applied)
         let encResult = try #require(api.submittedEncryptedResults.first { $0.commandId == "cmd-e2ee-ok" })
         let decryptedResData = try KMRelayCrypto.decrypt(
-            payload: encResult.encryptedResult,
+            envelope: encResult.encryptedEnvelope,
             keyBase64: e2eeKey,
-            aad: "kakeimatch:result:v1:cmd-e2ee-ok"
+            expectedAAD: "kakeimatch:result:v1:cmd-e2ee-ok"
         )
         let decodedRes = try JSONDecoder().decode(KMRelayCommandResult.self, from: decryptedResData)
         #expect(decodedRes.status == .applied)
@@ -877,11 +879,12 @@ struct KMRelayIntegrationTests {
         let updateInLeg = makeEnvelope(
             commandId: "cmd-tr-upd",
             type: "transaction.update",
-            baseUpdatedAt: baseUpdatedAt,
+            idempotencyKey: "idem-tr-upd",
             payload: [
                 "id": .string(inLeg.id),
                 "amountYen": .int(7_500),
-            ]
+            ],
+            baseUpdatedAt: baseUpdatedAt
         )
         let updRes = await applier.apply(updateInLeg, now: now.addingTimeInterval(60))
         #expect(updRes.status == .applied)
@@ -896,11 +899,12 @@ struct KMRelayIntegrationTests {
         let badTransferUpdate = makeEnvelope(
             commandId: "cmd-tr-bad",
             type: "transaction.update",
-            baseUpdatedAt: KMRelayCommandApplier.formatISO8601(updatedIn.updatedAt ?? now),
+            idempotencyKey: "idem-tr-bad",
             payload: [
                 "id": .string(updatedIn.id),
                 "categoryId": .string("food"),
-            ]
+            ],
+            baseUpdatedAt: KMRelayCommandApplier.formatISO8601(updatedIn.updatedAt ?? now)
         )
         let badRes = await applier.apply(badTransferUpdate, now: now.addingTimeInterval(120))
         #expect(badRes.status == .error)

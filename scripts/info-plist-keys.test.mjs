@@ -20,7 +20,7 @@ function validateProjectAndPlists(ymlText, plistMap) {
   assert.match(ymlText, /^\s+KM_STOREKIT_SANDBOX_UI: 'NO'\s*$/m);
   assert.match(ymlText, /^\s+GENERATE_INFOPLIST_FILE: YES\s*$/m);
   // XcodeGen ignores target `info:` when `INFOPLIST_FILE` is set (or overrides it and drops custom keys).
-  assert.doesNotMatch(ymlText, /^    info:\s*$/m, 'project.yml must not declare a conflicting target info: block');
+  assert.doesNotMatch(ymlText, /^ {4}info:\s*$/m, 'project.yml must not declare a conflicting target info: block');
   for (const [name, plist] of Object.entries(plistMap)) {
     assert.deepEqual(Object.keys(plist).sort(), EXPECTED_KEYS, name);
     assert.equal(plist.KMNativeAPIHost, '$(KM_NATIVE_HOST)', name);
@@ -45,7 +45,7 @@ test('the custom Info.plist keys come from a partial plist that Xcode merges whi
   assert.match(projectYml, /^\s+INFOPLIST_FILE: Config\/Info-\$\(KM_STOREKIT_SANDBOX_UI\)\.plist\s*$/m);
   assert.match(projectYml, /^\s+KM_STOREKIT_SANDBOX_UI: 'NO'\s*$/m);
   assert.match(projectYml, /^\s+GENERATE_INFOPLIST_FILE: YES\s*$/m);
-  assert.doesNotMatch(projectYml, /^    info:\s*$/m);
+  assert.doesNotMatch(projectYml, /^ {4}info:\s*$/m);
 });
 
 test('no build phase writes the keys into the built Info.plist, where Xcode could overwrite them', () => {

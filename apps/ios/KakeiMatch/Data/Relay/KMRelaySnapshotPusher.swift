@@ -101,7 +101,7 @@ final class KMRelaySnapshotPusher {
             transactions: transactions,
             allowedReadCapabilities: allowedReadCapabilities,
             limits: limits,
-            now: now
+            referenceDate: now
         )
 
         guard KMRelaySnapshotPushPolicy.shouldPush(

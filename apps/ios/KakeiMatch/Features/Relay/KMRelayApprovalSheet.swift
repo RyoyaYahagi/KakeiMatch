@@ -12,9 +12,9 @@ struct KMRelayApprovalSheet: View {
         coordinator.activeApprovalSession?.items ?? []
     }
 
-    private var selectedDigests: [String: String] {
+    private var selectedDigests: [String: KMRelayApprovalDigest] {
         guard let session = coordinator.activeApprovalSession else { return [:] }
-        var result: [String: String] = [:]
+        var result: [String: KMRelayApprovalDigest] = [:]
         for item in session.items where selectedIds.contains(item.id) {
             if let digest = session.digestsByCommandId[item.id] {
                 result[item.id] = digest

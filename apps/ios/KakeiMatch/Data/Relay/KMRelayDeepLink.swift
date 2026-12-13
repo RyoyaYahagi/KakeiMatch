@@ -42,6 +42,11 @@ enum KMRelayURLValidator {
         }
         return lo == ro
     }
+
+    static func isSameOrigin(_ lhs: URL?, _ rhs: URL?) -> Bool {
+        guard let lhs, let rhs else { return false }
+        return isSameOrigin(lhs, rhs)
+    }
 }
 
 /// DeepLink から渡されたペアリング要求（UI `.onChange` 検知用に一意 ID を保持）

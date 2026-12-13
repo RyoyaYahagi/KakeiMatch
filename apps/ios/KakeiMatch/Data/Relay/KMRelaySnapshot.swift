@@ -47,10 +47,13 @@ struct KMRelaySnapshotLimits: Equatable, Sendable {
 }
 
 enum KMRelaySnapshotError: Error, LocalizedError, Equatable, Sendable {
+    case noAllowedReadCapabilities
     case payloadTooLarge(actualBytes: Int, limitBytes: Int)
 
     var errorDescription: String? {
         switch self {
+        case .noAllowedReadCapabilities:
+            return "許可されている読み取り権限がありません。"
         case .payloadTooLarge(let actualBytes, let limitBytes):
             return "スナップショットのサイズ（\(actualBytes) bytes）が上限（\(limitBytes) bytes）を超過しました。"
         }
@@ -209,6 +212,9 @@ enum KMRelaySnapshotBuilder {
         generatedAt: Date = Date()
     ) throws -> KMRelaySnapshotDocument {
         let effectiveReads = allowedReadCapabilities.intersection(KMRelayCapability.readCapabilities)
+        guard !effectiveReads.isEmpty else {
+            throw KMRelaySnapshotError.noAllowedReadCapabilities
+        }
         let includedCapabilityNames = effectiveReads.map(\.rawValue).sorted()
 
         let allowSummary = effectiveReads.contains(.readSummary)

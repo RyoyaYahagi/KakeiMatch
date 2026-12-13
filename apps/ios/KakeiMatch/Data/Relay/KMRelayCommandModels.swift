@@ -39,11 +39,13 @@ enum KMRelayErrorCode: String, Codable, Sendable {
 }
 
 /// 契約 §2.1 共通エラーオブジェクト
-struct KMRelayErrorObject: Codable, Equatable, Sendable {
+struct KMRelayErrorObject: Codable, Equatable, Sendable, Error, LocalizedError {
     let code: KMRelayErrorCode
     let message: String
     let retryable: Bool
     let details: [String: String]?
+
+    var errorDescription: String? { message }
 
     init(
         code: KMRelayErrorCode,
@@ -490,6 +492,10 @@ struct KMRelayApprovalDigest: Equatable, Hashable, Sendable {
         self.payloadHash = payloadHash
         self.idempotencyKey = idempotencyKey
         self.expiresAt = expiresAt
+    }
+
+    static func digest(for item: KMRelayPendingItem) -> KMRelayApprovalDigest {
+        KMRelayApprovalDigest(item: item)
     }
 }
 

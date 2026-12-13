@@ -290,13 +290,13 @@ extension KMRelayAPIClientProtocol {
 }
 
 /// クロスオリジンリダイレクトによる認証ヘッダー（X-Internal-Auth / Authorization）漏洩を防ぐデリゲート
-private final class KMRelaySameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+private final class KMRelaySameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         if KMRelayURLValidator.isSameOrigin(task.originalRequest?.url, request.url) {
             completionHandler(request)
@@ -767,7 +767,7 @@ private struct PendingCommandWireItem: Decodable {
             ?? container.decodeIfPresent(String.self, forKey: .timestamp)
         let rawSignedBody = try container.decodeIfPresent(String.self, forKey: .signedBody)
 
-        if let encrypted = try container.decodeIfPresent(KMRelayEncryptedPayload.self, forKey: .encryptedEnvelope) {
+        if let encrypted = try container.decodeIfPresent(KMRelayEncryptedEnvelope.self, forKey: .encryptedEnvelope) {
             let outerCommandId = try container.decode(String.self, forKey: .commandId)
             let canonicalBody: Data?
             if let rawSignedBody {

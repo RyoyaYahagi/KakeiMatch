@@ -515,7 +515,7 @@ struct KMRelayCoreTests {
         )
         #expect(limited.transactions.map(\.id) == ["tx-recent"])
         #expect(limited.truncation?.transactionsTruncated == true)
-        #expect(throws: KMRelaySnapshotError.payloadTooLarge(actualBytes: try KMRelaySnapshotBuilder.encodeJSONData(limited).count, maxBytes: 10)) {
+        #expect(throws: KMRelaySnapshotError.payloadTooLarge(actualBytes: try KMRelaySnapshotBuilder.encodeJSONData(limited).count, limitBytes: 10)) {
             _ = try KMRelaySnapshotBuilder.encodeJSONData(limited, maxBytes: 10)
         }
     }
@@ -554,7 +554,7 @@ struct KMRelayCoreTests {
         let key = KMRelayCrypto.generateE2EEKeyBase64()
         let enc = try KMRelayCrypto.encrypt(plaintext: body, keyBase64: key, aad: "kakeimatch:command:v1:cmd-1")
         #expect(throws: Error.self) {
-            _ = try KMRelayCrypto.decrypt(payload: enc, keyBase64: key, aad: "kakeimatch:command:v1:cmd-2")
+            _ = try KMRelayCrypto.decrypt(envelope: enc, keyBase64: key, expectedAAD: "kakeimatch:command:v1:cmd-2")
         }
     }
 

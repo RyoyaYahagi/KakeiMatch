@@ -332,7 +332,7 @@ final class KMRelayApprovalCoordinator {
     @discardableResult
     func approve(
         sessionId: UUID,
-        selectedDigests: [String: String],
+        selectedDigests: [String: KMRelayApprovalDigest],
         repositories: KMRepositories,
         now: Date = Date()
     ) async -> [KMRelayCommandResult] {
@@ -405,7 +405,7 @@ final class KMRelayApprovalCoordinator {
 
     private func executeVerifiedApproval(
         targets: [KMRelayPendingItem],
-        expectedDigests: [String: String],
+        expectedDigests: [String: KMRelayApprovalDigest],
         requiredSessionId: UUID?,
         repositories: KMRepositories,
         now: Date
@@ -529,11 +529,7 @@ final class KMRelayApprovalCoordinator {
             if remaining.isEmpty {
                 closeApprovalSheet()
             } else {
-                activeApprovalSession = KMRelayApprovalSession(
-                    id: session.id,
-                    createdAt: session.createdAt,
-                    items: remaining
-                )
+                activeApprovalSession = session.removing(commandIds: targetIdSet)
             }
         } else if pendingItems.isEmpty {
             closeApprovalSheet()
@@ -556,7 +552,7 @@ final class KMRelayApprovalCoordinator {
     }
 
     private func verifyLiveQueueMatches(
-        expectedDigests: [String: String],
+        expectedDigests: [String: KMRelayApprovalDigest],
         now: Date
     ) -> Bool {
         let liveById = Dictionary(uniqueKeysWithValues: pendingItems.map { ($0.id, $0) })
@@ -576,7 +572,7 @@ final class KMRelayApprovalCoordinator {
     @discardableResult
     func reject(
         sessionId: UUID,
-        selectedDigests: [String: String],
+        selectedDigests: [String: KMRelayApprovalDigest],
         now: Date = Date()
     ) async -> [KMRelayCommandResult] {
         guard !selectedDigests.isEmpty else {
@@ -641,11 +637,7 @@ final class KMRelayApprovalCoordinator {
             if remaining.isEmpty {
                 closeApprovalSheet()
             } else {
-                activeApprovalSession = KMRelayApprovalSession(
-                    id: session.id,
-                    createdAt: session.createdAt,
-                    items: remaining
-                )
+                activeApprovalSession = session.removing(commandIds: targetIdSet)
             }
         } else if pendingItems.isEmpty {
             closeApprovalSheet()
@@ -903,9 +895,9 @@ final class KMRelayApprovalCoordinator {
 
             do {
                 let plaintext = try KMRelayCrypto.decrypt(
-                    payload: encrypted,
+                    envelope: encrypted,
                     keyBase64: e2eeKey,
-                    aad: "kakeimatch:command:v1:\(outerId)"
+                    expectedAAD: "kakeimatch:command:v1:\(outerId)"
                 )
                 let decryptedEnvelope = try JSONDecoder().decode(KMRelayCommandEnvelope.self, from: plaintext)
                 guard decryptedEnvelope.commandId == outerId else {
@@ -1036,8 +1028,10 @@ final class KMRelayApprovalCoordinator {
                 )
                 return KMRelayEncryptedCommandResultWire(
                     commandId: result.commandId,
+                    idempotencyKey: result.idempotencyKey,
                     status: result.status,
-                    encryptedResult: encrypted
+                    processedAt: result.processedAt,
+                    encryptedEnvelope: encrypted
                 )
             }
             if encryptedResults.count == 1, let only = encryptedResults.first {
