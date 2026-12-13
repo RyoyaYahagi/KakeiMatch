@@ -18,9 +18,7 @@ import SwiftData
     private var activeStoreId: UUID
     private var container: ModelContainer
     private var cachedStore: KMInMemoryStore?
-    private var cachedRevision: Int?
-    private var cachedRevisionToken: String?
-    private var cachedHadDuplicateRows = false
+    private var cachedObservedSnapshot: ObservedStoreSnapshot?
     private var cachedReconciledSourceIds: (storeId: UUID, sourceIds: KMReconciledSourceIds?)?
     private var cachedReconciledImpact: (storeId: UUID, revision: Int, impact: KMReconciledImportImpact?)?
 
@@ -58,9 +56,7 @@ import SwiftData
         let readContext = ModelContext(container)
         let readResult = try Self.readSnapshotState(in: readContext)
         self.cachedStore = readResult.snapshot.toInMemoryStore()
-        self.cachedRevision = readResult.snapshot.revision
-        self.cachedRevisionToken = readResult.revisionToken
-        self.cachedHadDuplicateRows = readResult.hadDuplicateRows
+        self.cachedObservedSnapshot = readResult.observed
     }
 
     var hasPreviousProfile: Bool {
@@ -330,19 +326,77 @@ import SwiftData
         return existingByKey
     }
 
+    private static func verifyObservedRows<Model: PersistentModel>(
+        existingRows: [Model],
+        touchedKeys: Set<String>,
+        expectedByKey: [String: Set<ObservedRowFingerprint>],
+        modelKey: (Model) -> String,
+        modelFingerprint: (Model) -> ObservedRowFingerprint
+    ) throws -> Bool {
+        var actualByKey: [String: Set<ObservedRowFingerprint>] = [:]
+        actualByKey.reserveCapacity(existingRows.count)
+        for row in existingRows {
+            actualByKey[modelKey(row), default: []].insert(modelFingerprint(row))
+        }
+        // Fail closed before any duplicate deletion or overwrite if any key we are writing
+        // gained a late duplicate row, changed content (even with older clock-skew updatedAt),
+        // or disappeared since this store loaded its cache.
+        for key in touchedKeys {
+            let actual = actualByKey[key] ?? []
+            let expected = expectedByKey[key] ?? []
+            if actual != expected {
+                throw KMDataError.staleRevision
+            }
+        }
+        var hasUnrelatedDrift = actualByKey.count != expectedByKey.count
+        if !hasUnrelatedDrift {
+            for (key, actualSet) in actualByKey where !touchedKeys.contains(key) {
+                if expectedByKey[key] != actualSet {
+                    hasUnrelatedDrift = true
+                    break
+                }
+            }
+        }
+        return hasUnrelatedDrift
+    }
+
+    @discardableResult
     private static func syncCollection<Model: PersistentModel, Target>(
         in context: ModelContext,
         targets: [Target],
         deletionPolicy: CollectionDeletionPolicy,
+        expectedRowsByKey: [String: Set<ObservedRowFingerprint>]? = nil,
         modelKey: (Model) -> String,
         targetKey: (Target) -> String,
         modelUpdatedAt: (Model) -> Date,
+        modelFingerprint: ((Model) -> ObservedRowFingerprint)? = nil,
         isPreferred: ((Model, Model) -> Bool)? = nil,
         mergeDuplicate: ((Model, Model) throws -> Void)? = nil,
         makeModel: (Target) throws -> Model,
         updateIfChanged: (Model, Target) throws -> Void
-    ) throws {
+    ) throws -> Bool {
         let existingRows = try context.fetch(FetchDescriptor<Model>())
+        var hasUnrelatedDrift = false
+        if let expectedRowsByKey, let modelFingerprint {
+            var touchedKeys = Set(targets.map(targetKey))
+            switch deletionPolicy {
+            case .removeUnlisted:
+                for row in existingRows {
+                    touchedKeys.insert(modelKey(row))
+                }
+            case .removeExplicit(let explicitKeys):
+                touchedKeys.formUnion(explicitKeys)
+            case .preserveAll:
+                break
+            }
+            hasUnrelatedDrift = try verifyObservedRows(
+                existingRows: existingRows,
+                touchedKeys: touchedKeys,
+                expectedByKey: expectedRowsByKey,
+                modelKey: modelKey,
+                modelFingerprint: modelFingerprint
+            )
+        }
         var existingByKey = try resolveDuplicates(
             existingRows,
             in: context,
@@ -379,25 +433,48 @@ import SwiftData
         case .preserveAll:
             break
         }
+        return hasUnrelatedDrift
     }
 
     /// Applies ONLY records that actually changed (`delta.upserts` and `delta.deletions`).
-    /// Never touches untouched records (preventing rollback of remote edits or resurrection of remote deletions).
-    /// Rejects updating a record that existed in the caller's baseline (`!isNew`) but is missing on disk.
+    /// Verifies observed on-disk fingerprints for all touched keys before resolving duplicates or writing,
+    /// and never touches untouched records (preventing rollback of remote edits or resurrection of remote deletions).
+    @discardableResult
     private static func syncDeltaCollection<Model: PersistentModel, Element>(
         in context: ModelContext,
         delta: CollectionDelta<Element>,
+        expectedRowsByKey: [String: Set<ObservedRowFingerprint>]? = nil,
         modelKey: (Model) -> String,
         modelUpdatedAt: (Model) -> Date,
+        modelFingerprint: ((Model) -> ObservedRowFingerprint)? = nil,
         isPreferred: ((Model, Model) -> Bool)? = nil,
         mergeDuplicate: ((Model, Model) throws -> Void)? = nil,
         makeModel: (CollectionDelta<Element>.Item) throws -> Model,
         updateIfChanged: (Model, CollectionDelta<Element>.Item) throws -> Void
-    ) throws {
-        guard !delta.isEmpty else { return }
+    ) throws -> Bool {
+        guard !delta.isEmpty else { return false }
         let existingRows = try context.fetch(FetchDescriptor<Model>())
+        var touchedKeys = Set<String>()
+        touchedKeys.reserveCapacity(delta.upserts.count + delta.deletions.count)
+        for item in delta.upserts {
+            touchedKeys.insert(item.key)
+        }
+        touchedKeys.formUnion(delta.deletions)
+
+        var hasUnrelatedDrift = false
+        if let expectedRowsByKey, let modelFingerprint {
+            hasUnrelatedDrift = try verifyObservedRows(
+                existingRows: existingRows,
+                touchedKeys: touchedKeys,
+                expectedByKey: expectedRowsByKey,
+                modelKey: modelKey,
+                modelFingerprint: modelFingerprint
+            )
+        }
+
+        let touchedRows = existingRows.filter { touchedKeys.contains(modelKey($0)) }
         var existingByKey = try resolveDuplicates(
-            existingRows,
+            touchedRows,
             in: context,
             deletionPolicy: .removeExplicit(delta.deletions),
             modelKey: modelKey,
@@ -423,6 +500,7 @@ import SwiftData
                 context.delete(removed)
             }
         }
+        return hasUnrelatedDrift
     }
 
     private static func policy(for scope: DeletionScope, explicit: (ExplicitDeletionSet) -> Set<String>) -> CollectionDeletionPolicy {
@@ -1270,8 +1348,7 @@ import SwiftData
 
     private struct SnapshotReadResult {
         let snapshot: KMLegacySnapshot
-        let revisionToken: String
-        let hadDuplicateRows: Bool
+        let observed: ObservedStoreSnapshot
     }
 
     private static func groupedDuplicates<Model>(
@@ -1662,10 +1739,36 @@ import SwiftData
             sourceUserVersion: mergedSchemaVersion,
             normalizedUserVersion: 4
         )
+        let observed = ObservedStoreSnapshot(
+            metaRows: Set(metas.map(Self.fingerprint(meta:))),
+            winnerRevision: mergedRevision,
+            winnerRevisionToken: topMeta.revisionToken,
+            hadDuplicateRows: hadDuplicates,
+            collections: [
+                .accounts: Self.makeObservedCollection(groups: accountGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(account:)),
+                .groups: Self.makeObservedCollection(groups: categoryGroupGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(categoryGroup:)),
+                .categories: Self.makeObservedCollection(groups: categoryGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(category:)),
+                .payees: Self.makeObservedCollection(groups: payeeGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(payee:)),
+                .transactions: Self.makeObservedCollection(groups: transactionGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(transaction:)),
+                .receipts: Self.makeObservedCollection(groups: receiptGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(receipt:)),
+                .receiptDrafts: Self.makeObservedCollection(groups: draftGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(receiptDraft:)),
+                .imports: Self.makeObservedCollection(groups: importGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(statementImport:)),
+                .statements: Self.makeObservedCollection(groups: statementGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(statementTransaction:)),
+                .runs: Self.makeObservedCollection(groups: runGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(reconciliationRun:)),
+                .resolutions: Self.makeObservedCollection(groups: resolutionGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(reconciliationResolution:)),
+                .suspected: Self.makeObservedCollection(groups: suspectedGroups, key: { $0.statementId }, fingerprint: Self.fingerprint(suspected:)),
+                .recurring: Self.makeObservedCollection(groups: recurringGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(recurring:)),
+                .payroll: Self.makeObservedCollection(groups: payrollGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(payroll:)),
+                .rules: Self.makeObservedCollection(groups: ruleGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(rule:)),
+                .ruleOverrides: Self.makeObservedCollection(groups: overrideGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(ruleOverride:)),
+                .singletons: Self.makeObservedCollection(groups: singletonGroups, key: { $0.key }, fingerprint: Self.fingerprint(singleton:)),
+                .artifacts: Self.makeObservedCollection(groups: artifactGroups, key: { $0.recordId }, fingerprint: Self.fingerprint(artifact:)),
+                .deviceSettings: Self.makeObservedCollection(rows: deviceRows, key: { _ in "device" }, fingerprint: Self.fingerprint(deviceSettings:))
+            ]
+        )
         return SnapshotReadResult(
             snapshot: snapshot,
-            revisionToken: topMeta.revisionToken,
-            hadDuplicateRows: hadDuplicates
+            observed: observed
         )
     }
 
@@ -1677,33 +1780,30 @@ import SwiftData
 
     private func discardCache() {
         cachedStore = nil
-        cachedRevision = nil
-        cachedRevisionToken = nil
-        cachedHadDuplicateRows = false
+        cachedObservedSnapshot = nil
         cachedReconciledSourceIds = nil
         cachedReconciledImpact = nil
     }
 
-    private func ensureLoaded() throws -> (store: KMInMemoryStore, revision: Int, revisionToken: String) {
-        if let store = cachedStore, let revision = cachedRevision, let token = cachedRevisionToken {
-            return (store, revision, token)
+    private func ensureLoaded() throws -> (store: KMInMemoryStore, observed: ObservedStoreSnapshot) {
+        if let store = cachedStore, let observed = cachedObservedSnapshot {
+            return (store, observed)
         }
         let readContext = ModelContext(container)
         let readResult = try Self.readSnapshotState(in: readContext)
         let store = readResult.snapshot.toInMemoryStore()
         cachedStore = store
-        cachedRevision = readResult.snapshot.revision
-        cachedRevisionToken = readResult.revisionToken
-        cachedHadDuplicateRows = readResult.hadDuplicateRows
-        return (store, readResult.snapshot.revision, readResult.revisionToken)
+        cachedObservedSnapshot = readResult.observed
+        return (store, readResult.observed)
     }
 
     private func commitWorkingCopy(
         _ working: KMInMemoryStore,
         base: KMInMemoryStore,
-        currentRevision: Int,
-        currentRevisionToken: String
+        observed: ObservedStoreSnapshot
     ) throws -> Int {
+        let currentRevision = observed.winnerRevision
+        let currentRevisionToken = observed.winnerRevisionToken
         guard currentRevision < Int.max else { throw KMDataError.invalidData("端末DBの世代番号が上限です。") }
         let nextRevision = currentRevision + 1
         let nextRevisionToken = UUID().uuidString
@@ -1729,11 +1829,25 @@ import SwiftData
             .union(working.imageValues.keys)
         let deletedArtifactIds = base.artifactIds.subtracting(retainedArtifacts)
         let hasArtifactChanges = !working.pendingArtifacts.isEmpty || !deletedArtifactIds.isEmpty
-        let needsDuplicateConsolidation = cachedHadDuplicateRows
+        let needsDuplicateConsolidation = observed.hadDuplicateRows
 
         guard delta.hasAnyChanges || hasArtifactChanges || needsDuplicateConsolidation else {
+            // Even on a no-op write, reject if SDHouseholdMeta drifted on disk since load.
+            let checkContext = ModelContext(container)
+            let diskMetas = try checkContext.fetch(FetchDescriptor<SDHouseholdMeta>())
+            guard !diskMetas.isEmpty else {
+                discardCache()
+                throw KMDataError.invalidData("SwiftDataストアのメタ情報が欠けています。")
+            }
+            if Set(diskMetas.map(Self.fingerprint(meta:))) != observed.metaRows {
+                discardCache()
+                throw KMDataError.staleRevision
+            }
             return currentRevision
         }
+
+        var detectedUnrelatedDrift = false
+        var touchedCollections: Set<ObservedCollectionKind> = []
 
         do {
             try Self.withTransactionContext(in: container, beforeSave: beforeCommitSaveForTesting) { context in
@@ -1742,7 +1856,7 @@ import SwiftData
                     throw KMDataError.staleProfile
                 }
 
-                // Verify revision and revisionToken BEFORE mutating any record.
+                // Stage 1: Verify the complete SDHouseholdMeta row set BEFORE merging/deleting losers or mutating records.
                 let metas = try context.fetch(FetchDescriptor<SDHouseholdMeta>())
                 guard !metas.isEmpty else {
                     throw KMDataError.invalidData("SwiftDataストアのメタ情報が欠けています。")
@@ -1757,21 +1871,38 @@ import SwiftData
                    diskMeta.revisionToken != currentRevisionToken {
                     throw KMDataError.staleRevision
                 }
+                guard Set(metas.map(Self.fingerprint(meta:))) == observed.metaRows else {
+                    throw KMDataError.staleRevision
+                }
 
                 let now = Date()
-                // Merge any duplicate SDHouseholdMeta rows before deleting redundant copies.
+                // Merge pre-existing duplicate SDHouseholdMeta rows (already reflected in `observed`) before deleting redundant copies.
                 for loser in sortedMetas.dropFirst() {
                     Self.mergeHouseholdMeta(winner: diskMeta, loser: loser)
                     context.delete(loser)
                 }
 
-                try Self.applyDelta(
+                // Stage 2: Verify observed row fingerprints for every touched key before duplicate deletion or overwrite.
+                let outcome = try Self.applyDelta(
                     delta,
                     artifactUpserts: working.pendingArtifacts,
                     artifactDeletions: deletedArtifactIds,
+                    observed: observed,
                     in: context,
                     now: now
                 )
+                detectedUnrelatedDrift = outcome.detectedUnrelatedDrift
+                touchedCollections = outcome.touchedCollections
+
+                if !detectedUnrelatedDrift && !needsDuplicateConsolidation {
+                    if try Self.hasUnobservedRowCountChange(
+                        in: context,
+                        observed: observed,
+                        excluding: touchedCollections
+                    ) {
+                        detectedUnrelatedDrift = true
+                    }
+                }
 
                 if needsDuplicateConsolidation {
                     try Self.consolidateDuplicates(in: context, canonicalBudgetId: diskMeta.budgetId, now: now)
@@ -1797,31 +1928,40 @@ import SwiftData
         working.artifactIds = retainedArtifacts
         working.pendingArtifacts = []
         working.imageValues = [:]
-        cachedStore = working
-        cachedRevision = committedRevision
-        cachedRevisionToken = committedToken
-        cachedHadDuplicateRows = false
+        if detectedUnrelatedDrift || needsDuplicateConsolidation {
+            // Force a fresh load on the next operation so unrelated remote rows or consolidated duplicates are reflected.
+            discardCache()
+        } else {
+            let refreshContext = ModelContext(container)
+            let refreshed = try Self.refreshObservedSnapshot(
+                observed,
+                in: refreshContext,
+                touchedCollections: touchedCollections,
+                newRevision: committedRevision,
+                newRevisionToken: committedToken
+            )
+            cachedStore = working
+            cachedObservedSnapshot = refreshed
+        }
         return committedRevision
     }
 
-    /// Rejects editing a transaction that existed in the local baseline cache when another
-    /// context or sync has already deleted it on disk, before in-memory validation masks `.staleRevision`.
-    private func verifyCachedTransactionExistsOnDisk(id: String, in base: KMInMemoryStore) throws {
+    /// Rejects editing a transaction whose on-disk row set (content, tombstone, or duplicate count)
+    /// changed since this store loaded its cache, before in-memory validation masks `.staleRevision`.
+    private func verifyCachedTransactionUnchangedOnDisk(
+        id: String,
+        in base: KMInMemoryStore,
+        observed: ObservedStoreSnapshot
+    ) throws {
         guard !id.isEmpty, base.transactionValues.contains(where: { $0.id == id }) else { return }
         let readContext = ModelContext(container)
         let targetId = id
         let rows = try readContext.fetch(
             FetchDescriptor<SDTransaction>(predicate: #Predicate { $0.recordId == targetId })
         )
-        let isDeletedOnDisk: Bool
-        if rows.isEmpty {
-            isDeletedOnDisk = true
-        } else {
-            let latestDeletedAt = rows.compactMap(\.deletedAt).max()
-            let latestActiveUpdatedAt = rows.filter { $0.deletedAt == nil }.map(\.updatedAt).max() ?? .distantPast
-            isDeletedOnDisk = latestDeletedAt.map { $0 >= latestActiveUpdatedAt } ?? false
-        }
-        if isDeletedOnDisk {
+        let actual = Set(rows.map(Self.fingerprint(transaction:)))
+        let expected = observed.collections[.transactions]?.rowsByKey[id] ?? []
+        if actual.isEmpty || actual != expected {
             discardCache()
             throw KMDataError.staleRevision
         }
@@ -1833,14 +1973,14 @@ import SwiftData
         _ action: (KMInMemoryStore) async throws -> T
     ) async throws -> T {
         try await serialized {
-            let (base, revision, token) = try ensureLoaded()
+            let (base, observed) = try ensureLoaded()
             if let verifyTransactionId {
-                try verifyCachedTransactionExistsOnDisk(id: verifyTransactionId, in: base)
+                try verifyCachedTransactionUnchangedOnDisk(id: verifyTransactionId, in: base, observed: observed)
             }
             let working = base.operationCopy()
             let value = try await action(working)
             if writing {
-                _ = try commitWorkingCopy(working, base: base, currentRevision: revision, currentRevisionToken: token)
+                _ = try commitWorkingCopy(working, base: base, observed: observed)
             }
             return value
         }
@@ -1954,10 +2094,10 @@ import SwiftData
             // Record lastExportAt in SwiftData from a fresh baseline (never from a stale pre-export cache).
             do {
                 discardCache()
-                let (base, revision, token) = try ensureLoaded()
+                let (base, observed) = try ensureLoaded()
                 let working = base.operationCopy()
                 working.settingsValue.lastExportAt = timestamp
-                _ = try commitWorkingCopy(working, base: base, currentRevision: revision, currentRevisionToken: token)
+                _ = try commitWorkingCopy(working, base: base, observed: observed)
             } catch {
                 try? FileManager.default.removeItem(at: output)
                 throw error
@@ -2101,7 +2241,8 @@ import SwiftData
     func detectReconciledImportImpact() async -> KMReconciledImportImpact? {
         do {
             return try await serialized {
-                let (store, revision, _) = try ensureLoaded()
+                let (store, observed) = try ensureLoaded()
+                let revision = observed.winnerRevision
                 if let cached = cachedReconciledImpact, cached.storeId == activeStoreId, cached.revision == revision {
                     return cached.impact
                 }
@@ -2254,11 +2395,11 @@ import SwiftData
     @discardableResult
     func runRecurring(through: KMDate, at timestamp: Date) async throws -> KMRecurringRunResult {
         try await serialized {
-            let (base, revision, token) = try ensureLoaded()
+            let (base, observed) = try ensureLoaded()
             let working = base.operationCopy()
             let result = try await working.runRecurringCollectingFailures(through: through, at: timestamp)
             guard result.changed else { return result }
-            _ = try commitWorkingCopy(working, base: base, currentRevision: revision, currentRevisionToken: token)
+            _ = try commitWorkingCopy(working, base: base, observed: observed)
             return result
         }
     }
@@ -2454,517 +2595,656 @@ private extension KMSwiftDataStore {
         return delta
     }
 
+    struct DeltaApplyOutcome {
+        var detectedUnrelatedDrift: Bool = false
+        var touchedCollections: Set<ObservedCollectionKind> = []
+    }
+
+    @discardableResult
     static func applyDelta(
         _ delta: KMStoreDelta,
         artifactUpserts: [KMBackupArtifact],
         artifactDeletions: Set<String>,
+        observed: ObservedStoreSnapshot,
         in context: ModelContext,
         now: Date
-    ) throws {
+    ) throws -> DeltaApplyOutcome {
         let encoder = KMJSON.encoder()
         let decoder = KMJSON.decoder()
+        var outcome = DeltaApplyOutcome()
 
         // 1. SDAccount
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.accounts,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeAccountDomain(try Self.decodeAccount(winner), try Self.decodeAccount(loser))
-                Self.applyAccountDomain(merged, to: winner, now: now)
-            },
-            makeModel: { item in
-                let account = item.value
-                return SDAccount(
-                    recordId: account.id,
-                    ordinal: item.ordinal,
-                    name: account.name,
-                    closed: account.closed,
-                    accountTypeRaw: account.accountType.rawValue,
-                    balanceYen: account.balanceYen,
-                    statementProviderRaw: account.statementProvider?.rawValue,
-                    offbudget: account.offbudget,
-                    updatedAt: now
-                )
-            },
-            updateIfChanged: { row, item in
-                Self.applyAccountDomain(item.value, to: row, now: now)
+        if !delta.accounts.isEmpty {
+            outcome.touchedCollections.insert(.accounts)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.accounts,
+                expectedRowsByKey: observed.collections[.accounts]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(account:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeAccountDomain(try Self.decodeAccount(winner), try Self.decodeAccount(loser))
+                    Self.applyAccountDomain(merged, to: winner, now: now)
+                },
+                makeModel: { item in
+                    let account = item.value
+                    return SDAccount(
+                        recordId: account.id,
+                        ordinal: item.ordinal,
+                        name: account.name,
+                        closed: account.closed,
+                        accountTypeRaw: account.accountType.rawValue,
+                        balanceYen: account.balanceYen,
+                        statementProviderRaw: account.statementProvider?.rawValue,
+                        offbudget: account.offbudget,
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { row, item in
+                    Self.applyAccountDomain(item.value, to: row, now: now)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 2. SDCategoryGroup
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.groups,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeCategoryGroupDomain(
-                    try Self.decodeCategoryGroup(winner, decoder: decoder),
-                    try Self.decodeCategoryGroup(loser, decoder: decoder)
-                )
-                try Self.applyCategoryGroupDomain(merged, ordinal: nil, to: winner, encoder: encoder, now: now)
-            },
-            makeModel: { item in
-                let group = item.value
-                return SDCategoryGroup(
-                    recordId: group.id,
-                    ordinal: item.ordinal,
-                    name: group.name,
-                    isIncome: group.isIncome,
-                    hidden: group.hidden,
-                    categoryIdsJSON: try encoder.encode(group.categoryIds),
-                    updatedAt: now
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyCategoryGroupDomain(item.value, ordinal: item.ordinal, to: row, encoder: encoder, now: now)
+        if !delta.groups.isEmpty {
+            outcome.touchedCollections.insert(.groups)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.groups,
+                expectedRowsByKey: observed.collections[.groups]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(categoryGroup:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeCategoryGroupDomain(
+                        try Self.decodeCategoryGroup(winner, decoder: decoder),
+                        try Self.decodeCategoryGroup(loser, decoder: decoder)
+                    )
+                    try Self.applyCategoryGroupDomain(merged, ordinal: nil, to: winner, encoder: encoder, now: now)
+                },
+                makeModel: { item in
+                    let group = item.value
+                    return SDCategoryGroup(
+                        recordId: group.id,
+                        ordinal: item.ordinal,
+                        name: group.name,
+                        isIncome: group.isIncome,
+                        hidden: group.hidden,
+                        categoryIdsJSON: try encoder.encode(group.categoryIds),
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyCategoryGroupDomain(item.value, ordinal: item.ordinal, to: row, encoder: encoder, now: now)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 3. SDCategory
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.categories,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeCategoryDomain(try Self.decodeCategory(winner), try Self.decodeCategory(loser))
-                Self.applyCategoryDomain(merged, ordinal: nil, to: winner, now: now)
-            },
-            makeModel: { item in
-                let category = item.value
-                return SDCategory(
-                    recordId: category.id,
-                    ordinal: item.ordinal,
-                    name: category.name,
-                    isIncome: category.isIncome,
-                    hidden: category.hidden,
-                    groupName: category.groupName,
-                    groupId: category.groupId,
-                    toneRaw: category.tone?.rawValue,
-                    usageCount: category.usageCount,
-                    updatedAt: now
-                )
-            },
-            updateIfChanged: { row, item in
-                Self.applyCategoryDomain(item.value, ordinal: item.ordinal, to: row, now: now)
+        if !delta.categories.isEmpty {
+            outcome.touchedCollections.insert(.categories)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.categories,
+                expectedRowsByKey: observed.collections[.categories]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(category:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeCategoryDomain(try Self.decodeCategory(winner), try Self.decodeCategory(loser))
+                    Self.applyCategoryDomain(merged, ordinal: nil, to: winner, now: now)
+                },
+                makeModel: { item in
+                    let category = item.value
+                    return SDCategory(
+                        recordId: category.id,
+                        ordinal: item.ordinal,
+                        name: category.name,
+                        isIncome: category.isIncome,
+                        hidden: category.hidden,
+                        groupName: category.groupName,
+                        groupId: category.groupId,
+                        toneRaw: category.tone?.rawValue,
+                        usageCount: category.usageCount,
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { row, item in
+                    Self.applyCategoryDomain(item.value, ordinal: item.ordinal, to: row, now: now)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 4. SDPayee
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.payees,
-            modelKey: { (row: SDPayee) in row.recordId },
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { (winner: SDPayee, loser: SDPayee) in
-                var changed = false
-                if winner.name.isEmpty && !loser.name.isEmpty {
-                    winner.name = loser.name
-                    changed = true
+        if !delta.payees.isEmpty {
+            outcome.touchedCollections.insert(.payees)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.payees,
+                expectedRowsByKey: observed.collections[.payees]?.rowsByKey,
+                modelKey: { (row: SDPayee) in row.recordId },
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(payee:),
+                mergeDuplicate: { (winner: SDPayee, loser: SDPayee) in
+                    var changed = false
+                    if winner.name.isEmpty && !loser.name.isEmpty {
+                        winner.name = loser.name
+                        changed = true
+                    }
+                    if winner.transferAccountId == nil, let tid = loser.transferAccountId {
+                        winner.transferAccountId = tid
+                        changed = true
+                    }
+                    if changed { winner.updatedAt = now }
+                },
+                makeModel: { item -> SDPayee in
+                    let payee = item.value
+                    return SDPayee(
+                        recordId: payee.id,
+                        ordinal: item.ordinal,
+                        name: payee.name,
+                        transferAccountId: payee.transferAccountId,
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { (row: SDPayee, item) in
+                    let payee = item.value
+                    var changed = false
+                    changed = assignIfChanged(&row.name, to: payee.name) || changed
+                    changed = assignIfChanged(&row.transferAccountId, to: payee.transferAccountId) || changed
+                    if changed { row.updatedAt = now }
                 }
-                if winner.transferAccountId == nil, let tid = loser.transferAccountId {
-                    winner.transferAccountId = tid
-                    changed = true
-                }
-                if changed { winner.updatedAt = now }
-            },
-            makeModel: { item -> SDPayee in
-                let payee = item.value
-                return SDPayee(
-                    recordId: payee.id,
-                    ordinal: item.ordinal,
-                    name: payee.name,
-                    transferAccountId: payee.transferAccountId,
-                    updatedAt: now
-                )
-            },
-            updateIfChanged: { (row: SDPayee, item) in
-                let payee = item.value
-                var changed = false
-                changed = assignIfChanged(&row.name, to: payee.name) || changed
-                changed = assignIfChanged(&row.transferAccountId, to: payee.transferAccountId) || changed
-                if changed { row.updatedAt = now }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 5. SDTransaction
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.transactions,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                guard loser.deletedAt == nil else { return }
-                let merged = Self.mergeTransactionDomain(
-                    try Self.decodeTransaction(winner, decoder: decoder),
-                    try Self.decodeTransaction(loser, decoder: decoder)
-                )
-                try Self.applyTransactionDomain(merged, to: winner, encoder: encoder, now: now)
-            },
-            makeModel: { item in
-                let tx = item.value
-                let splitsJSON = try tx.splits.map { try encoder.encode($0) }
-                return SDTransaction(
-                    recordId: tx.id,
-                    ordinal: item.ordinal,
-                    date: tx.date.rawValue,
-                    amountYen: tx.amountYen,
-                    kindRaw: tx.kind.rawValue,
-                    payeeName: tx.payeeName,
-                    categoryName: tx.categoryName,
-                    accountId: tx.accountId,
-                    cleared: tx.cleared,
-                    excludedFromSpending: tx.excludedFromSpending,
-                    categoryId: tx.categoryId,
-                    memo: tx.memo,
-                    importedId: tx.importedId,
-                    isSplit: tx.isSplit,
-                    transferAccountId: tx.transferAccountId,
-                    transferId: tx.transferId,
-                    splitsJSON: splitsJSON,
-                    reconciled: tx.reconciled,
-                    payeeId: tx.payeeId,
-                    updatedAt: now,
-                    deletedAt: nil
-                )
-            },
-            updateIfChanged: { (row: SDTransaction, item: CollectionDelta<KMTransaction>.Item) in
-                if !item.isNew, row.deletedAt != nil {
-                    throw KMDataError.staleRevision
+        if !delta.transactions.isEmpty {
+            outcome.touchedCollections.insert(.transactions)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.transactions,
+                expectedRowsByKey: observed.collections[.transactions]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(transaction:),
+                mergeDuplicate: { (winner: SDTransaction, loser: SDTransaction) in
+                    if let loserDeleted = loser.deletedAt {
+                        if let winnerDeleted = winner.deletedAt {
+                            winner.deletedAt = max(winnerDeleted, loserDeleted)
+                        } else if loserDeleted >= winner.updatedAt {
+                            winner.deletedAt = loserDeleted
+                        }
+                        return
+                    }
+                    if let winnerDeleted = winner.deletedAt {
+                        if loser.updatedAt > winnerDeleted {
+                            winner.deletedAt = nil
+                            try Self.applyTransactionDomain(
+                                try Self.decodeTransaction(loser, decoder: decoder),
+                                to: winner,
+                                encoder: encoder,
+                                now: loser.updatedAt
+                            )
+                        }
+                        return
+                    }
+                    let merged = Self.mergeTransactionDomain(
+                        try Self.decodeTransaction(winner, decoder: decoder),
+                        try Self.decodeTransaction(loser, decoder: decoder)
+                    )
+                    try Self.applyTransactionDomain(merged, to: winner, encoder: encoder, now: now)
+                },
+                makeModel: { item in
+                    let tx = item.value
+                    let splitsJSON = try tx.splits.map { try encoder.encode($0) }
+                    return SDTransaction(
+                        recordId: tx.id,
+                        ordinal: item.ordinal,
+                        date: tx.date.rawValue,
+                        amountYen: tx.amountYen,
+                        kindRaw: tx.kind.rawValue,
+                        payeeName: tx.payeeName,
+                        categoryName: tx.categoryName,
+                        accountId: tx.accountId,
+                        cleared: tx.cleared,
+                        excludedFromSpending: tx.excludedFromSpending,
+                        categoryId: tx.categoryId,
+                        memo: tx.memo,
+                        importedId: tx.importedId,
+                        isSplit: tx.isSplit,
+                        transferAccountId: tx.transferAccountId,
+                        transferId: tx.transferId,
+                        splitsJSON: splitsJSON,
+                        reconciled: tx.reconciled,
+                        payeeId: tx.payeeId,
+                        updatedAt: now,
+                        deletedAt: nil
+                    )
+                },
+                updateIfChanged: { (row: SDTransaction, item: CollectionDelta<KMTransaction>.Item) in
+                    if !item.isNew, row.deletedAt != nil {
+                        throw KMDataError.staleRevision
+                    }
+                    try Self.applyTransactionDomain(item.value, to: row, encoder: encoder, now: now)
                 }
-                try Self.applyTransactionDomain(item.value, to: row, encoder: encoder, now: now)
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 6. SDReceipt
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.receipts,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeReceiptDomain(
-                    try decoder.decode(KMReceipt.self, from: winner.payloadJSON),
-                    try decoder.decode(KMReceipt.self, from: loser.payloadJSON)
-                )
-                try Self.applyReceiptDomain(merged, to: winner, encoder: encoder)
-            },
-            makeModel: { item in
-                let receipt = item.value
-                return SDReceipt(
-                    recordId: receipt.id,
-                    ordinal: item.ordinal,
-                    createdAt: receipt.createdAt,
-                    updatedAt: receipt.updatedAt,
-                    registrationStatusRaw: receipt.registration.status.rawValue,
-                    actualTransactionId: receipt.registration.actualTransactionId,
-                    imageBlobId: receipt.image?.blobId,
-                    payloadJSON: try encoder.encode(receipt)
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyReceiptDomain(item.value, to: row, encoder: encoder)
+        if !delta.receipts.isEmpty {
+            outcome.touchedCollections.insert(.receipts)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.receipts,
+                expectedRowsByKey: observed.collections[.receipts]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(receipt:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeReceiptDomain(
+                        try decoder.decode(KMReceipt.self, from: winner.payloadJSON),
+                        try decoder.decode(KMReceipt.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyReceiptDomain(merged, to: winner, encoder: encoder)
+                },
+                makeModel: { item in
+                    let receipt = item.value
+                    return SDReceipt(
+                        recordId: receipt.id,
+                        ordinal: item.ordinal,
+                        createdAt: receipt.createdAt,
+                        updatedAt: receipt.updatedAt,
+                        registrationStatusRaw: receipt.registration.status.rawValue,
+                        actualTransactionId: receipt.registration.actualTransactionId,
+                        imageBlobId: receipt.image?.blobId,
+                        payloadJSON: try encoder.encode(receipt)
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyReceiptDomain(item.value, to: row, encoder: encoder)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 7. SDReceiptDraft
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.receiptDrafts,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeReceiptDraftDomain(
-                    try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: winner.payloadJSON),
-                    try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: loser.payloadJSON)
-                )
-                try Self.applyReceiptDraftDomain(merged, to: winner, encoder: encoder)
-            },
-            makeModel: { item in
-                let draft = item.value
-                return SDReceiptDraft(
-                    recordId: item.key,
-                    ordinal: item.ordinal,
-                    kindRaw: draft.kind.rawValue,
-                    updatedAt: draft.updatedAt,
-                    payloadJSON: try encoder.encode(draft)
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyReceiptDraftDomain(item.value, to: row, encoder: encoder)
+        if !delta.receiptDrafts.isEmpty {
+            outcome.touchedCollections.insert(.receiptDrafts)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.receiptDrafts,
+                expectedRowsByKey: observed.collections[.receiptDrafts]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(receiptDraft:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeReceiptDraftDomain(
+                        try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: winner.payloadJSON),
+                        try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyReceiptDraftDomain(merged, to: winner, encoder: encoder)
+                },
+                makeModel: { item in
+                    let draft = item.value
+                    return SDReceiptDraft(
+                        recordId: item.key,
+                        ordinal: item.ordinal,
+                        kindRaw: draft.kind.rawValue,
+                        updatedAt: draft.updatedAt,
+                        payloadJSON: try encoder.encode(draft)
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyReceiptDraftDomain(item.value, to: row, encoder: encoder)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 8. SDStatementImport
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.imports,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeStatementImportDomain(
-                    try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: winner.payloadJSON),
-                    try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: loser.payloadJSON)
-                )
-                try Self.applyStatementImportDomain(merged, to: winner, encoder: encoder)
-            },
-            makeModel: { item in
-                let rec = item.value
-                return SDStatementImport(
-                    recordId: rec.id,
-                    ordinal: item.ordinal,
-                    kindRaw: rec.kind.rawValue,
-                    providerRaw: rec.value.provider.rawValue,
-                    updatedAt: rec.updatedAt,
-                    payloadJSON: try encoder.encode(rec)
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyStatementImportDomain(item.value, to: row, encoder: encoder)
+        if !delta.imports.isEmpty {
+            outcome.touchedCollections.insert(.imports)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.imports,
+                expectedRowsByKey: observed.collections[.imports]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(statementImport:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeStatementImportDomain(
+                        try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: winner.payloadJSON),
+                        try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyStatementImportDomain(merged, to: winner, encoder: encoder)
+                },
+                makeModel: { item in
+                    let rec = item.value
+                    return SDStatementImport(
+                        recordId: rec.id,
+                        ordinal: item.ordinal,
+                        kindRaw: rec.kind.rawValue,
+                        providerRaw: rec.value.provider.rawValue,
+                        updatedAt: rec.updatedAt,
+                        payloadJSON: try encoder.encode(rec)
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyStatementImportDomain(item.value, to: row, encoder: encoder)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 9. SDStatementTransaction
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.statements,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeStatementTransactionDomain(
-                    try decoder.decode(KMStatementTransaction.self, from: winner.payloadJSON),
-                    try decoder.decode(KMStatementTransaction.self, from: loser.payloadJSON)
-                )
-                try Self.applyStatementTransactionDomain(merged, to: winner, encoder: encoder, now: now)
-            },
-            makeModel: { item in
-                let stmt = item.value
-                return SDStatementTransaction(
-                    recordId: stmt.id,
-                    ordinal: item.ordinal,
-                    importId: stmt.importId,
-                    providerRaw: stmt.provider.rawValue,
-                    usedDate: stmt.usedDate.rawValue,
-                    amountYen: stmt.amountYen,
-                    merchant: stmt.merchant,
-                    payloadJSON: try encoder.encode(stmt),
-                    updatedAt: now
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyStatementTransactionDomain(item.value, to: row, encoder: encoder, now: now)
+        if !delta.statements.isEmpty {
+            outcome.touchedCollections.insert(.statements)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.statements,
+                expectedRowsByKey: observed.collections[.statements]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(statementTransaction:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeStatementTransactionDomain(
+                        try decoder.decode(KMStatementTransaction.self, from: winner.payloadJSON),
+                        try decoder.decode(KMStatementTransaction.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyStatementTransactionDomain(merged, to: winner, encoder: encoder, now: now)
+                },
+                makeModel: { item in
+                    let stmt = item.value
+                    return SDStatementTransaction(
+                        recordId: stmt.id,
+                        ordinal: item.ordinal,
+                        importId: stmt.importId,
+                        providerRaw: stmt.provider.rawValue,
+                        usedDate: stmt.usedDate.rawValue,
+                        amountYen: stmt.amountYen,
+                        merchant: stmt.merchant,
+                        payloadJSON: try encoder.encode(stmt),
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyStatementTransactionDomain(item.value, to: row, encoder: encoder, now: now)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 10. SDReconciliationRun
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.runs,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.completedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeReconciliationRunDomain(
-                    try decoder.decode(KMReconciliationRun.self, from: winner.payloadJSON),
-                    try decoder.decode(KMReconciliationRun.self, from: loser.payloadJSON)
-                )
-                try Self.applyReconciliationRunDomain(merged, to: winner, encoder: encoder)
-            },
-            makeModel: { item in
-                let run = item.value
-                return SDReconciliationRun(
-                    recordId: run.runId,
-                    ordinal: item.ordinal,
-                    createdAt: run.createdAt,
-                    completedAt: run.completedAt,
-                    payloadJSON: try encoder.encode(run)
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyReconciliationRunDomain(item.value, to: row, encoder: encoder)
+        if !delta.runs.isEmpty {
+            outcome.touchedCollections.insert(.runs)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.runs,
+                expectedRowsByKey: observed.collections[.runs]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.completedAt,
+                modelFingerprint: Self.fingerprint(reconciliationRun:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeReconciliationRunDomain(
+                        try decoder.decode(KMReconciliationRun.self, from: winner.payloadJSON),
+                        try decoder.decode(KMReconciliationRun.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyReconciliationRunDomain(merged, to: winner, encoder: encoder)
+                },
+                makeModel: { item in
+                    let run = item.value
+                    return SDReconciliationRun(
+                        recordId: run.runId,
+                        ordinal: item.ordinal,
+                        createdAt: run.createdAt,
+                        completedAt: run.completedAt,
+                        payloadJSON: try encoder.encode(run)
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyReconciliationRunDomain(item.value, to: row, encoder: encoder)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 11. SDReconciliationResolution
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.resolutions,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeReconciliationResolutionDomain(
-                    try decoder.decode(KMReconciliationResolution.self, from: winner.payloadJSON),
-                    try decoder.decode(KMReconciliationResolution.self, from: loser.payloadJSON)
-                )
-                try Self.applyReconciliationResolutionDomain(merged, to: winner, encoder: encoder)
-            },
-            makeModel: { item in
-                let res = item.value
-                return SDReconciliationResolution(
-                    recordId: res.id,
-                    ordinal: item.ordinal,
-                    runId: res.runId,
-                    statementId: res.statementId,
-                    statusRaw: res.status.rawValue,
-                    createdAt: res.createdAt,
-                    updatedAt: res.updatedAt,
-                    payloadJSON: try encoder.encode(res)
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyReconciliationResolutionDomain(item.value, to: row, encoder: encoder)
+        if !delta.resolutions.isEmpty {
+            outcome.touchedCollections.insert(.resolutions)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.resolutions,
+                expectedRowsByKey: observed.collections[.resolutions]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(reconciliationResolution:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeReconciliationResolutionDomain(
+                        try decoder.decode(KMReconciliationResolution.self, from: winner.payloadJSON),
+                        try decoder.decode(KMReconciliationResolution.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyReconciliationResolutionDomain(merged, to: winner, encoder: encoder)
+                },
+                makeModel: { item in
+                    let res = item.value
+                    return SDReconciliationResolution(
+                        recordId: res.id,
+                        ordinal: item.ordinal,
+                        runId: res.runId,
+                        statementId: res.statementId,
+                        statusRaw: res.status.rawValue,
+                        createdAt: res.createdAt,
+                        updatedAt: res.updatedAt,
+                        payloadJSON: try encoder.encode(res)
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyReconciliationResolutionDomain(item.value, to: row, encoder: encoder)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 12. SDSuspectedStatement
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.suspected,
-            modelKey: { (row: SDSuspectedStatement) in row.recordId },
-            modelUpdatedAt: \.markedAt,
-            mergeDuplicate: { (winner: SDSuspectedStatement, loser: SDSuspectedStatement) in
-                if loser.markedAt > winner.markedAt {
-                    winner.markedAt = loser.markedAt
+        if !delta.suspected.isEmpty {
+            outcome.touchedCollections.insert(.suspected)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.suspected,
+                expectedRowsByKey: observed.collections[.suspected]?.rowsByKey,
+                modelKey: { (row: SDSuspectedStatement) in row.statementId },
+                modelUpdatedAt: \.markedAt,
+                modelFingerprint: Self.fingerprint(suspected:),
+                mergeDuplicate: { (winner: SDSuspectedStatement, loser: SDSuspectedStatement) in
+                    if loser.markedAt > winner.markedAt {
+                        winner.markedAt = loser.markedAt
+                    }
+                },
+                makeModel: { item -> SDSuspectedStatement in
+                    let suspected = item.value
+                    return SDSuspectedStatement(
+                        recordId: suspected.statementId,
+                        ordinal: item.ordinal,
+                        statementId: suspected.statementId,
+                        markedAt: suspected.markedAt
+                    )
+                },
+                updateIfChanged: { (row: SDSuspectedStatement, item) in
+                    let suspected = item.value
+                    assignIfChanged(&row.statementId, to: suspected.statementId)
+                    assignIfChanged(&row.markedAt, to: suspected.markedAt)
                 }
-            },
-            makeModel: { item -> SDSuspectedStatement in
-                let suspected = item.value
-                return SDSuspectedStatement(
-                    recordId: suspected.statementId,
-                    ordinal: item.ordinal,
-                    statementId: suspected.statementId,
-                    markedAt: suspected.markedAt
-                )
-            },
-            updateIfChanged: { (row: SDSuspectedStatement, item) in
-                let suspected = item.value
-                assignIfChanged(&row.statementId, to: suspected.statementId)
-                assignIfChanged(&row.markedAt, to: suspected.markedAt)
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 13. SDRecurringTransaction
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.recurring,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeRecurringDomain(
-                    try decoder.decode(KMRecurringTransaction.self, from: winner.payloadJSON),
-                    try decoder.decode(KMRecurringTransaction.self, from: loser.payloadJSON)
-                )
-                try Self.applyRecurringDomain(merged, to: winner, encoder: encoder, now: now)
-            },
-            makeModel: { item in
-                let rec = item.value
-                return SDRecurringTransaction(
-                    recordId: rec.id,
-                    ordinal: item.ordinal,
-                    name: rec.name,
-                    kindRaw: rec.kind.rawValue,
-                    amountYen: rec.amountYen,
-                    categoryId: rec.categoryId,
-                    accountId: rec.accountId,
-                    payloadJSON: try encoder.encode(rec),
-                    updatedAt: now
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyRecurringDomain(item.value, to: row, encoder: encoder, now: now)
+        if !delta.recurring.isEmpty {
+            outcome.touchedCollections.insert(.recurring)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.recurring,
+                expectedRowsByKey: observed.collections[.recurring]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(recurring:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeRecurringDomain(
+                        try decoder.decode(KMRecurringTransaction.self, from: winner.payloadJSON),
+                        try decoder.decode(KMRecurringTransaction.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyRecurringDomain(merged, to: winner, encoder: encoder, now: now)
+                },
+                makeModel: { item in
+                    let rec = item.value
+                    return SDRecurringTransaction(
+                        recordId: rec.id,
+                        ordinal: item.ordinal,
+                        name: rec.name,
+                        kindRaw: rec.kind.rawValue,
+                        amountYen: rec.amountYen,
+                        categoryId: rec.categoryId,
+                        accountId: rec.accountId,
+                        payloadJSON: try encoder.encode(rec),
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyRecurringDomain(item.value, to: row, encoder: encoder, now: now)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 14. SDPayrollRecord
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.payroll,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergePayrollDomain(
-                    try decoder.decode(KMPayrollRecord.self, from: winner.payloadJSON),
-                    try decoder.decode(KMPayrollRecord.self, from: loser.payloadJSON)
-                )
-                try Self.applyPayrollDomain(merged, to: winner, encoder: encoder)
-            },
-            makeModel: { item in
-                let pay = item.value
-                return SDPayrollRecord(
-                    recordId: pay.id,
-                    ordinal: item.ordinal,
-                    actualTransactionId: pay.actualTransactionId,
-                    statusRaw: pay.status.rawValue,
-                    createdAt: pay.createdAt,
-                    updatedAt: pay.updatedAt,
-                    payloadJSON: try encoder.encode(pay)
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyPayrollDomain(item.value, to: row, encoder: encoder)
+        if !delta.payroll.isEmpty {
+            outcome.touchedCollections.insert(.payroll)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.payroll,
+                expectedRowsByKey: observed.collections[.payroll]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(payroll:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergePayrollDomain(
+                        try decoder.decode(KMPayrollRecord.self, from: winner.payloadJSON),
+                        try decoder.decode(KMPayrollRecord.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyPayrollDomain(merged, to: winner, encoder: encoder)
+                },
+                makeModel: { item in
+                    let pay = item.value
+                    return SDPayrollRecord(
+                        recordId: pay.id,
+                        ordinal: item.ordinal,
+                        actualTransactionId: pay.actualTransactionId,
+                        statusRaw: pay.status.rawValue,
+                        createdAt: pay.createdAt,
+                        updatedAt: pay.updatedAt,
+                        payloadJSON: try encoder.encode(pay)
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyPayrollDomain(item.value, to: row, encoder: encoder)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 15. SDCategoryLearningRule
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.rules,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeCategoryLearningRuleDomain(
-                    try decoder.decode(KMCategoryLearningRule.self, from: winner.payloadJSON),
-                    try decoder.decode(KMCategoryLearningRule.self, from: loser.payloadJSON)
-                )
-                try Self.applyCategoryLearningRuleDomain(merged, to: winner, encoder: encoder, now: now)
-            },
-            makeModel: { item in
-                let rule = item.value
-                return SDCategoryLearningRule(
-                    recordId: rule.id,
-                    ordinal: item.ordinal,
-                    targetTypeRaw: rule.targetType.rawValue,
-                    normalizedName: rule.normalizedName,
-                    categoryId: rule.categoryId,
-                    payloadJSON: try encoder.encode(rule),
-                    updatedAt: now
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyCategoryLearningRuleDomain(item.value, to: row, encoder: encoder, now: now)
+        if !delta.rules.isEmpty {
+            outcome.touchedCollections.insert(.rules)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.rules,
+                expectedRowsByKey: observed.collections[.rules]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(rule:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeCategoryLearningRuleDomain(
+                        try decoder.decode(KMCategoryLearningRule.self, from: winner.payloadJSON),
+                        try decoder.decode(KMCategoryLearningRule.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyCategoryLearningRuleDomain(merged, to: winner, encoder: encoder, now: now)
+                },
+                makeModel: { item in
+                    let rule = item.value
+                    return SDCategoryLearningRule(
+                        recordId: rule.id,
+                        ordinal: item.ordinal,
+                        targetTypeRaw: rule.targetType.rawValue,
+                        normalizedName: rule.normalizedName,
+                        categoryId: rule.categoryId,
+                        payloadJSON: try encoder.encode(rule),
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyCategoryLearningRuleDomain(item.value, to: row, encoder: encoder, now: now)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 16. SDCategoryRuleOverride
-        try syncDeltaCollection(
-            in: context,
-            delta: delta.ruleOverrides,
-            modelKey: \.recordId,
-            modelUpdatedAt: \.updatedAt,
-            mergeDuplicate: { winner, loser in
-                let merged = Self.mergeCategoryRuleOverrideDomain(
-                    try decoder.decode(KMCategoryRuleOverride.self, from: winner.payloadJSON),
-                    try decoder.decode(KMCategoryRuleOverride.self, from: loser.payloadJSON)
-                )
-                try Self.applyCategoryRuleOverrideDomain(merged, to: winner, encoder: encoder, now: now)
-            },
-            makeModel: { item in
-                let override = item.value
-                return SDCategoryRuleOverride(
-                    recordId: item.key,
-                    ordinal: item.ordinal,
-                    targetTypeRaw: override.targetType.rawValue,
-                    normalizedName: override.normalizedName,
-                    payloadJSON: try encoder.encode(override),
-                    updatedAt: now
-                )
-            },
-            updateIfChanged: { row, item in
-                try Self.applyCategoryRuleOverrideDomain(item.value, to: row, encoder: encoder, now: now)
+        if !delta.ruleOverrides.isEmpty {
+            outcome.touchedCollections.insert(.ruleOverrides)
+            if try syncDeltaCollection(
+                in: context,
+                delta: delta.ruleOverrides,
+                expectedRowsByKey: observed.collections[.ruleOverrides]?.rowsByKey,
+                modelKey: \.recordId,
+                modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(ruleOverride:),
+                mergeDuplicate: { winner, loser in
+                    let merged = Self.mergeCategoryRuleOverrideDomain(
+                        try decoder.decode(KMCategoryRuleOverride.self, from: winner.payloadJSON),
+                        try decoder.decode(KMCategoryRuleOverride.self, from: loser.payloadJSON)
+                    )
+                    try Self.applyCategoryRuleOverrideDomain(merged, to: winner, encoder: encoder, now: now)
+                },
+                makeModel: { item in
+                    let override = item.value
+                    return SDCategoryRuleOverride(
+                        recordId: item.key,
+                        ordinal: item.ordinal,
+                        targetTypeRaw: override.targetType.rawValue,
+                        normalizedName: override.normalizedName,
+                        payloadJSON: try encoder.encode(override),
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { row, item in
+                    try Self.applyCategoryRuleOverrideDomain(item.value, to: row, encoder: encoder, now: now)
+                }
+            ) {
+                outcome.detectedUnrelatedDrift = true
             }
-        )
+        }
 
         // 17. SDSingletonState (only keys that actually changed in this operation)
         var singletonUpdates: [(String, Data)] = []
@@ -2975,13 +3255,16 @@ private extension KMSwiftDataStore {
         if let v = delta.monthlySettings { singletonUpdates.append(("monthly-settings", try encoder.encode(v))) }
         if let v = delta.nativeBudgets { singletonUpdates.append(("native-budgets", try encoder.encode(v))) }
         if !singletonUpdates.isEmpty {
-            try syncCollection(
+            outcome.touchedCollections.insert(.singletons)
+            if try syncCollection(
                 in: context,
                 targets: singletonUpdates,
                 deletionPolicy: .removeExplicit([]),
+                expectedRowsByKey: observed.collections[.singletons]?.rowsByKey,
                 modelKey: \.key,
                 targetKey: { $0.0 },
                 modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(singleton:),
                 mergeDuplicate: { winner, loser in
                     try Self.mergeSingletonRow(winner: winner, loser: loser, decoder: decoder, encoder: encoder)
                 },
@@ -2993,18 +3276,23 @@ private extension KMSwiftDataStore {
                         row.updatedAt = now
                     }
                 }
-            )
+            ) {
+                outcome.detectedUnrelatedDrift = true
+            }
         }
 
         // 18. SDArtifact (incremental only)
         if !artifactUpserts.isEmpty || !artifactDeletions.isEmpty {
-            try syncCollection(
+            outcome.touchedCollections.insert(.artifacts)
+            if try syncCollection(
                 in: context,
                 targets: artifactUpserts,
                 deletionPolicy: .removeExplicit(artifactDeletions),
+                expectedRowsByKey: observed.collections[.artifacts]?.rowsByKey,
                 modelKey: \.recordId,
                 targetKey: \.metadata.id,
                 modelUpdatedAt: \.createdAt,
+                modelFingerprint: Self.fingerprint(artifact:),
                 isPreferred: Self.isPreferredArtifact,
                 makeModel: { artifact in
                     SDArtifact(
@@ -3031,18 +3319,23 @@ private extension KMSwiftDataStore {
                         row.sha256 = digest
                     }
                 }
-            )
+            ) {
+                outcome.detectedUnrelatedDrift = true
+            }
         }
 
         // 19. SDLocalDeviceSettings (only if theme or receiptMaskingEnabled changed)
         if let deviceSettings = delta.deviceSettings {
-            try syncCollection(
+            outcome.touchedCollections.insert(.deviceSettings)
+            if try syncCollection(
                 in: context,
                 targets: [deviceSettings],
                 deletionPolicy: .removeUnlisted,
-                modelKey: \.recordId,
+                expectedRowsByKey: observed.collections[.deviceSettings]?.rowsByKey,
+                modelKey: { _ in "device" },
                 targetKey: { _ in "device" },
                 modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(deviceSettings:),
                 makeModel: { settings in
                     SDLocalDeviceSettings(
                         recordId: "device",
@@ -3057,8 +3350,12 @@ private extension KMSwiftDataStore {
                     changed = assignIfChanged(&row.receiptMaskingEnabled, to: settings.receiptMaskingEnabled) || changed
                     if changed { row.updatedAt = now }
                 }
-            )
+            ) {
+                outcome.detectedUnrelatedDrift = true
+            }
         }
+
+        return outcome
     }
 
     /// Merges and collapses any remaining duplicate rows across all collections (called when
@@ -3138,6 +3435,18 @@ private extension KMSwiftDataStore {
                         winner.deletedAt = max(cur, deleted)
                     } else if deleted >= winner.updatedAt {
                         winner.deletedAt = deleted
+                    }
+                    return
+                }
+                if let winnerDeleted = winner.deletedAt {
+                    if loser.updatedAt > winnerDeleted {
+                        winner.deletedAt = nil
+                        try Self.applyTransactionDomain(
+                            try Self.decodeTransaction(loser, decoder: decoder),
+                            to: winner,
+                            encoder: encoder,
+                            now: loser.updatedAt
+                        )
                     }
                     return
                 }
@@ -4120,5 +4429,519 @@ private extension KMSwiftDataStore {
             out.moneyForwardRules.accounts[k] = v
         }
         return out
+    }
+}
+
+
+// MARK: - Observed On-Disk Snapshot & Row Fingerprinting
+
+extension KMSwiftDataStore {
+    enum ObservedCollectionKind: Hashable, CaseIterable {
+        case accounts
+        case groups
+        case categories
+        case payees
+        case transactions
+        case receipts
+        case receiptDrafts
+        case imports
+        case statements
+        case runs
+        case resolutions
+        case suspected
+        case recurring
+        case payroll
+        case rules
+        case ruleOverrides
+        case singletons
+        case artifacts
+        case deviceSettings
+    }
+
+    struct ObservedMetaFingerprint: Hashable {
+        let persistentId: PersistentIdentifier
+        let recordId: String
+        let budgetId: String
+        let revision: Int
+        let revisionToken: String
+        let schemaVersion: Int
+        let legacyProfileId: String?
+        let updatedAtBitPattern: UInt64
+    }
+
+    struct ObservedRowFingerprint: Hashable {
+        let persistentId: PersistentIdentifier
+        let contentDigest: Data
+    }
+
+    struct ObservedCollectionState: Equatable {
+        var rowsByKey: [String: Set<ObservedRowFingerprint>]
+        var totalRowCount: Int
+    }
+
+    struct ObservedStoreSnapshot {
+        var metaRows: Set<ObservedMetaFingerprint>
+        var winnerRevision: Int
+        var winnerRevisionToken: String
+        var hadDuplicateRows: Bool
+        var collections: [ObservedCollectionKind: ObservedCollectionState]
+    }
+
+    struct FingerprintHasher {
+        private var hasher = SHA256()
+
+        mutating func update(_ string: String) {
+            update(Data(string.utf8))
+        }
+
+        mutating func update(_ optionalString: String?) {
+            if let value = optionalString {
+                update(true)
+                update(value)
+            } else {
+                update(false)
+            }
+        }
+
+        mutating func update(_ int: Int) {
+            var le = Int64(int).littleEndian
+            withUnsafeBytes(of: &le) { hasher.update(bufferPointer: $0) }
+        }
+
+        mutating func update(_ bool: Bool) {
+            var byte: UInt8 = bool ? 1 : 0
+            withUnsafeBytes(of: &byte) { hasher.update(bufferPointer: $0) }
+        }
+
+        mutating func update(_ optionalBool: Bool?) {
+            if let value = optionalBool {
+                update(true)
+                update(value)
+            } else {
+                update(false)
+            }
+        }
+
+        mutating func update(_ date: Date) {
+            var bits = date.timeIntervalSinceReferenceDate.bitPattern.littleEndian
+            withUnsafeBytes(of: &bits) { hasher.update(bufferPointer: $0) }
+        }
+
+        mutating func update(_ optionalDate: Date?) {
+            if let value = optionalDate {
+                update(true)
+                update(value)
+            } else {
+                update(false)
+            }
+        }
+
+        mutating func update(_ data: Data) {
+            update(data.count)
+            hasher.update(data: data)
+        }
+
+        mutating func update(_ optionalData: Data?) {
+            if let value = optionalData {
+                update(true)
+                update(value)
+            } else {
+                update(false)
+            }
+        }
+
+        mutating func finalize() -> Data {
+            Data(hasher.finalize())
+        }
+    }
+
+    private static func makeObservedCollection<Model: PersistentModel>(
+        groups: [[Model]],
+        key: (Model) -> String,
+        fingerprint: (Model) -> ObservedRowFingerprint
+    ) -> ObservedCollectionState {
+        var rowsByKey: [String: Set<ObservedRowFingerprint>] = [:]
+        rowsByKey.reserveCapacity(groups.count)
+        var totalRowCount = 0
+        for group in groups {
+            totalRowCount += group.count
+            for row in group {
+                rowsByKey[key(row), default: []].insert(fingerprint(row))
+            }
+        }
+        return ObservedCollectionState(rowsByKey: rowsByKey, totalRowCount: totalRowCount)
+    }
+
+    private static func makeObservedCollection<Model: PersistentModel>(
+        rows: [Model],
+        key: (Model) -> String,
+        fingerprint: (Model) -> ObservedRowFingerprint
+    ) -> ObservedCollectionState {
+        var rowsByKey: [String: Set<ObservedRowFingerprint>] = [:]
+        rowsByKey.reserveCapacity(rows.count)
+        for row in rows {
+            rowsByKey[key(row), default: []].insert(fingerprint(row))
+        }
+        return ObservedCollectionState(rowsByKey: rowsByKey, totalRowCount: rows.count)
+    }
+
+    private static func fingerprint(meta row: SDHouseholdMeta) -> ObservedMetaFingerprint {
+        ObservedMetaFingerprint(
+            persistentId: row.persistentModelID,
+            recordId: row.recordId,
+            budgetId: row.budgetId,
+            revision: row.revision,
+            revisionToken: row.revisionToken,
+            schemaVersion: row.schemaVersion,
+            legacyProfileId: row.legacyProfileId,
+            updatedAtBitPattern: row.updatedAt.timeIntervalSinceReferenceDate.bitPattern
+        )
+    }
+
+    private static func fingerprint(account row: SDAccount) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.name)
+        h.update(row.closed)
+        h.update(row.accountTypeRaw)
+        h.update(row.balanceYen)
+        h.update(row.statementProviderRaw)
+        h.update(row.offbudget)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(categoryGroup row: SDCategoryGroup) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.name)
+        h.update(row.isIncome)
+        h.update(row.hidden)
+        h.update(row.categoryIdsJSON)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(category row: SDCategory) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.name)
+        h.update(row.isIncome)
+        h.update(row.hidden)
+        h.update(row.groupName)
+        h.update(row.groupId)
+        h.update(row.toneRaw)
+        h.update(row.usageCount)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(payee row: SDPayee) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.name)
+        h.update(row.transferAccountId)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(transaction row: SDTransaction) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.date)
+        h.update(row.amountYen)
+        h.update(row.kindRaw)
+        h.update(row.payeeName)
+        h.update(row.categoryName)
+        h.update(row.accountId)
+        h.update(row.cleared)
+        h.update(row.excludedFromSpending)
+        h.update(row.categoryId)
+        h.update(row.memo)
+        h.update(row.importedId)
+        h.update(row.isSplit)
+        h.update(row.transferAccountId)
+        h.update(row.transferId)
+        h.update(row.splitsJSON)
+        h.update(row.reconciled)
+        h.update(row.payeeId)
+        h.update(row.updatedAt)
+        h.update(row.deletedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(receipt row: SDReceipt) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.createdAt)
+        h.update(row.updatedAt)
+        h.update(row.registrationStatusRaw)
+        h.update(row.actualTransactionId)
+        h.update(row.imageBlobId)
+        h.update(row.payloadJSON)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(receiptDraft row: SDReceiptDraft) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.kindRaw)
+        h.update(row.updatedAt)
+        h.update(row.payloadJSON)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(statementImport row: SDStatementImport) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.kindRaw)
+        h.update(row.providerRaw)
+        h.update(row.updatedAt)
+        h.update(row.payloadJSON)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(statementTransaction row: SDStatementTransaction) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.importId)
+        h.update(row.providerRaw)
+        h.update(row.usedDate)
+        h.update(row.amountYen)
+        h.update(row.merchant)
+        h.update(row.payloadJSON)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(reconciliationRun row: SDReconciliationRun) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.createdAt)
+        h.update(row.completedAt)
+        h.update(row.payloadJSON)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(reconciliationResolution row: SDReconciliationResolution) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.runId)
+        h.update(row.statementId)
+        h.update(row.statusRaw)
+        h.update(row.createdAt)
+        h.update(row.updatedAt)
+        h.update(row.payloadJSON)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(suspected row: SDSuspectedStatement) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.statementId)
+        h.update(row.markedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(recurring row: SDRecurringTransaction) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.name)
+        h.update(row.kindRaw)
+        h.update(row.amountYen)
+        h.update(row.categoryId)
+        h.update(row.accountId)
+        h.update(row.payloadJSON)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(payroll row: SDPayrollRecord) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.actualTransactionId)
+        h.update(row.statusRaw)
+        h.update(row.createdAt)
+        h.update(row.updatedAt)
+        h.update(row.payloadJSON)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(rule row: SDCategoryLearningRule) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.targetTypeRaw)
+        h.update(row.normalizedName)
+        h.update(row.categoryId)
+        h.update(row.payloadJSON)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(ruleOverride row: SDCategoryRuleOverride) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ordinal)
+        h.update(row.targetTypeRaw)
+        h.update(row.normalizedName)
+        h.update(row.payloadJSON)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(singleton row: SDSingletonState) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.key)
+        h.update(row.payloadJSON)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(artifact row: SDArtifact) -> ObservedRowFingerprint {
+        // Hash metadata + sha256 rather than faulting @Attribute(.externalStorage) payload bytes on every check.
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.ownerKind)
+        h.update(row.ownerId)
+        h.update(row.contentType)
+        h.update(row.createdAt)
+        h.update(row.metadataJSON)
+        h.update(row.sha256)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func fingerprint(deviceSettings row: SDLocalDeviceSettings) -> ObservedRowFingerprint {
+        var h = FingerprintHasher()
+        h.update(row.recordId)
+        h.update(row.themeRaw)
+        h.update(row.receiptMaskingEnabled)
+        h.update(row.updatedAt)
+        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+    }
+
+    private static func hasUnobservedRowCountChange(
+        in context: ModelContext,
+        observed: ObservedStoreSnapshot,
+        excluding touched: Set<ObservedCollectionKind>
+    ) throws -> Bool {
+        func countMatches<Model: PersistentModel>(_ kind: ObservedCollectionKind, _ type: Model.Type) throws -> Bool {
+            guard !touched.contains(kind) else { return true }
+            let expected = observed.collections[kind]?.totalRowCount ?? 0
+            let actual = try context.fetchCount(FetchDescriptor<Model>())
+            return actual == expected
+        }
+        if try !countMatches(.accounts, SDAccount.self) { return true }
+        if try !countMatches(.groups, SDCategoryGroup.self) { return true }
+        if try !countMatches(.categories, SDCategory.self) { return true }
+        if try !countMatches(.payees, SDPayee.self) { return true }
+        if try !countMatches(.transactions, SDTransaction.self) { return true }
+        if try !countMatches(.receipts, SDReceipt.self) { return true }
+        if try !countMatches(.receiptDrafts, SDReceiptDraft.self) { return true }
+        if try !countMatches(.imports, SDStatementImport.self) { return true }
+        if try !countMatches(.statements, SDStatementTransaction.self) { return true }
+        if try !countMatches(.runs, SDReconciliationRun.self) { return true }
+        if try !countMatches(.resolutions, SDReconciliationResolution.self) { return true }
+        if try !countMatches(.suspected, SDSuspectedStatement.self) { return true }
+        if try !countMatches(.recurring, SDRecurringTransaction.self) { return true }
+        if try !countMatches(.payroll, SDPayrollRecord.self) { return true }
+        if try !countMatches(.rules, SDCategoryLearningRule.self) { return true }
+        if try !countMatches(.ruleOverrides, SDCategoryRuleOverride.self) { return true }
+        if try !countMatches(.singletons, SDSingletonState.self) { return true }
+        if try !countMatches(.artifacts, SDArtifact.self) { return true }
+        if try !countMatches(.deviceSettings, SDLocalDeviceSettings.self) { return true }
+        return false
+    }
+
+    private static func refreshObservedSnapshot(
+        _ previous: ObservedStoreSnapshot,
+        in context: ModelContext,
+        touchedCollections: Set<ObservedCollectionKind>,
+        newRevision: Int,
+        newRevisionToken: String
+    ) throws -> ObservedStoreSnapshot {
+        var updated = previous
+        let metas = try context.fetch(FetchDescriptor<SDHouseholdMeta>())
+        updated.metaRows = Set(metas.map(Self.fingerprint(meta:)))
+        updated.winnerRevision = newRevision
+        updated.winnerRevisionToken = newRevisionToken
+        updated.hadDuplicateRows = false
+
+        for kind in touchedCollections {
+            switch kind {
+            case .accounts:
+                let rows = try context.fetch(FetchDescriptor<SDAccount>())
+                updated.collections[.accounts] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(account:))
+            case .groups:
+                let rows = try context.fetch(FetchDescriptor<SDCategoryGroup>())
+                updated.collections[.groups] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(categoryGroup:))
+            case .categories:
+                let rows = try context.fetch(FetchDescriptor<SDCategory>())
+                updated.collections[.categories] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(category:))
+            case .payees:
+                let rows = try context.fetch(FetchDescriptor<SDPayee>())
+                updated.collections[.payees] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(payee:))
+            case .transactions:
+                let rows = try context.fetch(FetchDescriptor<SDTransaction>())
+                updated.collections[.transactions] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(transaction:))
+            case .receipts:
+                let rows = try context.fetch(FetchDescriptor<SDReceipt>())
+                updated.collections[.receipts] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(receipt:))
+            case .receiptDrafts:
+                let rows = try context.fetch(FetchDescriptor<SDReceiptDraft>())
+                updated.collections[.receiptDrafts] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(receiptDraft:))
+            case .imports:
+                let rows = try context.fetch(FetchDescriptor<SDStatementImport>())
+                updated.collections[.imports] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(statementImport:))
+            case .statements:
+                let rows = try context.fetch(FetchDescriptor<SDStatementTransaction>())
+                updated.collections[.statements] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(statementTransaction:))
+            case .runs:
+                let rows = try context.fetch(FetchDescriptor<SDReconciliationRun>())
+                updated.collections[.runs] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(reconciliationRun:))
+            case .resolutions:
+                let rows = try context.fetch(FetchDescriptor<SDReconciliationResolution>())
+                updated.collections[.resolutions] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(reconciliationResolution:))
+            case .suspected:
+                let rows = try context.fetch(FetchDescriptor<SDSuspectedStatement>())
+                updated.collections[.suspected] = Self.makeObservedCollection(rows: rows, key: { $0.statementId }, fingerprint: Self.fingerprint(suspected:))
+            case .recurring:
+                let rows = try context.fetch(FetchDescriptor<SDRecurringTransaction>())
+                updated.collections[.recurring] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(recurring:))
+            case .payroll:
+                let rows = try context.fetch(FetchDescriptor<SDPayrollRecord>())
+                updated.collections[.payroll] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(payroll:))
+            case .rules:
+                let rows = try context.fetch(FetchDescriptor<SDCategoryLearningRule>())
+                updated.collections[.rules] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(rule:))
+            case .ruleOverrides:
+                let rows = try context.fetch(FetchDescriptor<SDCategoryRuleOverride>())
+                updated.collections[.ruleOverrides] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(ruleOverride:))
+            case .singletons:
+                let rows = try context.fetch(FetchDescriptor<SDSingletonState>())
+                updated.collections[.singletons] = Self.makeObservedCollection(rows: rows, key: { $0.key }, fingerprint: Self.fingerprint(singleton:))
+            case .artifacts:
+                let rows = try context.fetch(FetchDescriptor<SDArtifact>())
+                updated.collections[.artifacts] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(artifact:))
+            case .deviceSettings:
+                let rows = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>())
+                updated.collections[.deviceSettings] = Self.makeObservedCollection(rows: rows, key: { _ in "device" }, fingerprint: Self.fingerprint(deviceSettings:))
+            }
+        }
+        return updated
     }
 }
