@@ -1804,9 +1804,39 @@ import SwiftData
         return committedRevision
     }
 
-    private func access<T>(_ writing: Bool = false, _ action: (KMInMemoryStore) async throws -> T) async throws -> T {
+    /// Rejects editing a transaction that existed in the local baseline cache when another
+    /// context or sync has already deleted it on disk, before in-memory validation masks `.staleRevision`.
+    private func verifyCachedTransactionExistsOnDisk(id: String, in base: KMInMemoryStore) throws {
+        guard !id.isEmpty, base.transactionValues.contains(where: { $0.id == id }) else { return }
+        let readContext = ModelContext(container)
+        let targetId = id
+        let rows = try readContext.fetch(
+            FetchDescriptor<SDTransaction>(predicate: #Predicate { $0.recordId == targetId })
+        )
+        let isDeletedOnDisk: Bool
+        if rows.isEmpty {
+            isDeletedOnDisk = true
+        } else {
+            let latestDeletedAt = rows.compactMap(\.deletedAt).max()
+            let latestActiveUpdatedAt = rows.filter { $0.deletedAt == nil }.map(\.updatedAt).max() ?? .distantPast
+            isDeletedOnDisk = latestDeletedAt.map { $0 >= latestActiveUpdatedAt } ?? false
+        }
+        if isDeletedOnDisk {
+            discardCache()
+            throw KMDataError.staleRevision
+        }
+    }
+
+    private func access<T>(
+        _ writing: Bool = false,
+        verifyTransactionId: String? = nil,
+        _ action: (KMInMemoryStore) async throws -> T
+    ) async throws -> T {
         try await serialized {
             let (base, revision, token) = try ensureLoaded()
+            if let verifyTransactionId {
+                try verifyCachedTransactionExistsOnDisk(id: verifyTransactionId, in: base)
+            }
             let working = base.operationCopy()
             let value = try await action(working)
             if writing {
@@ -2122,9 +2152,15 @@ import SwiftData
     func homeDashboard(month: KMYearMonth, today: KMDate) async throws -> KMHomeDashboard {
         try await access { try await $0.homeDashboard(month: month, today: today) }
     }
-    func saveManual(_ input: KMManualTransactionInput, id: String? = nil) async throws -> KMTransaction { try await access(true) { try await $0.saveManual(input, id: id) } }
-    func saveTransfer(_ input: KMTransferInput, id: String? = nil) async throws -> KMTransaction { try await access(true) { try await $0.saveTransfer(input, id: id) } }
-    func setSpendingExclusion(id: String, excluded: Bool) async throws { try await access(true) { try await $0.setSpendingExclusion(id: id, excluded: excluded) } }
+    func saveManual(_ input: KMManualTransactionInput, id: String? = nil) async throws -> KMTransaction {
+        try await access(true, verifyTransactionId: id) { try await $0.saveManual(input, id: id) }
+    }
+    func saveTransfer(_ input: KMTransferInput, id: String? = nil) async throws -> KMTransaction {
+        try await access(true, verifyTransactionId: id) { try await $0.saveTransfer(input, id: id) }
+    }
+    func setSpendingExclusion(id: String, excluded: Bool) async throws {
+        try await access(true, verifyTransactionId: id) { try await $0.setSpendingExclusion(id: id, excluded: excluded) }
+    }
     func deleteTransaction(id: String) async throws { try await access(true) { try await $0.deleteTransaction(id: id) } }
     func deleteTransaction(id: String, expected: [KMTransaction]?, at timestamp: Date) async throws -> KMTransactionDeletion {
         try await access(true) { try await $0.deleteTransaction(id: id, expected: expected, at: timestamp) }
@@ -2596,6 +2632,9 @@ private extension KMSwiftDataStore {
                 )
             },
             updateIfChanged: { row, item in
+                if !item.isNew, row.deletedAt != nil {
+                    throw KMDataError.staleRevision
+                }
                 try Self.applyTransactionDomain(item.value, to: row, encoder: encoder, now: now)
             }
         )
