@@ -13,6 +13,8 @@ struct KMCategory: Codable, Equatable, Identifiable, Sendable {
     var groupId: String? = nil
     var tone: KMCategoryColorTone? = nil
     var usageCount: Int = 0
+    /// Relay optimistic-lock timestamp; optional for backward compatibility with existing fixtures and backups.
+    var updatedAt: Date? = nil
 }
 
 // TS: Actual API getCategoryGroups() / src/lib/actual-browser-ledger.ts createCategoryGroup.

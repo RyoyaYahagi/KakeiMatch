@@ -11,6 +11,7 @@ private enum KMSettingsPage: Equatable {
     case accounts
     case reconciliationAutoMatch
     case backup
+    case relay
 #if KM_PERSONAL
     case museExport
     case reconciliationAnalytics
@@ -78,6 +79,7 @@ struct SettingsView: View {
                 Task { await model.load(repositories) }
                 onDataRestored()
             }, onOpenMoneyForward: onOpenMoneyForward)
+            case .relay: KMRelayHubView(onBack: { page = .root })
 #if KM_PERSONAL
             case .museExport: KMMuseExportView(now: museExportNow, onBack: { page = .root })
             case .reconciliationAnalytics: KMReconciliationAnalyticsView(onBack: { page = .root })
@@ -119,6 +121,11 @@ struct SettingsView: View {
                 .padding(.bottom, KMSpacing.space2)
                 .accessibilityAddTraits(.isHeader)
 
+            let relayStatus: String = {
+                if !KMRelayConfigurationStore.shared.isPaired { return "未設定" }
+                if KMRelayPermissionStore.shared.killSwitchEnabled { return "一時停止" }
+                return KMRelayPermissionStore.shared.consentEnabled ? "有効" : "未同意"
+            }()
 #if KM_PERSONAL
             let sections = KMSettingsPresentation.sections(
                 theme: model.settings.theme,
@@ -126,6 +133,7 @@ struct SettingsView: View {
                 reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(
                     requireSamePaymentSource: model.settings.requireSamePaymentSourceForAutoMatch),
                 supportId: auth.supportId,
+                relayStatusValue: relayStatus,
                 reconciliationAnalyticsRecording: recordsReconciliationAnalysis
             )
 #else
@@ -134,7 +142,8 @@ struct SettingsView: View {
                 aiUsageValue: auth.settingsRowValue,
                 reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(
                     requireSamePaymentSource: model.settings.requireSamePaymentSourceForAutoMatch),
-                supportId: auth.supportId
+                supportId: auth.supportId,
+                relayStatusValue: relayStatus
             )
 #endif
             ForEach(sections) { section in
@@ -254,6 +263,7 @@ struct SettingsView: View {
             case .categories: page = .categories
             case .accounts: page = .accounts
             case .backup: page = .backup
+            case .relay: page = .relay
 #if KM_PERSONAL
             case .museExport: page = .museExport
             case .reconciliationAnalyticsRecording: break

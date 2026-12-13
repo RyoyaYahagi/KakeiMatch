@@ -11,6 +11,7 @@ struct KMSettingsRow: Identifiable, Equatable {
         case accounts
         case reconciliationAutoMatch
         case backup
+        case relay
 #if KM_PERSONAL
         case museExport
         case reconciliationAnalyticsRecording
@@ -82,16 +83,19 @@ enum KMSettingsPresentation {
 
     static func sections(theme: KMThemePreference, aiUsageValue: String? = nil,
                          reconciliationAutoMatchValue: String = "支払元が一致したもの",
-                         supportId: String? = nil) -> [KMSettingsSection] {
+                         supportId: String? = nil,
+                         relayStatusValue: String? = nil) -> [KMSettingsSection] {
 #if KM_PERSONAL
         return sections(theme: theme, aiUsageValue: aiUsageValue,
                         reconciliationAutoMatchValue: reconciliationAutoMatchValue,
                         supportId: supportId,
+                        relayStatusValue: relayStatusValue,
                         reconciliationAnalyticsRecording: true)
 #else
         return buildSections(theme: theme, aiUsageValue: aiUsageValue,
                              reconciliationAutoMatchValue: reconciliationAutoMatchValue,
-                             supportId: supportId)
+                             supportId: supportId,
+                             relayStatusValue: relayStatusValue)
 #endif
     }
 
@@ -99,10 +103,12 @@ enum KMSettingsPresentation {
     static func sections(theme: KMThemePreference, aiUsageValue: String? = nil,
                          reconciliationAutoMatchValue: String = "従来どおり",
                          supportId: String? = nil,
+                         relayStatusValue: String? = nil,
                          reconciliationAnalyticsRecording: Bool) -> [KMSettingsSection] {
         buildSections(theme: theme, aiUsageValue: aiUsageValue,
                       reconciliationAutoMatchValue: reconciliationAutoMatchValue,
                       supportId: supportId,
+                      relayStatusValue: relayStatusValue,
                       analyticsSection: KMSettingsSection(
                           title: "分析用データ",
                           rows: [
@@ -122,6 +128,7 @@ enum KMSettingsPresentation {
     private static func buildSections(theme: KMThemePreference, aiUsageValue: String?,
                                       reconciliationAutoMatchValue: String,
                                       supportId: String?,
+                                      relayStatusValue: String? = nil,
                                       analyticsSection: KMSettingsSection? = nil) -> [KMSettingsSection] {
         var appRows: [KMSettingsRow] = [
             .init(id: "settings.theme", title: "外観", value: themeLabel(theme), destination: .theme),
@@ -132,15 +139,14 @@ enum KMSettingsPresentation {
         }
         // The Muse export row exists only in the personal builds; Release has no entry for it.
         // 「原本の整理・全削除」は処理が未実装なので出さない。動かない入口は誤操作と不信のもとになる。
+        var dataRows: [KMSettingsRow] = [
+            .init(id: "settings.backup", title: "バックアップと復元", destination: .backup),
+        ]
+        if let relayStatusValue {
+            dataRows.append(.init(id: "settings.relay", title: "AI リレー連携", value: relayStatusValue, destination: .relay))
+        }
 #if KM_PERSONAL
-        let dataRows: [KMSettingsRow] = [
-            .init(id: "settings.backup", title: "バックアップと復元", destination: .backup),
-            .init(id: "settings.museExport", title: "AIアシスタント向けの書き出し", destination: .museExport),
-        ]
-#else
-        let dataRows: [KMSettingsRow] = [
-            .init(id: "settings.backup", title: "バックアップと復元", destination: .backup),
-        ]
+        dataRows.append(.init(id: "settings.museExport", title: "AIアシスタント向けの書き出し", destination: .museExport))
 #endif
         var result: [KMSettingsSection] = [
             KMSettingsSection(title: "家計簿", rows: [

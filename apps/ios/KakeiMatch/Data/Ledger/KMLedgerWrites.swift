@@ -61,6 +61,58 @@ import Foundation
         commitPayee(resolved); replace([row])
         return .init(transaction: row, alreadyExisted: false)
     }
+    /// K5: Relay-dedicated write path accepting nil payeeName and nil categoryId without fallback.
+    func saveRelayTransactions(_ rows: [KMTransaction], payees: [KMPayee]) async throws -> KMTransaction {
+        guard let primary = rows.first else {
+            throw KMDataError.invalidData("保存する取引が空です。")
+        }
+        let rowsById = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        for row in rows {
+            if row.kind == .transfer {
+                guard let peerId = row.transferId,
+                      let peer = rowsById[peerId],
+                      peer.kind == .transfer,
+                      peer.transferId == row.id,
+                      peer.accountId != row.accountId,
+                      peer.transferAccountId == row.accountId,
+                      peer.amountYen == -row.amountYen,
+                      peer.date == row.date,
+                      row.categoryId == nil,
+                      row.isSplit != true,
+                      (row.splits ?? []).isEmpty
+                else {
+                    throw KMDataError.invalidData("振替ペアの不変条件を満たさない取引は保存できません。")
+                }
+            }
+            if row.isSplit == true || !(row.splits ?? []).isEmpty {
+                let splits = row.splits ?? []
+                guard row.kind == .expense,
+                      row.categoryId == nil,
+                      (2...101).contains(splits.count),
+                      splits.allSatisfy({ $0.amountYen < 0 }),
+                      splits.reduce(0, { $0 + $1.amountYen }) == row.amountYen
+                else {
+                    throw KMDataError.invalidData("分割取引の不変条件（支出・親カテゴリなし・2〜101件・合計一致）を満たさないため保存できません。")
+                }
+            }
+        }
+        for payee in payees {
+            commitPayee(payee)
+        }
+        replace(rows)
+        return primary
+    }
+    /// Restores transactions previously moved to the 30-day relay trash.
+    func restoreRelayTransactions(_ rows: [KMTransaction]) async throws {
+        guard !rows.isEmpty else { return }
+        let existingIds = Set(transactionValues.map(\.id))
+        for row in rows {
+            if existingIds.contains(row.id) {
+                throw KMDataError.invalidData("同じIDの取引が既に存在するため復元できません。")
+            }
+        }
+        replace(rows)
+    }
     func applyReconciliationUpdate(id: String, amountYen: Int?, cleared: Bool, at timestamp: Date) throws {
         guard let index = transactionValues.firstIndex(where: { $0.id == id }) else { throw KMReconciliationError("record_unavailable") }
         let old = transactionValues[index]

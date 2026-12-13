@@ -17,6 +17,8 @@ struct KMAccount: Codable, Equatable, Identifiable, Sendable {
     var balanceYen: Int = 0
     var statementProvider: KMStatementProvider? = nil
     var offbudget: Bool? = nil
+    /// Relay optimistic-lock timestamp; optional for backward compatibility with existing fixtures and backups.
+    var updatedAt: Date? = nil
 }
 
 // TS: Actual API getPayees() / src/lib/actual-browser-ledger.ts payee lookup.

@@ -26,6 +26,8 @@ struct KMTransaction: Codable, Equatable, Identifiable, Sendable {
     /// Preserved native lock state; ordinary edits must not clear it.
     var reconciled: Bool? = nil
     var payeeId: String? = nil
+    /// Relay optimistic-lock timestamp; optional for backward compatibility with existing fixtures and backups.
+    var updatedAt: Date? = nil
 }
 
 // TS: src/lib/actual-browser-ledger.ts readBackSplitSet / ActualSearchTransaction child notes/payee projection.
