@@ -1937,8 +1937,10 @@ import SwiftData
             throw error
         }
 
-        let committedRevision = (delta.hasSyncChanges || hasArtifactChanges || needsDuplicateConsolidation) ? nextRevision : currentRevision
-        let committedToken = (delta.hasSyncChanges || hasArtifactChanges || needsDuplicateConsolidation) ? nextRevisionToken : currentRevisionToken
+        let didUpdateMeta = delta.hasSyncChanges || hasArtifactChanges || needsDuplicateConsolidation
+        let committedRevision = didUpdateMeta ? nextRevision : currentRevision
+        let committedToken = didUpdateMeta ? nextRevisionToken : currentRevisionToken
+        let touchedArtifactKeys = Set(working.pendingArtifacts.map(\.metadata.id)).union(deletedArtifactIds)
         working.artifactIds = retainedArtifacts
         working.pendingArtifacts = []
         working.imageValues = [:]
@@ -1948,18 +1950,24 @@ import SwiftData
         } else {
             do {
                 let refreshContext = ModelContext(container)
-                let refreshed = try Self.refreshObservedSnapshot(
+                if let refreshed = try Self.refreshObservedSnapshot(
                     observed,
                     in: refreshContext,
                     touchedCollections: touchedCollections,
+                    delta: delta,
+                    touchedArtifactKeys: touchedArtifactKeys,
+                    metaUpdated: didUpdateMeta,
                     newRevision: committedRevision,
                     newRevisionToken: committedToken
-                )
-                cachedStore = working
-                cachedObservedSnapshot = refreshed
+                ) {
+                    cachedStore = working
+                    cachedObservedSnapshot = refreshed
+                } else {
+                    discardCache()
+                }
             } catch {
+                // Commit already succeeded on disk; drop cache rather than reporting a false save failure.
                 discardCache()
-                throw error
             }
         }
         return committedRevision
@@ -4900,80 +4908,153 @@ extension KMSwiftDataStore {
         return false
     }
 
+    private static func patchObservedCollection<Model>(
+        previous: ObservedCollectionState?,
+        rows: [Model],
+        touchedKeys: Set<String>,
+        key: (Model) -> String,
+        fingerprint: (Model) -> ObservedRowFingerprint
+    ) -> ObservedCollectionState? {
+        var state = previous ?? ObservedCollectionState(rowsByKey: [:], totalRowCount: 0)
+        guard !touchedKeys.isEmpty else { return state }
+
+        var fetchedTouched: [String: Set<ObservedRowFingerprint>] = [:]
+        for row in rows {
+            let rowKey = key(row)
+            guard touchedKeys.contains(rowKey) else { continue }
+            fetchedTouched[rowKey, default: []].insert(fingerprint(row))
+        }
+
+        // Only update keys mutated by this commit so concurrent changes to other records
+        // never enter the baseline without being reflected in `cachedStore`.
+        for touchedKey in touchedKeys {
+            let newRows = fetchedTouched[touchedKey] ?? []
+            if newRows.count > 1 {
+                return nil
+            }
+            let oldCount = state.rowsByKey[touchedKey]?.count ?? 0
+            if newRows.isEmpty {
+                state.rowsByKey.removeValue(forKey: touchedKey)
+            } else {
+                state.rowsByKey[touchedKey] = newRows
+            }
+            state.totalRowCount += newRows.count - oldCount
+        }
+        return state
+    }
+
+    private static func touchedKeys<Element>(for delta: CollectionDelta<Element>) -> Set<String> {
+        var keys = delta.deletions
+        for item in delta.upserts {
+            keys.insert(item.key)
+        }
+        return keys
+    }
+
+    private static func touchedSingletonKeys(for delta: KMStoreDelta) -> Set<String> {
+        var keys: Set<String> = []
+        if delta.serviceState != nil { keys.insert("service-state") }
+        if delta.ledgerWriteState != nil { keys.insert("ledger-writes") }
+        if delta.masterWriteState != nil { keys.insert("master-writes") }
+        if delta.settings != nil { keys.insert("settings") }
+        if delta.monthlySettings != nil { keys.insert("monthly-settings") }
+        if delta.nativeBudgets != nil { keys.insert("native-budgets") }
+        return keys
+    }
+
     private static func refreshObservedSnapshot(
         _ previous: ObservedStoreSnapshot,
         in context: ModelContext,
         touchedCollections: Set<ObservedCollectionKind>,
+        delta: KMStoreDelta,
+        touchedArtifactKeys: Set<String>,
+        metaUpdated: Bool,
         newRevision: Int,
         newRevisionToken: String
-    ) throws -> ObservedStoreSnapshot {
+    ) throws -> ObservedStoreSnapshot? {
         var updated = previous
         let metas = try context.fetch(FetchDescriptor<SDHouseholdMeta>())
-        updated.metaRows = Set(metas.map(Self.fingerprint(meta:)))
+        guard metas.count == 1,
+              let meta = metas.first,
+              meta.revision == newRevision,
+              meta.revisionToken == newRevisionToken else {
+            return nil
+        }
+        let metaFingerprints = Set(metas.map(Self.fingerprint(meta:)))
+        if !metaUpdated && metaFingerprints != previous.metaRows {
+            return nil
+        }
+        updated.metaRows = metaFingerprints
         updated.winnerRevision = newRevision
         updated.winnerRevisionToken = newRevisionToken
         updated.hadDuplicateRows = false
 
         for kind in touchedCollections {
+            let patched: ObservedCollectionState?
             switch kind {
             case .accounts:
                 let rows = try context.fetch(FetchDescriptor<SDAccount>())
-                updated.collections[.accounts] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(account:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.accounts], rows: rows, touchedKeys: Self.touchedKeys(for: delta.accounts), key: { $0.recordId }, fingerprint: Self.fingerprint(account:))
             case .groups:
                 let rows = try context.fetch(FetchDescriptor<SDCategoryGroup>())
-                updated.collections[.groups] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(categoryGroup:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.groups], rows: rows, touchedKeys: Self.touchedKeys(for: delta.groups), key: { $0.recordId }, fingerprint: Self.fingerprint(categoryGroup:))
             case .categories:
                 let rows = try context.fetch(FetchDescriptor<SDCategory>())
-                updated.collections[.categories] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(category:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.categories], rows: rows, touchedKeys: Self.touchedKeys(for: delta.categories), key: { $0.recordId }, fingerprint: Self.fingerprint(category:))
             case .payees:
                 let rows = try context.fetch(FetchDescriptor<SDPayee>())
-                updated.collections[.payees] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(payee:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.payees], rows: rows, touchedKeys: Self.touchedKeys(for: delta.payees), key: { $0.recordId }, fingerprint: Self.fingerprint(payee:))
             case .transactions:
                 let rows = try context.fetch(FetchDescriptor<SDTransaction>())
-                updated.collections[.transactions] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(transaction:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.transactions], rows: rows, touchedKeys: Self.touchedKeys(for: delta.transactions), key: { $0.recordId }, fingerprint: Self.fingerprint(transaction:))
             case .receipts:
                 let rows = try context.fetch(FetchDescriptor<SDReceipt>())
-                updated.collections[.receipts] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(receipt:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.receipts], rows: rows, touchedKeys: Self.touchedKeys(for: delta.receipts), key: { $0.recordId }, fingerprint: Self.fingerprint(receipt:))
             case .receiptDrafts:
                 let rows = try context.fetch(FetchDescriptor<SDReceiptDraft>())
-                updated.collections[.receiptDrafts] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(receiptDraft:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.receiptDrafts], rows: rows, touchedKeys: Self.touchedKeys(for: delta.receiptDrafts), key: { $0.recordId }, fingerprint: Self.fingerprint(receiptDraft:))
             case .imports:
                 let rows = try context.fetch(FetchDescriptor<SDStatementImport>())
-                updated.collections[.imports] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(statementImport:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.imports], rows: rows, touchedKeys: Self.touchedKeys(for: delta.imports), key: { $0.recordId }, fingerprint: Self.fingerprint(statementImport:))
             case .statements:
                 let rows = try context.fetch(FetchDescriptor<SDStatementTransaction>())
-                updated.collections[.statements] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(statementTransaction:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.statements], rows: rows, touchedKeys: Self.touchedKeys(for: delta.statements), key: { $0.recordId }, fingerprint: Self.fingerprint(statementTransaction:))
             case .runs:
                 let rows = try context.fetch(FetchDescriptor<SDReconciliationRun>())
-                updated.collections[.runs] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(reconciliationRun:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.runs], rows: rows, touchedKeys: Self.touchedKeys(for: delta.runs), key: { $0.recordId }, fingerprint: Self.fingerprint(reconciliationRun:))
             case .resolutions:
                 let rows = try context.fetch(FetchDescriptor<SDReconciliationResolution>())
-                updated.collections[.resolutions] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(reconciliationResolution:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.resolutions], rows: rows, touchedKeys: Self.touchedKeys(for: delta.resolutions), key: { $0.recordId }, fingerprint: Self.fingerprint(reconciliationResolution:))
             case .suspected:
                 let rows = try context.fetch(FetchDescriptor<SDSuspectedStatement>())
-                updated.collections[.suspected] = Self.makeObservedCollection(rows: rows, key: { $0.statementId }, fingerprint: Self.fingerprint(suspected:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.suspected], rows: rows, touchedKeys: Self.touchedKeys(for: delta.suspected), key: { $0.statementId }, fingerprint: Self.fingerprint(suspected:))
             case .recurring:
                 let rows = try context.fetch(FetchDescriptor<SDRecurringTransaction>())
-                updated.collections[.recurring] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(recurring:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.recurring], rows: rows, touchedKeys: Self.touchedKeys(for: delta.recurring), key: { $0.recordId }, fingerprint: Self.fingerprint(recurring:))
             case .payroll:
                 let rows = try context.fetch(FetchDescriptor<SDPayrollRecord>())
-                updated.collections[.payroll] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(payroll:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.payroll], rows: rows, touchedKeys: Self.touchedKeys(for: delta.payroll), key: { $0.recordId }, fingerprint: Self.fingerprint(payroll:))
             case .rules:
                 let rows = try context.fetch(FetchDescriptor<SDCategoryLearningRule>())
-                updated.collections[.rules] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(rule:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.rules], rows: rows, touchedKeys: Self.touchedKeys(for: delta.rules), key: { $0.recordId }, fingerprint: Self.fingerprint(rule:))
             case .ruleOverrides:
                 let rows = try context.fetch(FetchDescriptor<SDCategoryRuleOverride>())
-                updated.collections[.ruleOverrides] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(ruleOverride:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.ruleOverrides], rows: rows, touchedKeys: Self.touchedKeys(for: delta.ruleOverrides), key: { $0.recordId }, fingerprint: Self.fingerprint(ruleOverride:))
             case .singletons:
                 let rows = try context.fetch(FetchDescriptor<SDSingletonState>())
-                updated.collections[.singletons] = Self.makeObservedCollection(rows: rows, key: { $0.key }, fingerprint: Self.fingerprint(singleton:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.singletons], rows: rows, touchedKeys: Self.touchedSingletonKeys(for: delta), key: { $0.key }, fingerprint: Self.fingerprint(singleton:))
             case .artifacts:
                 let rows = try context.fetch(FetchDescriptor<SDArtifact>())
-                updated.collections[.artifacts] = Self.makeObservedCollection(rows: rows, key: { $0.recordId }, fingerprint: Self.fingerprint(artifact:))
+                patched = Self.patchObservedCollection(previous: previous.collections[.artifacts], rows: rows, touchedKeys: touchedArtifactKeys, key: { $0.recordId }, fingerprint: Self.fingerprint(artifact:))
             case .deviceSettings:
                 let rows = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>())
-                updated.collections[.deviceSettings] = Self.makeObservedCollection(rows: rows, key: { _ in "device" }, fingerprint: Self.fingerprint(deviceSettings:))
+                let keys: Set<String> = delta.deviceSettings != nil ? ["device"] : []
+                patched = Self.patchObservedCollection(previous: previous.collections[.deviceSettings], rows: rows, touchedKeys: keys, key: { _ in "device" }, fingerprint: Self.fingerprint(deviceSettings:))
             }
+            guard let patched else {
+                return nil
+            }
+            updated.collections[kind] = patched
         }
         return updated
     }

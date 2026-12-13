@@ -1416,6 +1416,211 @@ import Testing
         #expect(persistedSettings.defaults["cat-food"] == 52_000)
     }
 
+    @Test func midSaveRemoteEditAndDuplicateRowDoNotRollBackOrDeleteDuplicateOnNextEdit() async throws {
+        try await verifyMidSaveRemoteEditDoesNotRollBack()
+        try await verifyMidSaveRemoteDuplicateRowIsNotDeleted()
+    }
+
+    private func verifyMidSaveRemoteEditDoesNotRollBack() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let initialTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let original = try #require(initialTxs.first { (tx: KMTransaction) -> Bool in
+            tx.importedId == "mig-exp-1"
+        })
+        let originalId: String = original.id
+
+        // Inject a remote edit to `original` after Stage 1/2 checks and before `context.save()`
+        // without touching SDHouseholdMeta so the unrelated save commits and refreshes the snapshot.
+        var injected = false
+        store.beforeCommitSaveForTesting = {
+            guard !injected else { return }
+            injected = true
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            let allRows: [SDTransaction] = try directContext.fetch(FetchDescriptor<SDTransaction>())
+            let row = try #require(allRows.first { (item: SDTransaction) -> Bool in
+                item.recordId == originalId
+            })
+            row.amountYen = -9_876
+            row.memo = "保存中リモート編集"
+            row.updatedAt = Date(timeIntervalSince1970: 1_700_000_000)
+            try directContext.save()
+        }
+
+        _ = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 550,
+            date: KMDate(rawValue: "2026-10-27"),
+            payeeName: "合成別取引",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "ローカル追加",
+            importedId: "mid-save-edit-unrelated"
+        ))
+        store.beforeCommitSaveForTesting = nil
+        #expect(injected)
+
+        do {
+            try await store.setSpendingExclusion(id: originalId, excluded: true)
+            Issue.record("Expected staleRevision when editing a record modified during a prior commit")
+        } catch let error as KMDataError {
+            #expect(error == .staleRevision)
+        }
+
+        do {
+            let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let verifyContext = ModelContext(verifyContainer)
+            let persistedRows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+            let persisted = try #require(persistedRows.first { (row: SDTransaction) -> Bool in
+                row.recordId == originalId
+            })
+            let persistedAmount: Int = persisted.amountYen
+            let persistedMemo: String? = persisted.memo
+            let persistedExcluded: Bool? = persisted.excludedFromSpending
+            #expect(persistedAmount == -9_876)
+            #expect(persistedMemo == "保存中リモート編集")
+            #expect(persistedExcluded != true)
+        }
+
+        let reloadedTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let reloaded = try #require(reloadedTxs.first { (tx: KMTransaction) -> Bool in
+            tx.id == originalId
+        })
+        let reloadedAmount: Int = reloaded.amountYen
+        let reloadedMemo: String? = reloaded.memo
+        #expect(reloadedAmount == -9_876)
+        #expect(reloadedMemo == "保存中リモート編集")
+
+        try await store.setSpendingExclusion(id: originalId, excluded: true)
+        let finalTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let finalTx = try #require(finalTxs.first { (tx: KMTransaction) -> Bool in
+            tx.id == originalId
+        })
+        let finalAmount: Int = finalTx.amountYen
+        let finalMemo: String? = finalTx.memo
+        let finalExcluded: Bool = finalTx.excludedFromSpending
+        #expect(finalAmount == -9_876)
+        #expect(finalMemo == "保存中リモート編集")
+        #expect(finalExcluded == true)
+    }
+
+    private func verifyMidSaveRemoteDuplicateRowIsNotDeleted() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let initialTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let original = try #require(initialTxs.first { (tx: KMTransaction) -> Bool in
+            tx.importedId == "mig-exp-1"
+        })
+        let originalId: String = original.id
+        let originalDateRaw: String = original.date.rawValue
+        let originalKindRaw: String = original.kind.rawValue
+        let originalCategoryName: String = original.categoryName
+        let originalAccountId: String = original.accountId
+        let originalCategoryId: String? = original.categoryId
+        let originalAmount: Int = original.amountYen
+        let originalMemo: String? = original.memo
+
+        var injected = false
+        store.beforeCommitSaveForTesting = {
+            guard !injected else { return }
+            injected = true
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            directContext.insert(
+                SDTransaction(
+                    recordId: originalId,
+                    ordinal: 99,
+                    date: originalDateRaw,
+                    amountYen: -7_777,
+                    kindRaw: originalKindRaw,
+                    payeeName: "保存中リモート重複店",
+                    categoryName: originalCategoryName,
+                    accountId: originalAccountId,
+                    cleared: true,
+                    excludedFromSpending: nil,
+                    categoryId: originalCategoryId,
+                    memo: "保存中リモート重複メモ",
+                    importedId: nil,
+                    isSplit: nil,
+                    transferAccountId: nil,
+                    transferId: nil,
+                    splitsJSON: nil,
+                    reconciled: nil,
+                    payeeId: nil,
+                    updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                    deletedAt: nil
+                )
+            )
+            try directContext.save()
+        }
+
+        _ = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 440,
+            date: KMDate(rawValue: "2026-10-28"),
+            payeeName: "合成別取引2",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "ローカル追加2",
+            importedId: "mid-save-dup-unrelated"
+        ))
+        store.beforeCommitSaveForTesting = nil
+        #expect(injected)
+
+        do {
+            try await store.setSpendingExclusion(id: originalId, excluded: true)
+            Issue.record("Expected staleRevision when a duplicate row arrived during a prior commit")
+        } catch let error as KMDataError {
+            #expect(error == .staleRevision)
+        }
+
+        do {
+            let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let verifyContext = ModelContext(verifyContainer)
+            let allRows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+            let rows: [SDTransaction] = allRows.filter { (row: SDTransaction) -> Bool in
+                row.recordId == originalId
+            }
+            let rowCount: Int = rows.count
+            #expect(rowCount == 2)
+
+            let hasRemoteDuplicateRow: Bool = rows.contains { (row: SDTransaction) -> Bool in
+                guard let memo: String = row.memo else { return false }
+                let matchesMemo: Bool = memo == "保存中リモート重複メモ"
+                let matchesAmount: Bool = row.amountYen == -7_777
+                return matchesMemo && matchesAmount
+            }
+            let hasOriginalRow: Bool = rows.contains { (row: SDTransaction) -> Bool in
+                let matchesMemo: Bool = row.memo == originalMemo
+                let matchesAmount: Bool = row.amountYen == originalAmount
+                return matchesMemo && matchesAmount
+            }
+            #expect(hasRemoteDuplicateRow)
+            #expect(hasOriginalRow)
+        }
+    }
+
     // MARK: - Path B: Lossless Duplicate Merge (Two-Device Migration + Sync)
 
     @Test func duplicateKeysFromTwoDeviceSyncMergeLosslesslyBeforeConsolidation() async throws {
