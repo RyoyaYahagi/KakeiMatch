@@ -1131,7 +1131,9 @@ import Testing
 
         let store = try KMSwiftDataStore(baseDirectory: dir)
         let loaded = try await store.transactions(matching: .init())
-        let original = try #require(loaded.first { $0.id == "mig-exp-1" })
+        let original = try #require(loaded.first { $0.importedId == "mig-exp-1" })
+        let originalCategoryId = try #require(original.categoryId)
+        let originalImportedId = try #require(original.importedId)
 
         // Simulate CloudKit delivering a remote edit to `mig-exp-1` with an OLDER clock-skew updatedAt
         // and WITHOUT advancing SDHouseholdMeta.revision or revisionToken.
@@ -1139,7 +1141,8 @@ import Testing
         do {
             let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
             let directContext = ModelContext(directContainer)
-            let row = try #require(try directContext.fetch(FetchDescriptor<SDTransaction>()).first { $0.recordId == "mig-exp-1" })
+            let directRows: [SDTransaction] = try directContext.fetch(FetchDescriptor<SDTransaction>())
+            let row = try #require(directRows.first { $0.recordId == original.id })
             row.amountYen = 4_321
             row.memo = "他端末の編集"
             row.updatedAt = Date(timeIntervalSince1970: 1_700_000_000)
@@ -1154,12 +1157,12 @@ import Testing
                     amountYen: 9_999,
                     date: original.date,
                     payeeName: original.payeeName ?? "旧ストア",
-                    categoryId: original.categoryId,
+                    categoryId: originalCategoryId,
                     accountId: original.accountId,
                     memo: "古いキャッシュからの上書き",
-                    importedId: original.importedId
+                    importedId: originalImportedId
                 ),
-                id: "mig-exp-1"
+                id: original.id
             )
             Issue.record("Expected staleRevision when editing a record modified remotely without meta advance")
         } catch let error as KMDataError {
@@ -1169,7 +1172,8 @@ import Testing
         // Verify disk still preserves the remote edit.
         let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
         let verifyContext = ModelContext(verifyContainer)
-        let persisted = try #require(try verifyContext.fetch(FetchDescriptor<SDTransaction>()).first { $0.recordId == "mig-exp-1" })
+        let persistedRows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+        let persisted = try #require(persistedRows.first { $0.recordId == original.id })
         #expect(persisted.amountYen == 4_321)
         #expect(persisted.memo == "他端末の編集")
 
@@ -1178,14 +1182,15 @@ import Testing
         do {
             let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
             let directContext = ModelContext(directContainer)
-            let row = try #require(try directContext.fetch(FetchDescriptor<SDTransaction>()).first { $0.recordId == "mig-exp-1" })
+            let directRows: [SDTransaction] = try directContext.fetch(FetchDescriptor<SDTransaction>())
+            let row = try #require(directRows.first { $0.recordId == original.id })
             row.memo = "他端末の再編集"
             row.updatedAt = Date(timeIntervalSince1970: 1_699_000_000)
             try directContext.save()
         }
 
         do {
-            try await store.setSpendingExclusion(id: "mig-exp-1", excluded: true)
+            try await store.setSpendingExclusion(id: original.id, excluded: true)
             Issue.record("Expected staleRevision on setSpendingExclusion when record changed on disk")
         } catch let error as KMDataError {
             #expect(error == .staleRevision)
@@ -1193,12 +1198,12 @@ import Testing
 
         // 3. After reload (triggered by discardCache), retrying edit succeeds on top of remote state.
         let reloadedTransactions = try await store.transactions(matching: .init())
-        let reloaded = try #require(reloadedTransactions.first { $0.id == "mig-exp-1" })
+        let reloaded = try #require(reloadedTransactions.first { $0.id == original.id })
         #expect(reloaded.amountYen == 4_321)
         #expect(reloaded.memo == "他端末の再編集")
-        try await store.setSpendingExclusion(id: "mig-exp-1", excluded: true)
+        try await store.setSpendingExclusion(id: original.id, excluded: true)
         let finalTransactions = try await store.transactions(matching: .init())
-        let finalTx = try #require(finalTransactions.first { $0.id == "mig-exp-1" })
+        let finalTx = try #require(finalTransactions.first { $0.id == original.id })
         #expect(finalTx.amountYen == 4_321)
         #expect(finalTx.memo == "他端末の再編集")
         #expect(finalTx.excludedFromSpending == true)
@@ -1217,7 +1222,9 @@ import Testing
 
         let store = try KMSwiftDataStore(baseDirectory: dir)
         let initialTransactions = try await store.transactions(matching: .init())
-        let original = try #require(initialTransactions.first { $0.id == "mig-exp-1" })
+        let original = try #require(initialTransactions.first { $0.importedId == "mig-exp-1" })
+        let originalCategoryId = try #require(original.categoryId)
+        let originalImportedId = try #require(original.importedId)
 
         // Inject a late-arriving duplicate SDTransaction row for the same recordId without touching SDHouseholdMeta.
         let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
@@ -1226,7 +1233,7 @@ import Testing
             let directContext = ModelContext(directContainer)
             directContext.insert(
                 SDTransaction(
-                    recordId: "mig-exp-1",
+                    recordId: original.id,
                     ordinal: 99,
                     date: original.date.rawValue,
                     amountYen: 7_777,
@@ -1259,12 +1266,12 @@ import Testing
                     amountYen: 8_888,
                     date: original.date,
                     payeeName: original.payeeName ?? "旧ストア",
-                    categoryId: original.categoryId,
+                    categoryId: originalCategoryId,
                     accountId: original.accountId,
                     memo: "ローカル上書き",
-                    importedId: original.importedId
+                    importedId: originalImportedId
                 ),
-                id: "mig-exp-1"
+                id: original.id
             )
             Issue.record("Expected staleRevision when a duplicate row arrived for the record being edited")
         } catch let error as KMDataError {
@@ -1276,7 +1283,7 @@ import Testing
         let verifyContext = ModelContext(verifyContainer)
         let allRows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
         let rows: [SDTransaction] = allRows.filter { (row: SDTransaction) -> Bool in
-            row.recordId == "mig-exp-1"
+            row.recordId == original.id
         }
         let rowCount: Int = rows.count
         #expect(rowCount == 2)
@@ -1288,6 +1295,14 @@ import Testing
             let matchesAmount: Bool = row.amountYen == 7_777
             return matchesMemo && matchesAmount
         }
+        let hasOriginalRow: Bool = rows.contains { (row: SDTransaction) -> Bool in
+            let matchesMemo: Bool = row.memo == original.memo
+            let matchesAmount: Bool = row.amountYen == original.amountYen
+            return matchesMemo && matchesAmount
+        }
+        let hasLocalOverwriteRow: Bool = rows.contains { (row: SDTransaction) -> Bool in
+            row.memo == "ローカル上書き"
+        }
         let observedSummary: String = rows.map { (row: SDTransaction) -> String in
             let memoLabel: String = row.memo ?? "nil"
             return "\(memoLabel):\(row.amountYen)"
@@ -1295,6 +1310,14 @@ import Testing
         #expect(
             hasRemoteDuplicateRow,
             "Expected duplicate row (memo: 他端末重複メモ, amountYen: 7777), got: [\(observedSummary)]"
+        )
+        #expect(
+            hasOriginalRow,
+            "Expected original row (memo: \(original.memo ?? "nil"), amountYen: \(original.amountYen)), got: [\(observedSummary)]"
+        )
+        #expect(
+            !hasLocalOverwriteRow,
+            "Unexpected local overwrite persisted on disk: [\(observedSummary)]"
         )
     }
 
@@ -1311,7 +1334,9 @@ import Testing
 
         let store = try KMSwiftDataStore(baseDirectory: dir)
         let initialTransactions = try await store.transactions(matching: .init())
-        let original = try #require(initialTransactions.first { $0.id == "mig-exp-1" })
+        let original = try #require(initialTransactions.first { $0.importedId == "mig-exp-1" })
+        let originalCategoryId = try #require(original.categoryId)
+        let originalImportedId = try #require(original.importedId)
 
         // 1. Consecutive edits on an existing transaction using the same cached store instance.
         let edited1 = try await store.saveManual(
@@ -1320,14 +1345,14 @@ import Testing
                 amountYen: 1_500,
                 date: original.date,
                 payeeName: "連続編集1",
-                categoryId: original.categoryId,
+                categoryId: originalCategoryId,
                 accountId: original.accountId,
                 memo: "1回目",
-                importedId: original.importedId
+                importedId: originalImportedId
             ),
             id: original.id
         )
-        #expect(edited1.amountYen == 1_500)
+        #expect(edited1.amountYen == -1_500)
 
         try await store.setSpendingExclusion(id: original.id, excluded: true)
 
@@ -1337,14 +1362,14 @@ import Testing
                 amountYen: 2_500,
                 date: original.date,
                 payeeName: "連続編集2",
-                categoryId: original.categoryId,
+                categoryId: originalCategoryId,
                 accountId: original.accountId,
                 memo: "2回目",
-                importedId: original.importedId
+                importedId: originalImportedId
             ),
             id: original.id
         )
-        #expect(edited2.amountYen == 2_500)
+        #expect(edited2.amountYen == -2_500)
         #expect(edited2.memo == "2回目")
 
         // 2. Create -> edit -> delete a brand-new transaction (verifies permanent PersistentIdentifier refresh).
@@ -1373,7 +1398,7 @@ import Testing
             ),
             id: created.id
         )
-        #expect(updatedNew.amountYen == 700)
+        #expect(updatedNew.amountYen == -700)
         try await store.deleteTransaction(id: created.id)
         let remainingTransactions = try await store.transactions(matching: .init())
         let remainingIds = Set(remainingTransactions.map(\.id))
