@@ -2221,4 +2221,697 @@ import Testing
             #expect(after.1 == before.1)
         }
     }
+
+    // MARK: - Blocker 1: Post-save touched-key external overwrite / deletion / re-insertion
+
+    @Test func postSaveTouchedKeyOverwriteDeletionAndReinsertionDiscardCache() async throws {
+        try await verifyPostSaveTouchedKeyOverwriteDoesNotRollBack()
+        try await verifyPostSaveTouchedKeyDeletionDoesNotLeaveGhostOrResurrect()
+        try await verifyPostSaveTouchedKeyReinsertionIsNotOverwritten()
+    }
+
+    private func verifyPostSaveTouchedKeyOverwriteDoesNotRollBack() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let initialTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let original = try #require(initialTxs.first { (tx: KMTransaction) -> Bool in
+            tx.importedId == "mig-exp-1"
+        })
+        let originalId: String = original.id
+
+        // Between context.save() and refreshObservedSnapshot, externally overwrite the touched key itself
+        // without touching SDHouseholdMeta.
+        var injected = false
+        store.afterCommitSaveForTesting = {
+            guard !injected else { return }
+            injected = true
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            let rows: [SDTransaction] = try directContext.fetch(FetchDescriptor<SDTransaction>())
+            let row = try #require(rows.first { (item: SDTransaction) -> Bool in
+                item.recordId == originalId
+            })
+            row.amountYen = -7_777
+            row.memo = "保存直後リモート上書き"
+            row.updatedAt = Date(timeIntervalSince1970: 1_760_000_000)
+            try directContext.save()
+        }
+
+        try await store.setSpendingExclusion(id: originalId, excluded: true)
+        store.afterCommitSaveForTesting = nil
+        #expect(injected)
+
+        // Because refreshObservedSnapshot detected the touched-key digest mismatch and discarded cache,
+        // the next read and next edit MUST see the external overwrite and MUST NOT roll it back.
+        try await store.setSpendingExclusion(id: originalId, excluded: false)
+        let reloadedTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let reloaded = try #require(reloadedTxs.first { (tx: KMTransaction) -> Bool in
+            tx.id == originalId
+        })
+        let reloadedAmount: Int = reloaded.amountYen
+        let reloadedMemo: String? = reloaded.memo
+        let reloadedExcluded: Bool? = reloaded.excludedFromSpending
+        #expect(reloadedAmount == -7_777)
+        #expect(reloadedMemo == "保存直後リモート上書き")
+        #expect(reloadedExcluded == false)
+    }
+
+    private func verifyPostSaveTouchedKeyDeletionDoesNotLeaveGhostOrResurrect() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+
+        // Externally delete the newly inserted transaction right after context.save() before refreshObservedSnapshot.
+        var injected = false
+        store.afterCommitSaveForTesting = {
+            guard !injected else { return }
+            injected = true
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            let rows: [SDTransaction] = try directContext.fetch(FetchDescriptor<SDTransaction>())
+            let row = try #require(rows.first { (item: SDTransaction) -> Bool in
+                item.importedId == "post-save-deleted-tx"
+            })
+            directContext.delete(row)
+            try directContext.save()
+        }
+
+        let created = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 420,
+            date: KMDate(rawValue: "2026-10-28"),
+            payeeName: "保存直後削除テスト店",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "削除対象",
+            importedId: "post-save-deleted-tx"
+        ))
+        store.afterCommitSaveForTesting = nil
+        #expect(injected)
+
+        // Cache MUST have been discarded: no ghost entry in read, and an unrelated write MUST NOT resurrect it.
+        let afterDeleteTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        #expect(!afterDeleteTxs.contains { (tx: KMTransaction) -> Bool in tx.id == created.id })
+
+        _ = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 310,
+            date: KMDate(rawValue: "2026-10-28"),
+            payeeName: "別取引確認店",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "別取引",
+            importedId: "post-save-unrelated-tx"
+        ))
+
+        let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+        let verifyContext = ModelContext(verifyContainer)
+        let diskRows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+        #expect(!diskRows.contains { (row: SDTransaction) -> Bool in row.recordId == created.id })
+    }
+
+    private func verifyPostSaveTouchedKeyReinsertionIsNotOverwritten() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let initialTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let target = try #require(initialTxs.first { (tx: KMTransaction) -> Bool in
+            tx.importedId == "mig-exp-1"
+        })
+        let targetId: String = target.id
+
+        // Delete target, and between context.save() and refreshObservedSnapshot externally re-insert a live row with the same recordId.
+        var injected = false
+        store.afterCommitSaveForTesting = {
+            guard !injected else { return }
+            injected = true
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            let rows: [SDTransaction] = try directContext.fetch(FetchDescriptor<SDTransaction>())
+            if let existing = rows.first(where: { (item: SDTransaction) -> Bool in item.recordId == targetId }) {
+                existing.deletedAt = nil
+                existing.amountYen = -8_888
+                existing.memo = "削除直後リモート再挿入"
+                existing.updatedAt = Date(timeIntervalSince1970: 1_765_000_000)
+            } else {
+                directContext.insert(
+                    SDTransaction(
+                        recordId: targetId,
+                        ordinal: 50,
+                        date: "2026-10-28",
+                        amountYen: -8_888,
+                        kindRaw: KMTransactionKind.expense.rawValue,
+                        payeeName: "リモート再挿入店",
+                        accountId: "acc-cash",
+                        categoryId: "cat-food",
+                        memo: "削除直後リモート再挿入",
+                        updatedAt: Date(timeIntervalSince1970: 1_765_000_000)
+                    )
+                )
+            }
+            try directContext.save()
+        }
+
+        try await store.deleteTransaction(id: targetId)
+        store.afterCommitSaveForTesting = nil
+        #expect(injected)
+
+        // Subsequent read MUST see the re-inserted row (cache discarded), and an unrelated edit MUST preserve it.
+        let reloadedTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let reinserted = try #require(reloadedTxs.first { (tx: KMTransaction) -> Bool in
+            tx.id == targetId
+        })
+        let reinsertedAmount: Int = reinserted.amountYen
+        let reinsertedMemo: String? = reinserted.memo
+        #expect(reinsertedAmount == -8_888)
+        #expect(reinsertedMemo == "削除直後リモート再挿入")
+    }
+
+    // MARK: - Blocker 2: consolidateDuplicates must not delete unobserved duplicates
+
+    @Test func consolidateDuplicatesDoesNotDeleteUnobservedDuplicateRow() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+
+        // Step 1: Inject an observed duplicate in SDAccount (so observed.hadDuplicateRows == true).
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            directContext.insert(
+                SDAccount(
+                    recordId: "acc-cash",
+                    ordinal: 99,
+                    name: "現金",
+                    accountTypeRaw: KMAccountType.cash.rawValue,
+                    balanceYen: 10_000,
+                    updatedAt: Date(timeIntervalSince1970: 1_690_000_000)
+                )
+            )
+            try directContext.save()
+        }
+
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        // Warm observed snapshot (observes duplicate acc-cash, single row for mig-exp-1).
+        let initialTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let untouchedTx = try #require(initialTxs.first { (tx: KMTransaction) -> Bool in
+            tx.importedId == "mig-exp-1"
+        })
+        let untouchedId: String = untouchedTx.id
+
+        // Step 2: Before save, inject a late unobserved duplicate in SDTransaction for untouchedId.
+        var injected = false
+        store.beforeCommitSaveForTesting = {
+            guard !injected else { return }
+            injected = true
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            directContext.insert(
+                SDTransaction(
+                    recordId: untouchedId,
+                    ordinal: 777,
+                    date: untouchedTx.date.rawValue,
+                    amountYen: -4_321,
+                    kindRaw: untouchedTx.kind.rawValue,
+                    payeeName: "未観測重複店",
+                    accountId: untouchedTx.accountId,
+                    categoryId: untouchedTx.categoryId,
+                    memo: "未観測リモート重複",
+                    updatedAt: Date(timeIntervalSince1970: 1_770_000_000)
+                )
+            )
+            try directContext.save()
+        }
+
+        _ = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 500,
+            date: KMDate(rawValue: "2026-10-28"),
+            payeeName: "無関係追加店",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "トリガー書き込み",
+            importedId: "consolidate-trigger-tx"
+        ))
+        store.beforeCommitSaveForTesting = nil
+        #expect(injected)
+
+        // Verify: Observed duplicate acc-cash WAS consolidated to 1 row,
+        // while unobserved duplicate on untouchedId MUST NOT have been deleted!
+        let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+        let verifyContext = ModelContext(verifyContainer)
+        let accountRows: [SDAccount] = try verifyContext.fetch(FetchDescriptor<SDAccount>())
+        let cashRows = accountRows.filter { (row: SDAccount) -> Bool in row.recordId == "acc-cash" }
+        #expect(cashRows.count == 1)
+
+        let txRows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+        let untouchedRows = txRows.filter { (row: SDTransaction) -> Bool in row.recordId == untouchedId }
+        #expect(untouchedRows.count == 2)
+        #expect(untouchedRows.contains { (row: SDTransaction) -> Bool in row.memo == "未観測リモート重複" })
+    }
+
+    // MARK: - Blocker 3: KMAccount / KMCategory / KMTransaction updatedAt persistence
+
+    @Test func domainUpdatedAtPersistsAcrossSwiftDataMigrationAndEdits() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let accTime = Date(timeIntervalSince1970: 1_760_100_000)
+        let catTime = Date(timeIntervalSince1970: 1_760_200_000)
+
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        var account = try #require((try await store.accounts()).first { (a: KMAccount) -> Bool in a.id == "acc-cash" })
+        account.updatedAt = accTime
+        try await store.saveAccount(account)
+
+        var category = try #require((try await store.categories()).first { (c: KMCategory) -> Bool in c.id == "cat-food" })
+        category.updatedAt = catTime
+        try await store.saveCategory(category)
+
+        let createdTx = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 1_234,
+            date: KMDate(rawValue: "2026-10-28"),
+            payeeName: "更新日時保持テスト",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "updatedAt確認",
+            importedId: "domain-updated-at-tx"
+        ))
+        let createdTxUpdatedAt: Date? = createdTx.updatedAt
+
+        // Reopen a brand new KMSwiftDataStore instance from disk (no in-memory cache).
+        let reopened = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let loadedAcc = try #require((try await reopened.accounts()).first { (a: KMAccount) -> Bool in a.id == "acc-cash" })
+        let loadedCat = try #require((try await reopened.categories()).first { (c: KMCategory) -> Bool in c.id == "cat-food" })
+        let loadedTx = try #require((try await reopened.transactions(matching: .init())).first { (t: KMTransaction) -> Bool in t.id == createdTx.id })
+
+        #expect(loadedAcc.updatedAt == accTime)
+        #expect(loadedCat.updatedAt == catTime)
+        #expect(loadedTx.updatedAt == createdTxUpdatedAt)
+    }
+
+    // MARK: - Blocker 4: mergeSyncRecords must not resurrect deleted transactions or overwrite newer remote edits
+
+    @Test func mergeSyncRecordsDoesNotResurrectDeletedTransactionOrOverwriteNewerRemoteEdit() async throws {
+        let localDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: localDir) }
+        let remoteDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: remoteDir) }
+
+        _ = try await seedLegacyStore(in: localDir)
+        let localOutcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: localDir)
+        guard case .migrated(let localStoreId, _, _) = localOutcome else {
+            Issue.record("Expected local migration to succeed")
+            return
+        }
+        let localStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: localDir, storeId: localStoreId)
+
+        _ = try await seedLegacyStore(in: remoteDir)
+        let remoteOutcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: remoteDir)
+        guard case .migrated(let remoteStoreId, _, _) = remoteOutcome else {
+            Issue.record("Expected remote migration to succeed")
+            return
+        }
+        let remoteStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: remoteDir, storeId: remoteStoreId)
+
+        let deletedTxId = "shared-deleted-tx"
+        let editedTxId = "shared-edited-tx"
+        let olderTime = Date(timeIntervalSince1970: 1_700_000_000)
+        let newerTime = Date(timeIntervalSince1970: 1_750_000_000)
+
+        // Seed older live copies in localStoreDir
+        do {
+            let localContainer = try makeDirectSyncContainer(storeDir: localStoreDir)
+            let localContext = ModelContext(localContainer)
+            localContext.insert(
+                SDTransaction(
+                    recordId: deletedTxId,
+                    ordinal: 100,
+                    date: "2026-10-20",
+                    amountYen: -1_500,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "ローカル生存コピー",
+                    accountId: "acc-cash",
+                    categoryId: "cat-food",
+                    memo: "ローカル未削除",
+                    updatedAt: olderTime,
+                    deletedAt: nil
+                )
+            )
+            localContext.insert(
+                SDTransaction(
+                    recordId: editedTxId,
+                    ordinal: 101,
+                    date: "2026-10-21",
+                    amountYen: -1_000,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "ローカル古い店名",
+                    accountId: "acc-cash",
+                    categoryId: "cat-food",
+                    memo: "ローカル古いメモ",
+                    updatedAt: olderTime,
+                    deletedAt: nil
+                )
+            )
+            try localContext.save()
+        }
+
+        // Seed newer tombstone + newer remote edit in remoteStoreDir
+        do {
+            let remoteContainer = try makeDirectSyncContainer(storeDir: remoteStoreDir)
+            let remoteContext = ModelContext(remoteContainer)
+            remoteContext.insert(
+                SDTransaction(
+                    recordId: deletedTxId,
+                    ordinal: 100,
+                    date: "2026-10-20",
+                    amountYen: -1_500,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "リモート削除済み",
+                    accountId: "acc-cash",
+                    categoryId: "cat-food",
+                    memo: "リモート削除",
+                    updatedAt: newerTime,
+                    deletedAt: newerTime
+                )
+            )
+            remoteContext.insert(
+                SDTransaction(
+                    recordId: editedTxId,
+                    ordinal: 101,
+                    date: "2026-10-21",
+                    amountYen: -12_345,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "リモート新しい店名",
+                    accountId: "acc-cash",
+                    categoryId: "cat-food",
+                    memo: "リモート新しいメモ",
+                    updatedAt: newerTime,
+                    deletedAt: nil
+                )
+            )
+            try remoteContext.save()
+        }
+
+        // Merge local into remote
+        try KMSwiftDataStore.mergeSyncRecords(from: localStoreDir, into: remoteStoreDir)
+
+        // Verify raw rows in remoteStoreDir
+        do {
+            let verifyContainer = try makeDirectSyncContainer(storeDir: remoteStoreDir)
+            let verifyContext = ModelContext(verifyContainer)
+            let rows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+
+            let deletedRow = try #require(rows.first { (r: SDTransaction) -> Bool in r.recordId == deletedTxId })
+            #expect(deletedRow.deletedAt != nil)
+
+            let editedRow = try #require(rows.first { (r: SDTransaction) -> Bool in r.recordId == editedTxId })
+            let editedAmount: Int = editedRow.amountYen
+            let editedMemo: String? = editedRow.memo
+            #expect(editedAmount == -12_345)
+            #expect(editedMemo == "リモート新しいメモ")
+            #expect(editedRow.deletedAt == nil)
+        }
+
+        // Verify via KMSwiftDataStore read API
+        let remoteStore = try KMSwiftDataStore(baseDirectory: remoteDir, cloudKitPolicy: .disabled)
+        let visibleTxs: [KMTransaction] = try await remoteStore.transactions(matching: .init())
+        #expect(!visibleTxs.contains { (t: KMTransaction) -> Bool in t.id == deletedTxId })
+        let visibleEdited = try #require(visibleTxs.first { (t: KMTransaction) -> Bool in t.id == editedTxId })
+        let visibleAmount: Int = visibleEdited.amountYen
+        let visibleMemo: String? = visibleEdited.memo
+        #expect(visibleAmount == -12_345)
+        #expect(visibleMemo == "リモート新しいメモ")
+    }
+
+    // MARK: - Blocker 5: Deterministic tie-breaker & SDTransaction tombstone consistency
+
+    @Test func duplicateTieBreakIsDeterministicAndTransactionTombstoneResolutionIsConsistent() async throws {
+        try await verifyEqualTimestampDuplicateTieBreakMatchesReadAndWrite()
+        try await verifyTransactionTombstoneTwoRowAndThreeRowConsistency()
+    }
+
+    private func verifyEqualTimestampDuplicateTieBreakMatchesReadAndWrite() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let tiedTime = Date(timeIntervalSince1970: 1_755_000_000)
+
+        // Insert two duplicate SDAccount rows with identical recordId and identical updatedAt
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            directContext.insert(
+                SDAccount(
+                    recordId: "acc-tie-test",
+                    ordinal: 1,
+                    name: "タイ口座A",
+                    accountTypeRaw: KMAccountType.bank.rawValue,
+                    balanceYen: 100_000,
+                    updatedAt: tiedTime
+                )
+            )
+            directContext.insert(
+                SDAccount(
+                    recordId: "acc-tie-test",
+                    ordinal: 2,
+                    name: "タイ口座B",
+                    accountTypeRaw: KMAccountType.bank.rawValue,
+                    balanceYen: 200_000,
+                    updatedAt: tiedTime
+                )
+            )
+            try directContext.save()
+        }
+
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let readAccounts = try await store.accounts()
+        let readWinner = try #require(readAccounts.first { (a: KMAccount) -> Bool in a.id == "acc-tie-test" })
+        let readWinnerName: String = readWinner.name
+        let readWinnerBalance: Int = readWinner.balanceYen
+
+        // Trigger a write so consolidateDuplicates runs on the observed duplicate
+        _ = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 250,
+            date: KMDate(rawValue: "2026-10-28"),
+            payeeName: "タイブレーク確認店",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: nil,
+            importedId: "tie-break-trigger"
+        ))
+
+        let reopened = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let writeAccounts = try await reopened.accounts()
+        let writeWinner = try #require(writeAccounts.first { (a: KMAccount) -> Bool in a.id == "acc-tie-test" })
+        let writeWinnerName: String = writeWinner.name
+        let writeWinnerBalance: Int = writeWinner.balanceYen
+
+        #expect(writeWinnerName == readWinnerName)
+        #expect(writeWinnerBalance == readWinnerBalance)
+    }
+
+    private func verifyTransactionTombstoneTwoRowAndThreeRowConsistency() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let t1 = Date(timeIntervalSince1970: 1_750_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_751_000_000)
+        let t3 = Date(timeIntervalSince1970: 1_752_000_000)
+
+        let twoRowId = "tx-dup-two-row-live"
+        let threeRowId = "tx-dup-three-row-tombstone"
+
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+
+            // 2-row case: winner by updatedAt (t3) is a tombstone with older deletedAt (t1),
+            // while loser is a live row with updatedAt = t2 (t1 < t2). Live row MUST win on both Read and Write!
+            directContext.insert(
+                SDTransaction(
+                    recordId: twoRowId,
+                    ordinal: 200,
+                    date: "2026-10-25",
+                    amountYen: -111,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "古い削除行",
+                    accountId: "acc-cash",
+                    categoryId: "cat-food",
+                    memo: "削除行メモ",
+                    updatedAt: t3,
+                    deletedAt: t1
+                )
+            )
+            directContext.insert(
+                SDTransaction(
+                    recordId: twoRowId,
+                    ordinal: 201,
+                    date: "2026-10-25",
+                    amountYen: -222,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "新しい生存行",
+                    accountId: "acc-cash",
+                    categoryId: "cat-food",
+                    memo: "生存行メモ",
+                    updatedAt: t2,
+                    deletedAt: nil
+                )
+            )
+
+            // 3-row case: two active rows (t1, t2) + one newer tombstone (deletedAt = t3, updatedAt = t3).
+            // Merging the two active rows MUST NOT bump winner.updatedAt to now and ignore the tombstone!
+            directContext.insert(
+                SDTransaction(
+                    recordId: threeRowId,
+                    ordinal: 300,
+                    date: "2026-10-26",
+                    amountYen: -333,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "生存行A",
+                    accountId: "acc-cash",
+                    categoryId: "cat-food",
+                    memo: "生存A",
+                    updatedAt: t1,
+                    deletedAt: nil
+                )
+            )
+            directContext.insert(
+                SDTransaction(
+                    recordId: threeRowId,
+                    ordinal: 301,
+                    date: "2026-10-26",
+                    amountYen: -444,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "生存行B",
+                    accountId: "acc-cash",
+                    categoryId: "cat-food",
+                    memo: "生存B",
+                    updatedAt: t2,
+                    deletedAt: nil
+                )
+            )
+            directContext.insert(
+                SDTransaction(
+                    recordId: threeRowId,
+                    ordinal: 302,
+                    date: "2026-10-26",
+                    amountYen: -555,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "新しい削除行C",
+                    accountId: "acc-cash",
+                    categoryId: "cat-food",
+                    memo: "削除C",
+                    updatedAt: t3,
+                    deletedAt: t3
+                )
+            )
+            try directContext.save()
+        }
+
+        // Read path verification
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let readTxs = try await store.transactions(matching: .init())
+        let readTwoRow = try #require(readTxs.first { (t: KMTransaction) -> Bool in t.id == twoRowId })
+        let readTwoRowAmount: Int = readTwoRow.amountYen
+        let readTwoRowMemo: String? = readTwoRow.memo
+        #expect(readTwoRowAmount == -222)
+        #expect(readTwoRowMemo == "生存行メモ")
+        #expect(!readTxs.contains { (t: KMTransaction) -> Bool in t.id == threeRowId })
+
+        // Trigger write to consolidate duplicates
+        _ = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 150,
+            date: KMDate(rawValue: "2026-10-28"),
+            payeeName: "墓石統合確認店",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: nil,
+            importedId: "tombstone-consolidate-trigger"
+        ))
+
+        // Write path verification on reopened store + raw SwiftData rows
+        let reopened = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let writeTxs = try await reopened.transactions(matching: .init())
+        let writeTwoRow = try #require(writeTxs.first { (t: KMTransaction) -> Bool in t.id == twoRowId })
+        let writeTwoRowAmount: Int = writeTwoRow.amountYen
+        let writeTwoRowMemo: String? = writeTwoRow.memo
+        #expect(writeTwoRowAmount == -222)
+        #expect(writeTwoRowMemo == "生存行メモ")
+        #expect(!writeTxs.contains { (t: KMTransaction) -> Bool in t.id == threeRowId })
+
+        let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+        let verifyContext = ModelContext(verifyContainer)
+        let diskRows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+        let diskTwoRows = diskRows.filter { (r: SDTransaction) -> Bool in r.recordId == twoRowId }
+        let diskThreeRows = diskRows.filter { (r: SDTransaction) -> Bool in r.recordId == threeRowId }
+        #expect(diskTwoRows.count == 1)
+        #expect(diskTwoRows.first?.deletedAt == nil)
+        #expect(diskTwoRows.first?.amountYen == -222)
+        #expect(diskThreeRows.count == 1)
+        #expect(diskThreeRows.first?.deletedAt == t3)
+    }
+
 }
