@@ -1130,7 +1130,7 @@ import Testing
         }
 
         let store = try KMSwiftDataStore(baseDirectory: dir)
-        let loaded = try await store.transactions()
+        let loaded = try await store.transactions(matching: .init())
         let original = try #require(loaded.first { $0.id == "mig-exp-1" })
 
         // Simulate CloudKit delivering a remote edit to `mig-exp-1` with an OLDER clock-skew updatedAt
@@ -1174,7 +1174,7 @@ import Testing
         #expect(persisted.memo == "他端末の編集")
 
         // 2. Reload into cache, inject another silent remote edit, and verify setSpendingExclusion(id:) also rejects.
-        _ = try await store.transactions()
+        _ = try await store.transactions(matching: .init())
         do {
             let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
             let directContext = ModelContext(directContainer)
@@ -1192,11 +1192,13 @@ import Testing
         }
 
         // 3. After reload (triggered by discardCache), retrying edit succeeds on top of remote state.
-        let reloaded = try #require((try await store.transactions()).first { $0.id == "mig-exp-1" })
+        let reloadedTransactions = try await store.transactions(matching: .init())
+        let reloaded = try #require(reloadedTransactions.first { $0.id == "mig-exp-1" })
         #expect(reloaded.amountYen == 4_321)
         #expect(reloaded.memo == "他端末の再編集")
         try await store.setSpendingExclusion(id: "mig-exp-1", excluded: true)
-        let finalTx = try #require((try await store.transactions()).first { $0.id == "mig-exp-1" })
+        let finalTransactions = try await store.transactions(matching: .init())
+        let finalTx = try #require(finalTransactions.first { $0.id == "mig-exp-1" })
         #expect(finalTx.amountYen == 4_321)
         #expect(finalTx.memo == "他端末の再編集")
         #expect(finalTx.excludedFromSpending == true)
@@ -1214,7 +1216,8 @@ import Testing
         }
 
         let store = try KMSwiftDataStore(baseDirectory: dir)
-        let original = try #require((try await store.transactions()).first { $0.id == "mig-exp-1" })
+        let initialTransactions = try await store.transactions(matching: .init())
+        let original = try #require(initialTransactions.first { $0.id == "mig-exp-1" })
 
         // Inject a late-arriving duplicate SDTransaction row for the same recordId without touching SDHouseholdMeta.
         let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
@@ -1271,9 +1274,28 @@ import Testing
         // Both rows must remain intact on disk (neither deleted nor overwritten).
         let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
         let verifyContext = ModelContext(verifyContainer)
-        let rows = try verifyContext.fetch(FetchDescriptor<SDTransaction>()).filter { $0.recordId == "mig-exp-1" }
-        #expect(rows.count == 2)
-        #expect(rows.contains(where: { $0.memo == "他端末重複メモ" && $0.amountYen == 7_777 }))
+        let allRows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+        let rows: [SDTransaction] = allRows.filter { (row: SDTransaction) -> Bool in
+            row.recordId == "mig-exp-1"
+        }
+        let rowCount: Int = rows.count
+        #expect(rowCount == 2)
+
+        // Split predicate and assertion to keep Swift Testing macro type-checking bounded.
+        let hasRemoteDuplicateRow: Bool = rows.contains { (row: SDTransaction) -> Bool in
+            guard let memo: String = row.memo else { return false }
+            let matchesMemo: Bool = memo == "他端末重複メモ"
+            let matchesAmount: Bool = row.amountYen == 7_777
+            return matchesMemo && matchesAmount
+        }
+        let observedSummary: String = rows.map { (row: SDTransaction) -> String in
+            let memoLabel: String = row.memo ?? "nil"
+            return "\(memoLabel):\(row.amountYen)"
+        }.joined(separator: ", ")
+        #expect(
+            hasRemoteDuplicateRow,
+            "Expected duplicate row (memo: 他端末重複メモ, amountYen: 7777), got: [\(observedSummary)]"
+        )
     }
 
     @Test func consecutiveLocalEditsOnSameRecordAndSingletonSucceed() async throws {
@@ -1288,7 +1310,8 @@ import Testing
         }
 
         let store = try KMSwiftDataStore(baseDirectory: dir)
-        let original = try #require((try await store.transactions()).first { $0.id == "mig-exp-1" })
+        let initialTransactions = try await store.transactions(matching: .init())
+        let original = try #require(initialTransactions.first { $0.id == "mig-exp-1" })
 
         // 1. Consecutive edits on an existing transaction using the same cached store instance.
         let edited1 = try await store.saveManual(
@@ -1352,7 +1375,8 @@ import Testing
         )
         #expect(updatedNew.amountYen == 700)
         try await store.deleteTransaction(id: created.id)
-        let remainingIds = Set((try await store.transactions()).map(\.id))
+        let remainingTransactions = try await store.transactions(matching: .init())
+        let remainingIds = Set(remainingTransactions.map(\.id))
         #expect(!remainingIds.contains(created.id))
 
         // 3. Consecutive singleton writes.
