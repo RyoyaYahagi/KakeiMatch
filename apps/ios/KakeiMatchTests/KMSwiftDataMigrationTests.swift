@@ -625,7 +625,7 @@ import Testing
         updated.theme = targetTheme
         updated.receiptMaskingEnabled = targetMasking
 
-        #expect(throws: SimulatedCommitFailure.self) {
+        await #expect(throws: SimulatedCommitFailure.self) {
             try await sdStore.saveSettings(updated)
         }
 
