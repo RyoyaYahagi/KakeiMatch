@@ -31,6 +31,7 @@ import Foundation
         self.directory = directory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: pointerURL.path) {
+            try ensureLegacySQLiteWritable()
             let id = UUID()
             let target = profileDirectory(id)
             try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
@@ -40,9 +41,30 @@ import Foundation
             } catch { try cleanup(target, after: error) }
         }
         let profileId = try profile().current
-        let db = try database(profileId: profileId), store = try db.load()
+        let db = try database(profileId: profileId, readOnly: isMigratedToSwiftDataOnDisk()), store = try db.load()
         guard let revision = db.loadedRevision else { throw KMDataError.invalidData("端末DBの世代番号を確認できません。") }
         cachedProfileId = profileId; cachedDatabase = db; cachedStore = store; cachedRevision = revision
+    }
+    /// Fail-closed check: returns `true` when `storage-state.json` exists and either expects SwiftData or cannot be decoded.
+    private func isMigratedToSwiftDataOnDisk() -> Bool {
+        let stateURL = KMStorageState.fileURL(in: directory)
+        guard FileManager.default.fileExists(atPath: stateURL.path) else { return false }
+        do {
+            guard let state = try KMStorageState.load(from: directory) else { return false }
+            return state.expectsSwiftDataStore
+        } catch {
+            return true
+        }
+    }
+    /// Blocks all legacy SQLite mutations once the household directory has migrated to SwiftData (fail-closed on corrupt state).
+    private func ensureLegacySQLiteWritable() throws {
+        if isMigratedToSwiftDataOnDisk() {
+            throw KMDataError.migratedToSwiftData
+        }
+    }
+    private func verifyWritableAndActive(profileId: UUID) throws -> Bool {
+        try ensureLegacySQLiteWritable()
+        return try self.profile().current == profileId
     }
     /// Bytes of image payload the published snapshot keeps in memory; a test pins that it does not retain saved images.
     var cachedImageByteCountForTesting: Int { cachedStore?.imageValues.values.reduce(0) { $0 + $1.count } ?? 0 }
@@ -54,12 +76,14 @@ import Foundation
     var hasPreviousProfile: Bool { (try? profile().previous) != nil }
     private func profileDirectory(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString, isDirectory: true) }
     private func publish(_ pointer: ProfilePointer) throws {
+        try ensureLegacySQLiteWritable()
         try KMJSON.encoder().encode(pointer).write(to: pointerURL, options: .atomic)
     }
-    private func database(profileId: UUID? = nil) throws -> KMStoreDatabase {
+    private func database(profileId: UUID? = nil, readOnly: Bool? = nil) throws -> KMStoreDatabase {
         let path = profileDirectory(try profileId ?? profile().current).appendingPathComponent("household.sqlite")
         guard FileManager.default.fileExists(atPath: path.path) else { throw KMDataError.notFound("有効な家計簿がありません。保存済みデータを削除しないでください。") }
-        let db = try KMStoreDatabase(url: path)
+        let openReadOnly = readOnly ?? isMigratedToSwiftDataOnDisk()
+        let db = try KMStoreDatabase(url: path, readOnly: openReadOnly)
         databaseOpenCountForTesting += 1
         return db
     }
@@ -97,6 +121,7 @@ import Foundation
     }
     private func access<T>(_ writing: Bool = false, _ action: (KMInMemoryStore) async throws -> T) async throws -> T {
         let value: T = try await serialized {
+            if writing { try ensureLegacySQLiteWritable() }
             let profileId = try profile().current
             let (db, base, revision) = try cachedSnapshot(profileId: profileId)
             // Reads get their own copy too: a repository method can never leak a mutation into the
@@ -104,9 +129,8 @@ import Foundation
             let working = base.operationCopy()
             let value = try await action(working)
             if writing {
-                // The pointer is the profile boundary. If another connection switched profiles,
-                // this working copy belongs to the superseded household and must not commit.
-                let next = try db.save(working, expectedRevision: revision, ifActive: { try self.profile().current == profileId })
+                // Re-check migration status and active pointer inside the SQLite transaction before COMMIT.
+                let next = try db.save(working, expectedRevision: revision, ifActive: { try self.verifyWritableAndActive(profileId: profileId) })
                 // `save` committed the payloads to SQLite and receipts read them by ID, so holding the bytes
                 // here would keep every saved image in memory for the life of the process.
                 working.imageValues = [:]
@@ -123,6 +147,7 @@ import Foundation
     /// Both the old profile and its credentials-independent household remain available for undo.
     func importBackup(from url: URL) async throws {
         try await serialized {
+            try ensureLegacySQLiteWritable()
             // The active pointer may move; never serve the previous profile from cache afterwards.
             defer { discardCache() }
             let file = try Data(contentsOf: url, options: [.mappedIfSafe])
@@ -163,6 +188,7 @@ import Foundation
     /// Export time means generation completed; the caller still owns saving/sharing the file.
     func exportNativeBackup() async throws -> URL {
         try await serialized {
+            try ensureLegacySQLiteWritable()
             // Export records the export time in SQLite, so the cached settings are superseded.
             defer { discardCache() }
             let profileId = try profile().current
@@ -181,7 +207,7 @@ import Foundation
                 let db = try database(profileId: profileId)
                 let current = try db.load()
                 current.settingsValue.lastExportAt = timestamp
-                try db.save(current, ifActive: { try self.profile().current == profileId })
+                try db.save(current, ifActive: { try self.verifyWritableAndActive(profileId: profileId) })
             } catch {
                 try FileManager.default.removeItem(at: output)
                 throw error
@@ -240,6 +266,7 @@ import Foundation
     /// through a connection opened before the pointer moves.
     func returnToPreviousProfile() async throws {
         try await serialized {
+            try ensureLegacySQLiteWritable()
             // The pointer moves back to the previous household; reload it on the next read.
             defer { discardCache() }
             let value = try profile()
@@ -252,6 +279,7 @@ import Foundation
                 || previousStore.settingsValue.receiptMaskingEnabled != device.receiptMaskingEnabled {
                 previousStore.settingsValue.theme = device.theme
                 previousStore.settingsValue.receiptMaskingEnabled = device.receiptMaskingEnabled
+                try ensureLegacySQLiteWritable()
                 try previousDB.save(previousStore)
             }
             try publish(ProfilePointer(current: previous, previous: value.current))
@@ -400,6 +428,7 @@ import Foundation
     func receiptDraft(receiptId: String) async throws -> KMReceiptDraft? { try await access { try await $0.receiptDraft(receiptId: receiptId) } }
     func saveReceiptDraft(_ draft: KMReceiptDraft, receiptId: String, at timestamp: Date) async throws {
         try await serialized {
+            try ensureLegacySQLiteWritable()
             let profileId = try profile().current
             let (db, base, revision) = try cachedSnapshot(profileId: profileId)
             let working = base.operationCopy()
@@ -407,7 +436,7 @@ import Foundation
             guard let record = working.receiptDraftValues[receiptId] else {
                 throw KMDataError.invalidData("下書きの保存内容を確認できませんでした。")
             }
-            let next = try db.saveReceiptDraft(record, expectedRevision: revision, ifActive: { try self.profile().current == profileId })
+            let next = try db.saveReceiptDraft(record, expectedRevision: revision, ifActive: { try self.verifyWritableAndActive(profileId: profileId) })
             cachedProfileId = profileId; cachedDatabase = db; cachedStore = working; cachedRevision = next
         }
     }
@@ -456,13 +485,14 @@ import Foundation
     @discardableResult
     func runRecurring(through: KMDate, at timestamp: Date) async throws -> KMRecurringRunResult {
         try await serialized {
+            try ensureLegacySQLiteWritable()
             let profileId = try profile().current
             let (db, base, revision) = try cachedSnapshot(profileId: profileId)
             let working = base.operationCopy()
             // Avoid rewriting every collection in SQLite when opening the recurring screen produces no due rows or nextDate change.
             let result = try await working.runRecurringCollectingFailures(through: through, at: timestamp)
             guard result.changed else { return result }
-            let next = try db.save(working, expectedRevision: revision, ifActive: { try self.profile().current == profileId })
+            let next = try db.save(working, expectedRevision: revision, ifActive: { try self.verifyWritableAndActive(profileId: profileId) })
             working.imageValues = [:]
             cachedProfileId = profileId; cachedDatabase = db; cachedStore = working; cachedRevision = next
             return result

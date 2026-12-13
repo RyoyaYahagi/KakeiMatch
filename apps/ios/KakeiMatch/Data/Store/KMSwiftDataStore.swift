@@ -19,6 +19,8 @@ import SwiftData
     private var container: ModelContainer
     private var cachedStore: KMInMemoryStore?
     private var cachedRevision: Int?
+    private var cachedRevisionToken: String?
+    private var cachedHadDuplicateRows = false
     private var cachedReconciledSourceIds: (storeId: UUID, sourceIds: KMReconciledSourceIds?)?
     private var cachedReconciledImpact: (storeId: UUID, revision: Int, impact: KMReconciledImportImpact?)?
 
@@ -54,9 +56,11 @@ import SwiftData
         self.container = container
 
         let readContext = ModelContext(container)
-        let snapshot = try Self.readSnapshot(in: readContext)
-        self.cachedStore = snapshot.toInMemoryStore()
-        self.cachedRevision = snapshot.revision
+        let readResult = try Self.readSnapshotState(in: readContext)
+        self.cachedStore = readResult.snapshot.toInMemoryStore()
+        self.cachedRevision = readResult.snapshot.revision
+        self.cachedRevisionToken = readResult.revisionToken
+        self.cachedHadDuplicateRows = readResult.hadDuplicateRows
     }
 
     var hasPreviousProfile: Bool {
@@ -289,6 +293,43 @@ import SwiftData
         return true
     }
 
+    /// Collapses duplicate rows sharing the same logical key by merging losers into the preferred winner
+    /// BEFORE deleting redundant rows (never drops older-only data).
+    private static func resolveDuplicates<Model: PersistentModel>(
+        _ rows: [Model],
+        in context: ModelContext,
+        deletionPolicy: CollectionDeletionPolicy,
+        modelKey: (Model) -> String,
+        isPreferred: (Model, Model) -> Bool,
+        mergeDuplicate: ((Model, Model) throws -> Void)? = nil
+    ) throws -> [String: Model] {
+        var grouped: [String: [Model]] = [:]
+        grouped.reserveCapacity(rows.count)
+        for row in rows {
+            grouped[modelKey(row), default: []].append(row)
+        }
+        var existingByKey: [String: Model] = [:]
+        existingByKey.reserveCapacity(grouped.count)
+        for (key, group) in grouped {
+            if group.count == 1, let sole = group.first {
+                existingByKey[key] = sole
+                continue
+            }
+            let sorted = group.sorted(by: isPreferred)
+            let winner = sorted[0]
+            for loser in sorted.dropFirst() {
+                try mergeDuplicate?(winner, loser)
+                if case .preserveAll = deletionPolicy {
+                    // Never delete during additive merge.
+                } else {
+                    context.delete(loser)
+                }
+            }
+            existingByKey[key] = winner
+        }
+        return existingByKey
+    }
+
     private static func syncCollection<Model: PersistentModel, Target>(
         in context: ModelContext,
         targets: [Target],
@@ -296,35 +337,21 @@ import SwiftData
         modelKey: (Model) -> String,
         targetKey: (Target) -> String,
         modelUpdatedAt: (Model) -> Date,
+        isPreferred: ((Model, Model) -> Bool)? = nil,
+        mergeDuplicate: ((Model, Model) throws -> Void)? = nil,
         makeModel: (Target) throws -> Model,
         updateIfChanged: (Model, Target) throws -> Void
     ) throws {
         let existingRows = try context.fetch(FetchDescriptor<Model>())
-        var existingByKey: [String: Model] = [:]
-        existingByKey.reserveCapacity(existingRows.count)
-
-        for row in existingRows {
-            let key = modelKey(row)
-            if let current = existingByKey[key] {
-                // Deterministic duplicate resolution (CloudKit forbids @Attribute(.unique)).
-                if modelUpdatedAt(row) > modelUpdatedAt(current) {
-                    if case .preserveAll = deletionPolicy {
-                        existingByKey[key] = row
-                    } else {
-                        context.delete(current)
-                        existingByKey[key] = row
-                    }
-                } else {
-                    if case .preserveAll = deletionPolicy {
-                        // Never delete during additive merge.
-                    } else {
-                        context.delete(row)
-                    }
-                }
-            } else {
-                existingByKey[key] = row
-            }
-        }
+        let preferred: (Model, Model) -> Bool = isPreferred ?? { modelUpdatedAt($0) > modelUpdatedAt($1) }
+        var existingByKey = try resolveDuplicates(
+            existingRows,
+            in: context,
+            deletionPolicy: deletionPolicy,
+            modelKey: modelKey,
+            isPreferred: preferred,
+            mergeDuplicate: mergeDuplicate
+        )
 
         var seenTargetKeys = Set<String>()
         seenTargetKeys.reserveCapacity(targets.count)
@@ -350,6 +377,49 @@ import SwiftData
             }
         case .preserveAll:
             break
+        }
+    }
+
+    /// Applies ONLY records that actually changed (`delta.upserts` and `delta.deletions`).
+    /// Never touches untouched records (preventing rollback of remote edits or resurrection of remote deletions).
+    /// Rejects updating a record that existed in the caller's baseline (`!isNew`) but is missing on disk.
+    private static func syncDeltaCollection<Model: PersistentModel, Element>(
+        in context: ModelContext,
+        delta: CollectionDelta<Element>,
+        modelKey: (Model) -> String,
+        modelUpdatedAt: (Model) -> Date,
+        isPreferred: ((Model, Model) -> Bool)? = nil,
+        mergeDuplicate: ((Model, Model) throws -> Void)? = nil,
+        makeModel: (CollectionDelta<Element>.Item) throws -> Model,
+        updateIfChanged: (Model, CollectionDelta<Element>.Item) throws -> Void
+    ) throws {
+        guard !delta.isEmpty else { return }
+        let existingRows = try context.fetch(FetchDescriptor<Model>())
+        let preferred: (Model, Model) -> Bool = isPreferred ?? { modelUpdatedAt($0) > modelUpdatedAt($1) }
+        var existingByKey = try resolveDuplicates(
+            existingRows,
+            in: context,
+            deletionPolicy: .removeExplicit(delta.deletions),
+            modelKey: modelKey,
+            isPreferred: preferred,
+            mergeDuplicate: mergeDuplicate
+        )
+
+        for item in delta.upserts {
+            if let existing = existingByKey.removeValue(forKey: item.key) {
+                try updateIfChanged(existing, item)
+            } else if item.isNew {
+                context.insert(try makeModel(item))
+            } else {
+                // Record existed in local baseline but was deleted by another device; refuse to resurrect it.
+                throw KMDataError.staleRevision
+            }
+        }
+
+        for deletedKey in delta.deletions {
+            if let removed = existingByKey.removeValue(forKey: deletedKey) {
+                context.delete(removed)
+            }
         }
     }
 
@@ -473,11 +543,16 @@ import SwiftData
             modelKey: \.recordId,
             targetKey: { _ in "meta" },
             modelUpdatedAt: \.updatedAt,
+            isPreferred: Self.isPreferredHouseholdMeta,
+            mergeDuplicate: { winner, loser in
+                Self.mergeHouseholdMeta(winner: winner, loser: loser)
+            },
             makeModel: { entry in
                 SDHouseholdMeta(
                     recordId: "meta",
                     budgetId: entry.0,
                     revision: entry.1,
+                    revisionToken: UUID().uuidString,
                     schemaVersion: entry.2,
                     legacyProfileId: entry.3,
                     updatedAt: now
@@ -501,7 +576,10 @@ import SwiftData
                     changed = assignIfChanged(&row.schemaVersion, to: entry.2) || changed
                     changed = assignIfChanged(&row.legacyProfileId, to: entry.3) || changed
                 }
-                if changed { row.updatedAt = now }
+                if changed || row.revisionToken.isEmpty {
+                    row.revisionToken = UUID().uuidString
+                    row.updatedAt = now
+                }
             }
         )
 
@@ -1037,6 +1115,7 @@ import SwiftData
         )
 
         // 18. SDSingletonState
+        let decoder = KMJSON.decoder()
         let singletons: [(String, Data)] = [
             ("service-state", try encoder.encode(snapshot.serviceState)),
             ("ledger-writes", try encoder.encode(snapshot.ledgerWriteState)),
@@ -1052,11 +1131,25 @@ import SwiftData
             modelKey: \.key,
             targetKey: { $0.0 },
             modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                try Self.mergeSingletonRow(winner: winner, loser: loser, decoder: decoder, encoder: encoder)
+            },
             makeModel: { key, payload in
                 SDSingletonState(key: key, payloadJSON: payload, updatedAt: now)
             },
             updateIfChanged: { row, entry in
-                if assignIfChanged(&row.payloadJSON, to: entry.1) {
+                if monotonicMetaRevision {
+                    let merged = try Self.mergeSingletonPayload(
+                        key: entry.0,
+                        newer: row.payloadJSON,
+                        older: entry.1,
+                        decoder: decoder,
+                        encoder: encoder
+                    )
+                    if assignIfChanged(&row.payloadJSON, to: merged) {
+                        row.updatedAt = now
+                    }
+                } else if assignIfChanged(&row.payloadJSON, to: entry.1) {
                     row.updatedAt = now
                 }
             }
@@ -1171,237 +1264,325 @@ import SwiftData
         }
     }
 
-    // MARK: - Snapshot Reading (Duplicate-Tolerant for CloudKit)
+    // MARK: - Snapshot Reading (Duplicate-Merging for CloudKit)
 
-    private static func deduplicated<Model>(
+    private struct SnapshotReadResult {
+        let snapshot: KMLegacySnapshot
+        let revisionToken: String
+        let hadDuplicateRows: Bool
+    }
+
+    private static func groupedDuplicates<Model>(
         _ rows: [Model],
         key: (Model) -> String,
-        updatedAt: (Model) -> Date
-    ) -> [Model] {
+        isPreferred: (Model, Model) -> Bool,
+        hadDuplicates: inout Bool
+    ) -> [[Model]] {
         var order: [String] = []
         order.reserveCapacity(rows.count)
-        var bestByKey: [String: Model] = [:]
-        bestByKey.reserveCapacity(rows.count)
+        var groups: [String: [Model]] = [:]
+        groups.reserveCapacity(rows.count)
         for row in rows {
             let k = key(row)
-            if let existing = bestByKey[k] {
-                if updatedAt(row) > updatedAt(existing) {
-                    bestByKey[k] = row
-                }
-            } else {
+            if groups[k] == nil {
                 order.append(k)
-                bestByKey[k] = row
             }
+            groups[k, default: []].append(row)
         }
-        return order.compactMap { bestByKey[$0] }
+        return order.compactMap { k in
+            guard let group = groups[k], !group.isEmpty else { return nil }
+            if group.count > 1 {
+                hadDuplicates = true
+                return group.sorted(by: isPreferred)
+            }
+            return group
+        }
     }
 
     private static func readSnapshot(in context: ModelContext) throws -> KMLegacySnapshot {
+        try readSnapshotState(in: context).snapshot
+    }
+
+    private static func readSnapshotState(in context: ModelContext) throws -> SnapshotReadResult {
         let decoder = KMJSON.decoder()
+        let encoder = KMJSON.encoder()
+        var hadDuplicates = false
 
         let metas = try context.fetch(FetchDescriptor<SDHouseholdMeta>())
-        guard let meta = metas.max(by: { lhs, rhs in
-            if lhs.revision != rhs.revision { return lhs.revision < rhs.revision }
-            return lhs.updatedAt < rhs.updatedAt
-        }) else {
+        guard !metas.isEmpty else {
             throw KMDataError.invalidData("SwiftDataストアのメタ情報が欠けています。")
         }
+        if metas.count > 1 { hadDuplicates = true }
+        let sortedMetas = metas.sorted(by: Self.isPreferredHouseholdMeta)
+        let topMeta = sortedMetas[0]
+        let mergedRevision = sortedMetas.map(\.revision).max() ?? topMeta.revision
+        let mergedSchemaVersion = sortedMetas.map(\.schemaVersion).max() ?? topMeta.schemaVersion
+        let canonicalBudgetId = sortedMetas.first(where: { !$0.budgetId.isEmpty })?.budgetId ?? topMeta.budgetId
 
-        let sdAccounts = deduplicated(
+        let accountGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDAccount>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let accounts: [KMAccount] = try sdAccounts.map { row in
-            guard let accountType = KMAccountType(rawValue: row.accountTypeRaw) else {
-                throw KMDataError.invalidData("口座種別が不正です。")
+        let accounts: [KMAccount] = try accountGroups.map { group in
+            var merged = try Self.decodeAccount(group[0])
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeAccountDomain(merged, try Self.decodeAccount(loserRow))
             }
-            let provider = try row.statementProviderRaw.map { raw -> KMStatementProvider in
-                guard let value = KMStatementProvider(rawValue: raw) else {
-                    throw KMDataError.invalidData("明細プロバイダが不正です。")
-                }
-                return value
-            }
-            return KMAccount(
-                id: row.recordId,
-                name: row.name,
-                closed: row.closed,
-                accountType: accountType,
-                balanceYen: row.balanceYen,
-                statementProvider: provider,
-                offbudget: row.offbudget
-            )
+            return merged
         }
 
-        let sdGroups = deduplicated(
+        let categoryGroupGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDCategoryGroup>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let groups: [KMCategoryGroup] = try sdGroups.map { row in
-            let categoryIds = try decoder.decode([String].self, from: row.categoryIdsJSON)
-            return KMCategoryGroup(
-                id: row.recordId,
-                name: row.name,
-                isIncome: row.isIncome,
-                hidden: row.hidden,
-                categoryIds: categoryIds
-            )
+        let groups: [KMCategoryGroup] = try categoryGroupGroups.map { group in
+            var merged = try Self.decodeCategoryGroup(group[0], decoder: decoder)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeCategoryGroupDomain(merged, try Self.decodeCategoryGroup(loserRow, decoder: decoder))
+            }
+            return merged
         }
 
-        let sdCategories = deduplicated(
+        let categoryGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDCategory>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let categories: [KMCategory] = try sdCategories.map { row in
-            let tone = try row.toneRaw.map { raw -> KMCategoryColorTone in
-                guard let value = KMCategoryColorTone(rawValue: raw) else {
-                    throw KMDataError.invalidData("カテゴリ色が不正です。")
-                }
-                return value
+        let categories: [KMCategory] = try categoryGroups.map { group in
+            var merged = try Self.decodeCategory(group[0])
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeCategoryDomain(merged, try Self.decodeCategory(loserRow))
             }
-            return KMCategory(
-                id: row.recordId,
-                name: row.name,
-                isIncome: row.isIncome,
-                hidden: row.hidden,
-                groupName: row.groupName,
-                groupId: row.groupId,
-                tone: tone,
-                usageCount: row.usageCount
-            )
+            return merged
         }
 
-        let sdPayees = deduplicated(
+        let payeeGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDPayee>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let payees = sdPayees.map { KMPayee(id: $0.recordId, name: $0.name, transferAccountId: $0.transferAccountId) }
+        let payees: [KMPayee] = payeeGroups.map { group in
+            var merged = KMPayee(id: group[0].recordId, name: group[0].name, transferAccountId: group[0].transferAccountId)
+            for loserRow in group.dropFirst() {
+                if merged.name.isEmpty { merged.name = loserRow.name }
+                if merged.transferAccountId == nil { merged.transferAccountId = loserRow.transferAccountId }
+            }
+            return merged
+        }
 
-        let sdTransactions = deduplicated(
+        let transactionGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDTransaction>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let transactions: [KMTransaction] = try sdTransactions.filter { $0.deletedAt == nil }.map { row in
-            guard let kind = KMTransactionKind(rawValue: row.kindRaw) else {
-                throw KMDataError.invalidData("取引種別が不正です。")
+        var transactions: [KMTransaction] = []
+        transactions.reserveCapacity(transactionGroups.count)
+        for group in transactionGroups {
+            let winnerRow = group[0]
+            var effectiveDeletedAt = winnerRow.deletedAt
+            var latestActiveUpdatedAt = winnerRow.deletedAt == nil ? winnerRow.updatedAt : Date.distantPast
+            for loserRow in group.dropFirst() {
+                if let deleted = loserRow.deletedAt {
+                    if let cur = effectiveDeletedAt {
+                        effectiveDeletedAt = max(cur, deleted)
+                    } else if deleted >= latestActiveUpdatedAt {
+                        effectiveDeletedAt = deleted
+                    }
+                } else {
+                    latestActiveUpdatedAt = max(latestActiveUpdatedAt, loserRow.updatedAt)
+                }
             }
-            let splits = try row.splitsJSON.map { try decoder.decode([KMTransactionSplit].self, from: $0) }
-            return KMTransaction(
-                id: row.recordId,
-                date: try KMDate(row.date),
-                amountYen: row.amountYen,
-                kind: kind,
-                payeeName: row.payeeName,
-                categoryName: row.categoryName,
-                accountId: row.accountId,
-                cleared: row.cleared,
-                excludedFromSpending: row.excludedFromSpending,
-                categoryId: row.categoryId,
-                memo: row.memo,
-                importedId: row.importedId,
-                isSplit: row.isSplit,
-                transferAccountId: row.transferAccountId,
-                transferId: row.transferId,
-                splits: splits,
-                reconciled: row.reconciled,
-                payeeId: row.payeeId
-            )
+            if let deleted = effectiveDeletedAt, deleted >= latestActiveUpdatedAt {
+                continue
+            }
+            var merged = try Self.decodeTransaction(winnerRow, decoder: decoder)
+            for loserRow in group.dropFirst() where loserRow.deletedAt == nil {
+                merged = Self.mergeTransactionDomain(merged, try Self.decodeTransaction(loserRow, decoder: decoder))
+            }
+            transactions.append(merged)
         }
 
-        let sdReceipts = deduplicated(
+        let receiptGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDReceipt>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let receipts = try sdReceipts.map { try decoder.decode(KMReceipt.self, from: $0.payloadJSON) }
-
-        let sdDrafts = deduplicated(
-            try context.fetch(FetchDescriptor<SDReceiptDraft>(sortBy: [SortDescriptor(\.ordinal)])),
-            key: \.recordId,
-            updatedAt: \.updatedAt
-        )
-        var receiptDrafts: [String: KMLocalRecord<KMReceiptDraft>] = [:]
-        receiptDrafts.reserveCapacity(sdDrafts.count)
-        for row in sdDrafts {
-            receiptDrafts[row.recordId] = try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: row.payloadJSON)
+        let receipts: [KMReceipt] = try receiptGroups.map { group in
+            var merged = try decoder.decode(KMReceipt.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeReceiptDomain(merged, try decoder.decode(KMReceipt.self, from: loserRow.payloadJSON))
+            }
+            return merged
         }
 
-        let sdImports = deduplicated(
+        let draftGroups = groupedDuplicates(
+            try context.fetch(FetchDescriptor<SDReceiptDraft>(sortBy: [SortDescriptor(\.ordinal)])),
+            key: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
+        )
+        var receiptDrafts: [String: KMLocalRecord<KMReceiptDraft>] = [:]
+        receiptDrafts.reserveCapacity(draftGroups.count)
+        for group in draftGroups {
+            var merged = try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeReceiptDraftDomain(merged, try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: loserRow.payloadJSON))
+            }
+            receiptDrafts[group[0].recordId] = merged
+        }
+
+        let importGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDStatementImport>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let imports = try sdImports.map { try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: $0.payloadJSON) }
+        let imports: [KMLocalRecord<KMStatementImport>] = try importGroups.map { group in
+            var merged = try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeStatementImportDomain(merged, try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: loserRow.payloadJSON))
+            }
+            return merged
+        }
 
-        let sdStatements = deduplicated(
+        let statementGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDStatementTransaction>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let statements = try sdStatements.map { try decoder.decode(KMStatementTransaction.self, from: $0.payloadJSON) }
+        let statements: [KMStatementTransaction] = try statementGroups.map { group in
+            var merged = try decoder.decode(KMStatementTransaction.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeStatementTransactionDomain(merged, try decoder.decode(KMStatementTransaction.self, from: loserRow.payloadJSON))
+            }
+            return merged
+        }
 
-        let sdRuns = deduplicated(
+        let runGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDReconciliationRun>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.completedAt
+            isPreferred: { $0.completedAt > $1.completedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let runs = try sdRuns.map { try decoder.decode(KMReconciliationRun.self, from: $0.payloadJSON) }
+        let runs: [KMReconciliationRun] = try runGroups.map { group in
+            var merged = try decoder.decode(KMReconciliationRun.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeReconciliationRunDomain(merged, try decoder.decode(KMReconciliationRun.self, from: loserRow.payloadJSON))
+            }
+            return merged
+        }
 
-        let sdResolutions = deduplicated(
+        let resolutionGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDReconciliationResolution>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let resolutions = try sdResolutions.map { try decoder.decode(KMReconciliationResolution.self, from: $0.payloadJSON) }
+        let resolutions: [KMReconciliationResolution] = try resolutionGroups.map { group in
+            var merged = try decoder.decode(KMReconciliationResolution.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeReconciliationResolutionDomain(merged, try decoder.decode(KMReconciliationResolution.self, from: loserRow.payloadJSON))
+            }
+            return merged
+        }
 
-        let sdSuspected = deduplicated(
+        let suspectedGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDSuspectedStatement>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.statementId,
-            updatedAt: \.markedAt
+            isPreferred: { $0.markedAt > $1.markedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let suspected = sdSuspected.map { KMSuspectedStatement(statementId: $0.statementId, markedAt: $0.markedAt) }
+        let suspected = suspectedGroups.map { group in
+            let maxMarkedAt = group.map(\.markedAt).max() ?? group[0].markedAt
+            return KMSuspectedStatement(statementId: group[0].statementId, markedAt: maxMarkedAt)
+        }
 
-        let sdRecurring = deduplicated(
+        let recurringGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDRecurringTransaction>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let recurring = try sdRecurring.map { try decoder.decode(KMRecurringTransaction.self, from: $0.payloadJSON) }
+        let recurring: [KMRecurringTransaction] = try recurringGroups.map { group in
+            var merged = try decoder.decode(KMRecurringTransaction.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeRecurringDomain(merged, try decoder.decode(KMRecurringTransaction.self, from: loserRow.payloadJSON))
+            }
+            return merged
+        }
 
-        let sdPayroll = deduplicated(
+        let payrollGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDPayrollRecord>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let payroll = try sdPayroll.map { try decoder.decode(KMPayrollRecord.self, from: $0.payloadJSON) }
+        let payroll: [KMPayrollRecord] = try payrollGroups.map { group in
+            var merged = try decoder.decode(KMPayrollRecord.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergePayrollDomain(merged, try decoder.decode(KMPayrollRecord.self, from: loserRow.payloadJSON))
+            }
+            return merged
+        }
 
-        let sdRules = deduplicated(
+        let ruleGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDCategoryLearningRule>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let rules = try sdRules.map { try decoder.decode(KMCategoryLearningRule.self, from: $0.payloadJSON) }
+        let rules: [KMCategoryLearningRule] = try ruleGroups.map { group in
+            var merged = try decoder.decode(KMCategoryLearningRule.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeCategoryLearningRuleDomain(merged, try decoder.decode(KMCategoryLearningRule.self, from: loserRow.payloadJSON))
+            }
+            return merged
+        }
 
-        let sdOverrides = deduplicated(
+        let overrideGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDCategoryRuleOverride>(sortBy: [SortDescriptor(\.ordinal)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let ruleOverrides = try sdOverrides.map { try decoder.decode(KMCategoryRuleOverride.self, from: $0.payloadJSON) }
+        let ruleOverrides: [KMCategoryRuleOverride] = try overrideGroups.map { group in
+            var merged = try decoder.decode(KMCategoryRuleOverride.self, from: group[0].payloadJSON)
+            for loserRow in group.dropFirst() {
+                merged = Self.mergeCategoryRuleOverrideDomain(merged, try decoder.decode(KMCategoryRuleOverride.self, from: loserRow.payloadJSON))
+            }
+            return merged
+        }
 
-        let sdSingletons = deduplicated(
+        let singletonGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDSingletonState>()),
             key: \.key,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
         var singletonMap: [String: Data] = [:]
-        singletonMap.reserveCapacity(sdSingletons.count)
-        for row in sdSingletons {
-            singletonMap[row.key] = row.payloadJSON
+        singletonMap.reserveCapacity(singletonGroups.count)
+        for group in singletonGroups {
+            let key = group[0].key
+            var mergedPayload = group[0].payloadJSON
+            for loserRow in group.dropFirst() {
+                mergedPayload = try Self.mergeSingletonPayload(
+                    key: key,
+                    newer: mergedPayload,
+                    older: loserRow.payloadJSON,
+                    decoder: decoder,
+                    encoder: encoder
+                )
+            }
+            singletonMap[key] = mergedPayload
         }
 
         func decodeSingleton<T: Decodable>(_ key: String, _ type: T.Type) throws -> T {
@@ -1415,10 +1596,14 @@ import SwiftData
         let ledgerWriteState = try decodeSingleton("ledger-writes", KMLedgerWriteState.self)
         let masterWriteState = try decodeSingleton("master-writes", KMMasterWriteState.self)
         var settings = try decodeSingleton("settings", KMAppSettings.self)
-        let monthlySettings = try decodeSingleton("monthly-settings", KMMonthlyBudgetSettings.self)
+        var monthlySettings = try decodeSingleton("monthly-settings", KMMonthlyBudgetSettings.self)
+        if !canonicalBudgetId.isEmpty && monthlySettings.budgetId != canonicalBudgetId {
+            monthlySettings.budgetId = canonicalBudgetId
+        }
         let nativeBudgets = try decodeSingleton("native-budgets", [String: [String: Int]].self)
 
         let deviceRows = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>())
+        if deviceRows.count > 1 { hadDuplicates = true }
         if let device = deviceRows.max(by: { $0.updatedAt < $1.updatedAt }) {
             if let theme = KMThemePreference(rawValue: device.themeRaw) {
                 settings.theme = theme
@@ -1426,24 +1611,27 @@ import SwiftData
             settings.receiptMaskingEnabled = device.receiptMaskingEnabled
         }
 
-        let sdArtifacts = deduplicated(
+        let artifactGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDArtifact>(sortBy: [SortDescriptor(\.recordId)])),
             key: \.recordId,
-            updatedAt: \.createdAt
+            isPreferred: Self.isPreferredArtifact,
+            hadDuplicates: &hadDuplicates
         )
-        let artifacts: [KMBackupArtifact] = try sdArtifacts.map { row in
+        let artifacts: [KMBackupArtifact] = try artifactGroups.map { group in
+            let row = group[0]
             let metadata = try decoder.decode(KMBackupManifest.Raw.self, from: row.metadataJSON)
             return KMBackupArtifact(metadata: metadata, data: row.payload)
         }
 
-        let sdProvenance = deduplicated(
+        let provenanceGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDProvenance>(sortBy: [SortDescriptor(\.recordId)])),
             key: \.recordId,
-            updatedAt: \.updatedAt
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            hadDuplicates: &hadDuplicates
         )
-        let provenance = sdProvenance.map { KMLegacyProvenanceEntry(id: $0.recordId, payload: $0.payload) }
+        let provenance = provenanceGroups.map { KMLegacyProvenanceEntry(id: $0[0].recordId, payload: $0[0].payload) }
 
-        return KMLegacySnapshot(
+        let snapshot = KMLegacySnapshot(
             transactions: transactions,
             accounts: accounts,
             categories: categories,
@@ -1468,9 +1656,14 @@ import SwiftData
             nativeBudgets: nativeBudgets,
             artifacts: artifacts,
             provenance: provenance,
-            revision: meta.revision,
-            sourceUserVersion: meta.schemaVersion,
+            revision: mergedRevision,
+            sourceUserVersion: mergedSchemaVersion,
             normalizedUserVersion: 4
+        )
+        return SnapshotReadResult(
+            snapshot: snapshot,
+            revisionToken: topMeta.revisionToken,
+            hadDuplicateRows: hadDuplicates
         )
     }
 
@@ -1483,54 +1676,35 @@ import SwiftData
     private func discardCache() {
         cachedStore = nil
         cachedRevision = nil
+        cachedRevisionToken = nil
+        cachedHadDuplicateRows = false
         cachedReconciledSourceIds = nil
         cachedReconciledImpact = nil
     }
 
-    private func ensureLoaded() throws -> (store: KMInMemoryStore, revision: Int) {
-        if let store = cachedStore, let revision = cachedRevision {
-            return (store, revision)
+    private func ensureLoaded() throws -> (store: KMInMemoryStore, revision: Int, revisionToken: String) {
+        if let store = cachedStore, let revision = cachedRevision, let token = cachedRevisionToken {
+            return (store, revision, token)
         }
         let readContext = ModelContext(container)
-        let snapshot = try Self.readSnapshot(in: readContext)
-        let store = snapshot.toInMemoryStore()
+        let readResult = try Self.readSnapshotState(in: readContext)
+        let store = readResult.snapshot.toInMemoryStore()
         cachedStore = store
-        cachedRevision = snapshot.revision
-        return (store, snapshot.revision)
-    }
-
-    private static func computeExplicitDeletions(
-        from base: KMLegacySnapshot,
-        to next: KMLegacySnapshot
-    ) -> ExplicitDeletionSet {
-        ExplicitDeletionSet(
-            accounts: Set(base.accounts.map(\.id)).subtracting(next.accounts.map(\.id)),
-            groups: Set(base.groups.map(\.id)).subtracting(next.groups.map(\.id)),
-            categories: Set(base.categories.map(\.id)).subtracting(next.categories.map(\.id)),
-            payees: Set(base.payees.map(\.id)).subtracting(next.payees.map(\.id)),
-            transactions: Set(base.transactions.map(\.id)).subtracting(next.transactions.map(\.id)),
-            receipts: Set(base.receipts.map(\.id)).subtracting(next.receipts.map(\.id)),
-            receiptDrafts: Set(base.receiptDrafts.keys).subtracting(next.receiptDrafts.keys),
-            imports: Set(base.imports.map(\.id)).subtracting(next.imports.map(\.id)),
-            statements: Set(base.statements.map(\.id)).subtracting(next.statements.map(\.id)),
-            runs: Set(base.runs.map(\.id)).subtracting(next.runs.map(\.id)),
-            resolutions: Set(base.resolutions.map(\.id)).subtracting(next.resolutions.map(\.id)),
-            suspected: Set(base.suspected.map(\.statementId)).subtracting(next.suspected.map(\.statementId)),
-            recurring: Set(base.recurring.map(\.id)).subtracting(next.recurring.map(\.id)),
-            payroll: Set(base.payroll.map(\.id)).subtracting(next.payroll.map(\.id)),
-            rules: Set(base.rules.map(\.id)).subtracting(next.rules.map(\.id)),
-            ruleOverrides: Set(base.ruleOverrides.map { "\($0.targetType.rawValue):\($0.normalizedName)" })
-                .subtracting(next.ruleOverrides.map { "\($0.targetType.rawValue):\($0.normalizedName)" })
-        )
+        cachedRevision = readResult.snapshot.revision
+        cachedRevisionToken = readResult.revisionToken
+        cachedHadDuplicateRows = readResult.hadDuplicateRows
+        return (store, readResult.snapshot.revision, readResult.revisionToken)
     }
 
     private func commitWorkingCopy(
         _ working: KMInMemoryStore,
         base: KMInMemoryStore,
-        currentRevision: Int
+        currentRevision: Int,
+        currentRevisionToken: String
     ) throws -> Int {
         guard currentRevision < Int.max else { throw KMDataError.invalidData("端末DBの世代番号が上限です。") }
         let nextRevision = currentRevision + 1
+        let nextRevisionToken = UUID().uuidString
 
         let baseSnapshot = KMLegacySnapshot(
             from: base,
@@ -1546,47 +1720,95 @@ import SwiftData
             revision: nextRevision,
             sourceUserVersion: 4
         )
-        let explicitDeletions = Self.computeExplicitDeletions(from: baseSnapshot, to: nextSnapshot)
+        let delta = Self.computeDelta(from: baseSnapshot, to: nextSnapshot)
 
         let retainedArtifacts = working.artifactIds
             .union(working.pendingArtifacts.map(\.metadata.id))
             .union(working.imageValues.keys)
         let deletedArtifactIds = base.artifactIds.subtracting(retainedArtifacts)
+        let hasArtifactChanges = !working.pendingArtifacts.isEmpty || !deletedArtifactIds.isEmpty
+        let needsDuplicateConsolidation = cachedHadDuplicateRows
+
+        guard delta.hasAnyChanges || hasArtifactChanges || needsDuplicateConsolidation else {
+            return currentRevision
+        }
 
         do {
             try Self.withTransactionContext(in: container, beforeSave: beforeCommitSaveForTesting) { context in
-                try Self.applySnapshotDiff(
-                    nextSnapshot,
-                    legacyProfileId: storageState.legacyProfileId,
+                guard let diskState = try KMStorageState.load(from: baseDirectory),
+                      diskState.swiftDataStoreId == activeStoreId else {
+                    throw KMDataError.staleProfile
+                }
+
+                // Verify revision and revisionToken BEFORE mutating any record.
+                let metas = try context.fetch(FetchDescriptor<SDHouseholdMeta>())
+                guard !metas.isEmpty else {
+                    throw KMDataError.invalidData("SwiftDataストアのメタ情報が欠けています。")
+                }
+                let sortedMetas = metas.sorted(by: Self.isPreferredHouseholdMeta)
+                let diskMeta = sortedMetas[0]
+                guard diskMeta.revision == currentRevision else {
+                    throw KMDataError.staleRevision
+                }
+                if !currentRevisionToken.isEmpty,
+                   !diskMeta.revisionToken.isEmpty,
+                   diskMeta.revisionToken != currentRevisionToken {
+                    throw KMDataError.staleRevision
+                }
+
+                let now = Date()
+                // Merge any duplicate SDHouseholdMeta rows before deleting redundant copies.
+                for loser in sortedMetas.dropFirst() {
+                    Self.mergeHouseholdMeta(winner: diskMeta, loser: loser)
+                    context.delete(loser)
+                }
+
+                try Self.applyDelta(
+                    delta,
+                    artifactUpserts: working.pendingArtifacts,
+                    artifactDeletions: deletedArtifactIds,
                     in: context,
-                    deletionScope: .explicit(explicitDeletions),
-                    artifactSync: .incremental(
-                        upserts: working.pendingArtifacts,
-                        explicitDeletions: deletedArtifactIds
-                    ),
-                    provenanceSync: .preserveExisting
+                    now: now
                 )
+
+                if needsDuplicateConsolidation {
+                    try Self.consolidateDuplicates(in: context, canonicalBudgetId: diskMeta.budgetId, now: now)
+                }
+
+                if delta.hasSyncChanges || hasArtifactChanges || needsDuplicateConsolidation {
+                    diskMeta.revision = nextRevision
+                    diskMeta.revisionToken = nextRevisionToken
+                    diskMeta.schemaVersion = max(diskMeta.schemaVersion, 4)
+                    if let lid = storageState.legacyProfileId, diskMeta.legacyProfileId == nil {
+                        diskMeta.legacyProfileId = lid.uuidString
+                    }
+                    diskMeta.updatedAt = now
+                }
             }
         } catch {
             discardCache()
             throw error
         }
 
+        let committedRevision = (delta.hasSyncChanges || hasArtifactChanges || needsDuplicateConsolidation) ? nextRevision : currentRevision
+        let committedToken = (delta.hasSyncChanges || hasArtifactChanges || needsDuplicateConsolidation) ? nextRevisionToken : currentRevisionToken
         working.artifactIds = retainedArtifacts
         working.pendingArtifacts = []
         working.imageValues = [:]
         cachedStore = working
-        cachedRevision = nextRevision
-        return nextRevision
+        cachedRevision = committedRevision
+        cachedRevisionToken = committedToken
+        cachedHadDuplicateRows = false
+        return committedRevision
     }
 
     private func access<T>(_ writing: Bool = false, _ action: (KMInMemoryStore) async throws -> T) async throws -> T {
         try await serialized {
-            let (base, revision) = try ensureLoaded()
+            let (base, revision, token) = try ensureLoaded()
             let working = base.operationCopy()
             let value = try await action(working)
             if writing {
-                _ = try commitWorkingCopy(working, base: base, currentRevision: revision)
+                _ = try commitWorkingCopy(working, base: base, currentRevision: revision, currentRevisionToken: token)
             }
             return value
         }
@@ -1631,7 +1853,11 @@ import SwiftData
             let encoder = KMJSON.encoder()
 
             let deviceRows = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>())
-            if let device = deviceRows.first {
+            let sortedDevices = deviceRows.sorted { $0.updatedAt > $1.updatedAt }
+            if let device = sortedDevices.first {
+                for loser in sortedDevices.dropFirst() {
+                    context.delete(loser)
+                }
                 var changed = false
                 changed = assignIfChanged(&device.themeRaw, to: theme.rawValue) || changed
                 changed = assignIfChanged(&device.receiptMaskingEnabled, to: receiptMaskingEnabled) || changed
@@ -1648,7 +1874,12 @@ import SwiftData
             }
 
             let singletons = try context.fetch(FetchDescriptor<SDSingletonState>())
-            if let settingsRow = singletons.first(where: { $0.key == "settings" }) {
+            let settingsRows = singletons.filter { $0.key == "settings" }.sorted { $0.updatedAt > $1.updatedAt }
+            if let settingsRow = settingsRows.first {
+                for loser in settingsRows.dropFirst() {
+                    try Self.mergeSingletonRow(winner: settingsRow, loser: loser, decoder: decoder, encoder: encoder)
+                    context.delete(loser)
+                }
                 var decoded = try decoder.decode(KMAppSettings.self, from: settingsRow.payloadJSON)
                 if decoded.theme != theme || decoded.receiptMaskingEnabled != receiptMaskingEnabled {
                     decoded.theme = theme
@@ -1688,12 +1919,13 @@ import SwiftData
             let output = FileManager.default.temporaryDirectory.appendingPathComponent("KakeiMatch-\(UUID().uuidString).kmib")
             try archive.write(to: output, options: .atomic)
 
-            // Record lastExportAt in SwiftData.
+            // Record lastExportAt in SwiftData from a fresh baseline (never from a stale pre-export cache).
             do {
-                let (base, revision) = try ensureLoaded()
+                discardCache()
+                let (base, revision, token) = try ensureLoaded()
                 let working = base.operationCopy()
                 working.settingsValue.lastExportAt = timestamp
-                _ = try commitWorkingCopy(working, base: base, currentRevision: revision)
+                _ = try commitWorkingCopy(working, base: base, currentRevision: revision, currentRevisionToken: token)
             } catch {
                 try? FileManager.default.removeItem(at: output)
                 throw error
@@ -1830,13 +2062,14 @@ import SwiftData
     func originalArtifact(id: String) throws -> Data? {
         let context = ModelContext(container)
         let descriptor = FetchDescriptor<SDArtifact>(predicate: #Predicate { $0.recordId == id })
-        return try context.fetch(descriptor).first?.payload
+        let rows = try context.fetch(descriptor)
+        return rows.sorted(by: Self.isPreferredArtifact).first?.payload
     }
 
     func detectReconciledImportImpact() async -> KMReconciledImportImpact? {
         do {
             return try await serialized {
-                let (store, revision) = try ensureLoaded()
+                let (store, revision, _) = try ensureLoaded()
                 if let cached = cachedReconciledImpact, cached.storeId == activeStoreId, cached.revision == revision {
                     return cached.impact
                 }
@@ -1983,11 +2216,11 @@ import SwiftData
     @discardableResult
     func runRecurring(through: KMDate, at timestamp: Date) async throws -> KMRecurringRunResult {
         try await serialized {
-            let (base, revision) = try ensureLoaded()
+            let (base, revision, token) = try ensureLoaded()
             let working = base.operationCopy()
             let result = try await working.runRecurringCollectingFailures(through: through, at: timestamp)
             guard result.changed else { return result }
-            _ = try commitWorkingCopy(working, base: base, currentRevision: revision)
+            _ = try commitWorkingCopy(working, base: base, currentRevision: revision, currentRevisionToken: token)
             return result
         }
     }
@@ -2007,4 +2240,1844 @@ import SwiftData
     func resetCategoryRuleOverrides() async throws { try await access(true) { try await $0.resetCategoryRuleOverrides() } }
     func settings() async throws -> KMAppSettings { try await access { try await $0.settings() } }
     func saveSettings(_ settings: KMAppSettings) async throws { try await access(true) { try await $0.saveSettings(settings) } }
+}
+
+
+// MARK: - Delta Sync & Lossless Duplicate Merge Helpers
+
+private extension KMSwiftDataStore {
+    struct ReceiptDraftEntry: Equatable {
+        let key: String
+        let value: KMLocalRecord<KMReceiptDraft>
+    }
+
+    struct CollectionDelta<Element> {
+        struct Item {
+            let key: String
+            let ordinal: Int
+            let value: Element
+            let isNew: Bool
+        }
+
+        var upserts: [Item] = []
+        var deletions: Set<String> = []
+
+        var isEmpty: Bool { upserts.isEmpty && deletions.isEmpty }
+    }
+
+    struct KMStoreDelta {
+        var accounts = CollectionDelta<KMAccount>()
+        var groups = CollectionDelta<KMCategoryGroup>()
+        var categories = CollectionDelta<KMCategory>()
+        var payees = CollectionDelta<KMPayee>()
+        var transactions = CollectionDelta<KMTransaction>()
+        var receipts = CollectionDelta<KMReceipt>()
+        var receiptDrafts = CollectionDelta<KMLocalRecord<KMReceiptDraft>>()
+        var imports = CollectionDelta<KMLocalRecord<KMStatementImport>>()
+        var statements = CollectionDelta<KMStatementTransaction>()
+        var runs = CollectionDelta<KMReconciliationRun>()
+        var resolutions = CollectionDelta<KMReconciliationResolution>()
+        var suspected = CollectionDelta<KMSuspectedStatement>()
+        var recurring = CollectionDelta<KMRecurringTransaction>()
+        var payroll = CollectionDelta<KMPayrollRecord>()
+        var rules = CollectionDelta<KMCategoryLearningRule>()
+        var ruleOverrides = CollectionDelta<KMCategoryRuleOverride>()
+
+        var serviceState: KMServiceState?
+        var ledgerWriteState: KMLedgerWriteState?
+        var masterWriteState: KMMasterWriteState?
+        var settings: KMAppSettings?
+        var monthlySettings: KMMonthlyBudgetSettings?
+        var nativeBudgets: [String: [String: Int]]?
+        var deviceSettings: KMAppSettings?
+
+        var hasSyncChanges: Bool {
+            !accounts.isEmpty
+                || !groups.isEmpty
+                || !categories.isEmpty
+                || !payees.isEmpty
+                || !transactions.isEmpty
+                || !receipts.isEmpty
+                || !receiptDrafts.isEmpty
+                || !imports.isEmpty
+                || !statements.isEmpty
+                || !runs.isEmpty
+                || !resolutions.isEmpty
+                || !suspected.isEmpty
+                || !recurring.isEmpty
+                || !payroll.isEmpty
+                || !rules.isEmpty
+                || !ruleOverrides.isEmpty
+                || serviceState != nil
+                || ledgerWriteState != nil
+                || masterWriteState != nil
+                || settings != nil
+                || monthlySettings != nil
+                || nativeBudgets != nil
+        }
+
+        var hasAnyChanges: Bool {
+            hasSyncChanges || deviceSettings != nil
+        }
+    }
+
+    static func computeCollectionDelta<Element: Equatable>(
+        from base: [Element],
+        to next: [Element],
+        key: (Element) -> String,
+        trackOrdinal: Bool
+    ) -> CollectionDelta<Element> {
+        var baseByKey: [String: (ordinal: Int, value: Element)] = [:]
+        baseByKey.reserveCapacity(base.count)
+        for (index, item) in base.enumerated() {
+            let k = key(item)
+            if baseByKey[k] == nil {
+                baseByKey[k] = (index, item)
+            }
+        }
+
+        var delta = CollectionDelta<Element>()
+        var seenNextKeys = Set<String>()
+        seenNextKeys.reserveCapacity(next.count)
+
+        for (index, item) in next.enumerated() {
+            let k = key(item)
+            guard seenNextKeys.insert(k).inserted else { continue }
+            if let prev = baseByKey.removeValue(forKey: k) {
+                let ordinalChanged = trackOrdinal && prev.ordinal != index
+                if prev.value != item || ordinalChanged {
+                    delta.upserts.append(.init(key: k, ordinal: index, value: item, isNew: false))
+                }
+            } else {
+                delta.upserts.append(.init(key: k, ordinal: index, value: item, isNew: true))
+            }
+        }
+
+        if !baseByKey.isEmpty {
+            delta.deletions = Set(baseByKey.keys)
+        }
+        return delta
+    }
+
+    static func computeDelta(from base: KMLegacySnapshot, to next: KMLegacySnapshot) -> KMStoreDelta {
+        var delta = KMStoreDelta()
+        delta.accounts = computeCollectionDelta(from: base.accounts, to: next.accounts, key: \.id, trackOrdinal: false)
+        // Category groups and categories have explicit user-controlled ordering.
+        delta.groups = computeCollectionDelta(from: base.groups, to: next.groups, key: \.id, trackOrdinal: true)
+        delta.categories = computeCollectionDelta(from: base.categories, to: next.categories, key: \.id, trackOrdinal: true)
+        delta.payees = computeCollectionDelta(from: base.payees, to: next.payees, key: \.id, trackOrdinal: false)
+        delta.transactions = computeCollectionDelta(from: base.transactions, to: next.transactions, key: \.id, trackOrdinal: false)
+        delta.receipts = computeCollectionDelta(from: base.receipts, to: next.receipts, key: \.id, trackOrdinal: false)
+
+        let baseDrafts = base.receiptDrafts.sorted { $0.key < $1.key }.map { ReceiptDraftEntry(key: $0.key, value: $0.value) }
+        let nextDrafts = next.receiptDrafts.sorted { $0.key < $1.key }.map { ReceiptDraftEntry(key: $0.key, value: $0.value) }
+        let draftPairDelta = computeCollectionDelta(from: baseDrafts, to: nextDrafts, key: \.key, trackOrdinal: false)
+        delta.receiptDrafts = CollectionDelta(
+            upserts: draftPairDelta.upserts.map { .init(key: $0.key, ordinal: $0.ordinal, value: $0.value.value, isNew: $0.isNew) },
+            deletions: draftPairDelta.deletions
+        )
+
+        delta.imports = computeCollectionDelta(from: base.imports, to: next.imports, key: \.id, trackOrdinal: false)
+        delta.statements = computeCollectionDelta(from: base.statements, to: next.statements, key: \.id, trackOrdinal: false)
+        delta.runs = computeCollectionDelta(from: base.runs, to: next.runs, key: \.runId, trackOrdinal: false)
+        delta.resolutions = computeCollectionDelta(from: base.resolutions, to: next.resolutions, key: \.id, trackOrdinal: false)
+        delta.suspected = computeCollectionDelta(from: base.suspected, to: next.suspected, key: \.statementId, trackOrdinal: false)
+        delta.recurring = computeCollectionDelta(from: base.recurring, to: next.recurring, key: \.id, trackOrdinal: false)
+        delta.payroll = computeCollectionDelta(from: base.payroll, to: next.payroll, key: \.id, trackOrdinal: false)
+        delta.rules = computeCollectionDelta(from: base.rules, to: next.rules, key: \.id, trackOrdinal: false)
+        delta.ruleOverrides = computeCollectionDelta(
+            from: base.ruleOverrides,
+            to: next.ruleOverrides,
+            key: { "\($0.targetType.rawValue):\($0.normalizedName)" },
+            trackOrdinal: false
+        )
+
+        if base.serviceState != next.serviceState {
+            delta.serviceState = next.serviceState
+        }
+        if base.ledgerWriteState != next.ledgerWriteState {
+            delta.ledgerWriteState = next.ledgerWriteState
+        }
+        if base.masterWriteState != next.masterWriteState {
+            delta.masterWriteState = next.masterWriteState
+        }
+        if base.settings != next.settings {
+            delta.settings = next.settings
+        }
+        if base.monthlySettings != next.monthlySettings {
+            delta.monthlySettings = next.monthlySettings
+        }
+        if base.nativeBudgets != next.nativeBudgets {
+            delta.nativeBudgets = next.nativeBudgets
+        }
+        if base.settings.theme != next.settings.theme || base.settings.receiptMaskingEnabled != next.settings.receiptMaskingEnabled {
+            delta.deviceSettings = next.settings
+        }
+        return delta
+    }
+
+    static func applyDelta(
+        _ delta: KMStoreDelta,
+        artifactUpserts: [KMBackupArtifact],
+        artifactDeletions: Set<String>,
+        in context: ModelContext,
+        now: Date
+    ) throws {
+        let encoder = KMJSON.encoder()
+        let decoder = KMJSON.decoder()
+
+        // 1. SDAccount
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.accounts,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeAccountDomain(try Self.decodeAccount(winner), try Self.decodeAccount(loser))
+                Self.applyAccountDomain(merged, to: winner, now: now)
+            },
+            makeModel: { item in
+                let account = item.value
+                return SDAccount(
+                    recordId: account.id,
+                    ordinal: item.ordinal,
+                    name: account.name,
+                    closed: account.closed,
+                    accountTypeRaw: account.accountType.rawValue,
+                    balanceYen: account.balanceYen,
+                    statementProviderRaw: account.statementProvider?.rawValue,
+                    offbudget: account.offbudget,
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, item in
+                Self.applyAccountDomain(item.value, to: row, now: now)
+            }
+        )
+
+        // 2. SDCategoryGroup
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.groups,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeCategoryGroupDomain(
+                    try Self.decodeCategoryGroup(winner, decoder: decoder),
+                    try Self.decodeCategoryGroup(loser, decoder: decoder)
+                )
+                try Self.applyCategoryGroupDomain(merged, ordinal: nil, to: winner, encoder: encoder, now: now)
+            },
+            makeModel: { item in
+                let group = item.value
+                return SDCategoryGroup(
+                    recordId: group.id,
+                    ordinal: item.ordinal,
+                    name: group.name,
+                    isIncome: group.isIncome,
+                    hidden: group.hidden,
+                    categoryIdsJSON: try encoder.encode(group.categoryIds),
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyCategoryGroupDomain(item.value, ordinal: item.ordinal, to: row, encoder: encoder, now: now)
+            }
+        )
+
+        // 3. SDCategory
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.categories,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeCategoryDomain(try Self.decodeCategory(winner), try Self.decodeCategory(loser))
+                Self.applyCategoryDomain(merged, ordinal: nil, to: winner, now: now)
+            },
+            makeModel: { item in
+                let category = item.value
+                return SDCategory(
+                    recordId: category.id,
+                    ordinal: item.ordinal,
+                    name: category.name,
+                    isIncome: category.isIncome,
+                    hidden: category.hidden,
+                    groupName: category.groupName,
+                    groupId: category.groupId,
+                    toneRaw: category.tone?.rawValue,
+                    usageCount: category.usageCount,
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, item in
+                Self.applyCategoryDomain(item.value, ordinal: item.ordinal, to: row, now: now)
+            }
+        )
+
+        // 4. SDPayee
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.payees,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                var changed = false
+                if winner.name.isEmpty && !loser.name.isEmpty {
+                    winner.name = loser.name
+                    changed = true
+                }
+                if winner.transferAccountId == nil, let tid = loser.transferAccountId {
+                    winner.transferAccountId = tid
+                    changed = true
+                }
+                if changed { winner.updatedAt = now }
+            },
+            makeModel: { item in
+                let payee = item.value
+                return SDPayee(
+                    recordId: payee.id,
+                    ordinal: item.ordinal,
+                    name: payee.name,
+                    transferAccountId: payee.transferAccountId,
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, item in
+                let payee = item.value
+                var changed = false
+                changed = assignIfChanged(&row.name, to: payee.name) || changed
+                changed = assignIfChanged(&row.transferAccountId, to: payee.transferAccountId) || changed
+                if changed { row.updatedAt = now }
+            }
+        )
+
+        // 5. SDTransaction
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.transactions,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                guard loser.deletedAt == nil else { return }
+                let merged = Self.mergeTransactionDomain(
+                    try Self.decodeTransaction(winner, decoder: decoder),
+                    try Self.decodeTransaction(loser, decoder: decoder)
+                )
+                try Self.applyTransactionDomain(merged, to: winner, encoder: encoder, now: now)
+            },
+            makeModel: { item in
+                let tx = item.value
+                let splitsJSON = try tx.splits.map { try encoder.encode($0) }
+                return SDTransaction(
+                    recordId: tx.id,
+                    ordinal: item.ordinal,
+                    date: tx.date.rawValue,
+                    amountYen: tx.amountYen,
+                    kindRaw: tx.kind.rawValue,
+                    payeeName: tx.payeeName,
+                    categoryName: tx.categoryName,
+                    accountId: tx.accountId,
+                    cleared: tx.cleared,
+                    excludedFromSpending: tx.excludedFromSpending,
+                    categoryId: tx.categoryId,
+                    memo: tx.memo,
+                    importedId: tx.importedId,
+                    isSplit: tx.isSplit,
+                    transferAccountId: tx.transferAccountId,
+                    transferId: tx.transferId,
+                    splitsJSON: splitsJSON,
+                    reconciled: tx.reconciled,
+                    payeeId: tx.payeeId,
+                    updatedAt: now,
+                    deletedAt: nil
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyTransactionDomain(item.value, to: row, encoder: encoder, now: now)
+            }
+        )
+
+        // 6. SDReceipt
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.receipts,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeReceiptDomain(
+                    try decoder.decode(KMReceipt.self, from: winner.payloadJSON),
+                    try decoder.decode(KMReceipt.self, from: loser.payloadJSON)
+                )
+                try Self.applyReceiptDomain(merged, to: winner, encoder: encoder)
+            },
+            makeModel: { item in
+                let receipt = item.value
+                return SDReceipt(
+                    recordId: receipt.id,
+                    ordinal: item.ordinal,
+                    createdAt: receipt.createdAt,
+                    updatedAt: receipt.updatedAt,
+                    registrationStatusRaw: receipt.registration.status.rawValue,
+                    actualTransactionId: receipt.registration.actualTransactionId,
+                    imageBlobId: receipt.image?.blobId,
+                    payloadJSON: try encoder.encode(receipt)
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyReceiptDomain(item.value, to: row, encoder: encoder)
+            }
+        )
+
+        // 7. SDReceiptDraft
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.receiptDrafts,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeReceiptDraftDomain(
+                    try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: winner.payloadJSON),
+                    try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: loser.payloadJSON)
+                )
+                try Self.applyReceiptDraftDomain(merged, to: winner, encoder: encoder)
+            },
+            makeModel: { item in
+                let draft = item.value
+                return SDReceiptDraft(
+                    recordId: item.key,
+                    ordinal: item.ordinal,
+                    kindRaw: draft.kind.rawValue,
+                    updatedAt: draft.updatedAt,
+                    payloadJSON: try encoder.encode(draft)
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyReceiptDraftDomain(item.value, to: row, encoder: encoder)
+            }
+        )
+
+        // 8. SDStatementImport
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.imports,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeStatementImportDomain(
+                    try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: winner.payloadJSON),
+                    try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: loser.payloadJSON)
+                )
+                try Self.applyStatementImportDomain(merged, to: winner, encoder: encoder)
+            },
+            makeModel: { item in
+                let rec = item.value
+                return SDStatementImport(
+                    recordId: rec.id,
+                    ordinal: item.ordinal,
+                    kindRaw: rec.kind.rawValue,
+                    providerRaw: rec.value.provider.rawValue,
+                    updatedAt: rec.updatedAt,
+                    payloadJSON: try encoder.encode(rec)
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyStatementImportDomain(item.value, to: row, encoder: encoder)
+            }
+        )
+
+        // 9. SDStatementTransaction
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.statements,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeStatementTransactionDomain(
+                    try decoder.decode(KMStatementTransaction.self, from: winner.payloadJSON),
+                    try decoder.decode(KMStatementTransaction.self, from: loser.payloadJSON)
+                )
+                try Self.applyStatementTransactionDomain(merged, to: winner, encoder: encoder, now: now)
+            },
+            makeModel: { item in
+                let stmt = item.value
+                return SDStatementTransaction(
+                    recordId: stmt.id,
+                    ordinal: item.ordinal,
+                    importId: stmt.importId,
+                    providerRaw: stmt.provider.rawValue,
+                    usedDate: stmt.usedDate.rawValue,
+                    amountYen: stmt.amountYen,
+                    merchant: stmt.merchant,
+                    payloadJSON: try encoder.encode(stmt),
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyStatementTransactionDomain(item.value, to: row, encoder: encoder, now: now)
+            }
+        )
+
+        // 10. SDReconciliationRun
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.runs,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.completedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeReconciliationRunDomain(
+                    try decoder.decode(KMReconciliationRun.self, from: winner.payloadJSON),
+                    try decoder.decode(KMReconciliationRun.self, from: loser.payloadJSON)
+                )
+                try Self.applyReconciliationRunDomain(merged, to: winner, encoder: encoder)
+            },
+            makeModel: { item in
+                let run = item.value
+                return SDReconciliationRun(
+                    recordId: run.runId,
+                    ordinal: item.ordinal,
+                    createdAt: run.createdAt,
+                    completedAt: run.completedAt,
+                    payloadJSON: try encoder.encode(run)
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyReconciliationRunDomain(item.value, to: row, encoder: encoder)
+            }
+        )
+
+        // 11. SDReconciliationResolution
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.resolutions,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeReconciliationResolutionDomain(
+                    try decoder.decode(KMReconciliationResolution.self, from: winner.payloadJSON),
+                    try decoder.decode(KMReconciliationResolution.self, from: loser.payloadJSON)
+                )
+                try Self.applyReconciliationResolutionDomain(merged, to: winner, encoder: encoder)
+            },
+            makeModel: { item in
+                let res = item.value
+                return SDReconciliationResolution(
+                    recordId: res.id,
+                    ordinal: item.ordinal,
+                    runId: res.runId,
+                    statementId: res.statementId,
+                    statusRaw: res.status.rawValue,
+                    createdAt: res.createdAt,
+                    updatedAt: res.updatedAt,
+                    payloadJSON: try encoder.encode(res)
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyReconciliationResolutionDomain(item.value, to: row, encoder: encoder)
+            }
+        )
+
+        // 12. SDSuspectedStatement
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.suspected,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.markedAt,
+            mergeDuplicate: { winner, loser in
+                if loser.markedAt > winner.markedAt {
+                    winner.markedAt = loser.markedAt
+                }
+            },
+            makeModel: { item in
+                let suspected = item.value
+                return SDSuspectedStatement(
+                    recordId: suspected.statementId,
+                    ordinal: item.ordinal,
+                    statementId: suspected.statementId,
+                    markedAt: suspected.markedAt
+                )
+            },
+            updateIfChanged: { row, item in
+                let suspected = item.value
+                assignIfChanged(&row.statementId, to: suspected.statementId)
+                assignIfChanged(&row.markedAt, to: suspected.markedAt)
+            }
+        )
+
+        // 13. SDRecurringTransaction
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.recurring,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeRecurringDomain(
+                    try decoder.decode(KMRecurringTransaction.self, from: winner.payloadJSON),
+                    try decoder.decode(KMRecurringTransaction.self, from: loser.payloadJSON)
+                )
+                try Self.applyRecurringDomain(merged, to: winner, encoder: encoder, now: now)
+            },
+            makeModel: { item in
+                let rec = item.value
+                return SDRecurringTransaction(
+                    recordId: rec.id,
+                    ordinal: item.ordinal,
+                    name: rec.name,
+                    kindRaw: rec.kind.rawValue,
+                    amountYen: rec.amountYen,
+                    categoryId: rec.categoryId,
+                    accountId: rec.accountId,
+                    payloadJSON: try encoder.encode(rec),
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyRecurringDomain(item.value, to: row, encoder: encoder, now: now)
+            }
+        )
+
+        // 14. SDPayrollRecord
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.payroll,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergePayrollDomain(
+                    try decoder.decode(KMPayrollRecord.self, from: winner.payloadJSON),
+                    try decoder.decode(KMPayrollRecord.self, from: loser.payloadJSON)
+                )
+                try Self.applyPayrollDomain(merged, to: winner, encoder: encoder)
+            },
+            makeModel: { item in
+                let pay = item.value
+                return SDPayrollRecord(
+                    recordId: pay.id,
+                    ordinal: item.ordinal,
+                    actualTransactionId: pay.actualTransactionId,
+                    statusRaw: pay.status.rawValue,
+                    createdAt: pay.createdAt,
+                    updatedAt: pay.updatedAt,
+                    payloadJSON: try encoder.encode(pay)
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyPayrollDomain(item.value, to: row, encoder: encoder)
+            }
+        )
+
+        // 15. SDCategoryLearningRule
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.rules,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeCategoryLearningRuleDomain(
+                    try decoder.decode(KMCategoryLearningRule.self, from: winner.payloadJSON),
+                    try decoder.decode(KMCategoryLearningRule.self, from: loser.payloadJSON)
+                )
+                try Self.applyCategoryLearningRuleDomain(merged, to: winner, encoder: encoder, now: now)
+            },
+            makeModel: { item in
+                let rule = item.value
+                return SDCategoryLearningRule(
+                    recordId: rule.id,
+                    ordinal: item.ordinal,
+                    targetTypeRaw: rule.targetType.rawValue,
+                    normalizedName: rule.normalizedName,
+                    categoryId: rule.categoryId,
+                    payloadJSON: try encoder.encode(rule),
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyCategoryLearningRuleDomain(item.value, to: row, encoder: encoder, now: now)
+            }
+        )
+
+        // 16. SDCategoryRuleOverride
+        try syncDeltaCollection(
+            in: context,
+            delta: delta.ruleOverrides,
+            modelKey: \.recordId,
+            modelUpdatedAt: \.updatedAt,
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeCategoryRuleOverrideDomain(
+                    try decoder.decode(KMCategoryRuleOverride.self, from: winner.payloadJSON),
+                    try decoder.decode(KMCategoryRuleOverride.self, from: loser.payloadJSON)
+                )
+                try Self.applyCategoryRuleOverrideDomain(merged, to: winner, encoder: encoder, now: now)
+            },
+            makeModel: { item in
+                let override = item.value
+                return SDCategoryRuleOverride(
+                    recordId: item.key,
+                    ordinal: item.ordinal,
+                    targetTypeRaw: override.targetType.rawValue,
+                    normalizedName: override.normalizedName,
+                    payloadJSON: try encoder.encode(override),
+                    updatedAt: now
+                )
+            },
+            updateIfChanged: { row, item in
+                try Self.applyCategoryRuleOverrideDomain(item.value, to: row, encoder: encoder, now: now)
+            }
+        )
+
+        // 17. SDSingletonState (only keys that actually changed in this operation)
+        var singletonUpdates: [(String, Data)] = []
+        if let v = delta.serviceState { singletonUpdates.append(("service-state", try encoder.encode(v))) }
+        if let v = delta.ledgerWriteState { singletonUpdates.append(("ledger-writes", try encoder.encode(v))) }
+        if let v = delta.masterWriteState { singletonUpdates.append(("master-writes", try encoder.encode(v))) }
+        if let v = delta.settings { singletonUpdates.append(("settings", try encoder.encode(v))) }
+        if let v = delta.monthlySettings { singletonUpdates.append(("monthly-settings", try encoder.encode(v))) }
+        if let v = delta.nativeBudgets { singletonUpdates.append(("native-budgets", try encoder.encode(v))) }
+        if !singletonUpdates.isEmpty {
+            try syncCollection(
+                in: context,
+                targets: singletonUpdates,
+                deletionPolicy: .removeExplicit([]),
+                modelKey: \.key,
+                targetKey: { $0.0 },
+                modelUpdatedAt: \.updatedAt,
+                mergeDuplicate: { winner, loser in
+                    try Self.mergeSingletonRow(winner: winner, loser: loser, decoder: decoder, encoder: encoder)
+                },
+                makeModel: { key, payload in
+                    SDSingletonState(key: key, payloadJSON: payload, updatedAt: now)
+                },
+                updateIfChanged: { row, entry in
+                    if assignIfChanged(&row.payloadJSON, to: entry.1) {
+                        row.updatedAt = now
+                    }
+                }
+            )
+        }
+
+        // 18. SDArtifact (incremental only)
+        if !artifactUpserts.isEmpty || !artifactDeletions.isEmpty {
+            try syncCollection(
+                in: context,
+                targets: artifactUpserts,
+                deletionPolicy: .removeExplicit(artifactDeletions),
+                modelKey: \.recordId,
+                targetKey: \.metadata.id,
+                modelUpdatedAt: \.createdAt,
+                isPreferred: Self.isPreferredArtifact,
+                makeModel: { artifact in
+                    SDArtifact(
+                        recordId: artifact.metadata.id,
+                        ownerKind: artifact.metadata.ownerKind,
+                        ownerId: artifact.metadata.ownerId,
+                        contentType: artifact.metadata.contentType,
+                        createdAt: artifact.metadata.createdAt,
+                        metadataJSON: try encoder.encode(artifact.metadata),
+                        payload: artifact.data,
+                        sha256: KMMigrationVerifier.sha256Hex(artifact.data)
+                    )
+                },
+                updateIfChanged: { row, artifact in
+                    let metadataJSON = try encoder.encode(artifact.metadata)
+                    let digest = KMMigrationVerifier.sha256Hex(artifact.data)
+                    assignIfChanged(&row.ownerKind, to: artifact.metadata.ownerKind)
+                    assignIfChanged(&row.ownerId, to: artifact.metadata.ownerId)
+                    assignIfChanged(&row.contentType, to: artifact.metadata.contentType)
+                    assignIfChanged(&row.createdAt, to: artifact.metadata.createdAt)
+                    assignIfChanged(&row.metadataJSON, to: metadataJSON)
+                    if row.sha256 != digest {
+                        row.payload = artifact.data
+                        row.sha256 = digest
+                    }
+                }
+            )
+        }
+
+        // 19. SDLocalDeviceSettings (only if theme or receiptMaskingEnabled changed)
+        if let deviceSettings = delta.deviceSettings {
+            try syncCollection(
+                in: context,
+                targets: [deviceSettings],
+                deletionPolicy: .removeUnlisted,
+                modelKey: \.recordId,
+                targetKey: { _ in "device" },
+                modelUpdatedAt: \.updatedAt,
+                makeModel: { settings in
+                    SDLocalDeviceSettings(
+                        recordId: "device",
+                        themeRaw: settings.theme.rawValue,
+                        receiptMaskingEnabled: settings.receiptMaskingEnabled,
+                        updatedAt: now
+                    )
+                },
+                updateIfChanged: { row, settings in
+                    var changed = false
+                    changed = assignIfChanged(&row.themeRaw, to: settings.theme.rawValue) || changed
+                    changed = assignIfChanged(&row.receiptMaskingEnabled, to: settings.receiptMaskingEnabled) || changed
+                    if changed { row.updatedAt = now }
+                }
+            )
+        }
+    }
+
+    /// Merges and collapses any remaining duplicate rows across all collections (called when
+    /// `readSnapshotState` observed CloudKit duplicates so untouched collections are also normalized).
+    static func consolidateDuplicates(
+        in context: ModelContext,
+        canonicalBudgetId: String,
+        now: Date
+    ) throws {
+        let encoder = KMJSON.encoder()
+        let decoder = KMJSON.decoder()
+
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDAccount>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeAccountDomain(try Self.decodeAccount(winner), try Self.decodeAccount(loser))
+                Self.applyAccountDomain(merged, to: winner, now: now)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDCategoryGroup>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeCategoryGroupDomain(
+                    try Self.decodeCategoryGroup(winner, decoder: decoder),
+                    try Self.decodeCategoryGroup(loser, decoder: decoder)
+                )
+                try Self.applyCategoryGroupDomain(merged, ordinal: nil, to: winner, encoder: encoder, now: now)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDCategory>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeCategoryDomain(try Self.decodeCategory(winner), try Self.decodeCategory(loser))
+                Self.applyCategoryDomain(merged, ordinal: nil, to: winner, now: now)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDPayee>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                var changed = false
+                if winner.name.isEmpty && !loser.name.isEmpty {
+                    winner.name = loser.name
+                    changed = true
+                }
+                if winner.transferAccountId == nil, let tid = loser.transferAccountId {
+                    winner.transferAccountId = tid
+                    changed = true
+                }
+                if changed { winner.updatedAt = now }
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDTransaction>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                if let deleted = loser.deletedAt {
+                    if let cur = winner.deletedAt {
+                        winner.deletedAt = max(cur, deleted)
+                    } else if deleted >= winner.updatedAt {
+                        winner.deletedAt = deleted
+                    }
+                    return
+                }
+                let merged = Self.mergeTransactionDomain(
+                    try Self.decodeTransaction(winner, decoder: decoder),
+                    try Self.decodeTransaction(loser, decoder: decoder)
+                )
+                try Self.applyTransactionDomain(merged, to: winner, encoder: encoder, now: now)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDReceipt>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeReceiptDomain(
+                    try decoder.decode(KMReceipt.self, from: winner.payloadJSON),
+                    try decoder.decode(KMReceipt.self, from: loser.payloadJSON)
+                )
+                try Self.applyReceiptDomain(merged, to: winner, encoder: encoder)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDReceiptDraft>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeReceiptDraftDomain(
+                    try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: winner.payloadJSON),
+                    try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: loser.payloadJSON)
+                )
+                try Self.applyReceiptDraftDomain(merged, to: winner, encoder: encoder)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDStatementImport>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeStatementImportDomain(
+                    try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: winner.payloadJSON),
+                    try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: loser.payloadJSON)
+                )
+                try Self.applyStatementImportDomain(merged, to: winner, encoder: encoder)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDStatementTransaction>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeStatementTransactionDomain(
+                    try decoder.decode(KMStatementTransaction.self, from: winner.payloadJSON),
+                    try decoder.decode(KMStatementTransaction.self, from: loser.payloadJSON)
+                )
+                try Self.applyStatementTransactionDomain(merged, to: winner, encoder: encoder, now: now)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDReconciliationRun>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.completedAt > $1.completedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeReconciliationRunDomain(
+                    try decoder.decode(KMReconciliationRun.self, from: winner.payloadJSON),
+                    try decoder.decode(KMReconciliationRun.self, from: loser.payloadJSON)
+                )
+                try Self.applyReconciliationRunDomain(merged, to: winner, encoder: encoder)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDReconciliationResolution>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeReconciliationResolutionDomain(
+                    try decoder.decode(KMReconciliationResolution.self, from: winner.payloadJSON),
+                    try decoder.decode(KMReconciliationResolution.self, from: loser.payloadJSON)
+                )
+                try Self.applyReconciliationResolutionDomain(merged, to: winner, encoder: encoder)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDSuspectedStatement>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.statementId,
+            isPreferred: { $0.markedAt > $1.markedAt },
+            mergeDuplicate: { winner, loser in
+                if loser.markedAt > winner.markedAt {
+                    winner.markedAt = loser.markedAt
+                }
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDRecurringTransaction>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeRecurringDomain(
+                    try decoder.decode(KMRecurringTransaction.self, from: winner.payloadJSON),
+                    try decoder.decode(KMRecurringTransaction.self, from: loser.payloadJSON)
+                )
+                try Self.applyRecurringDomain(merged, to: winner, encoder: encoder, now: now)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDPayrollRecord>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergePayrollDomain(
+                    try decoder.decode(KMPayrollRecord.self, from: winner.payloadJSON),
+                    try decoder.decode(KMPayrollRecord.self, from: loser.payloadJSON)
+                )
+                try Self.applyPayrollDomain(merged, to: winner, encoder: encoder)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDCategoryLearningRule>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeCategoryLearningRuleDomain(
+                    try decoder.decode(KMCategoryLearningRule.self, from: winner.payloadJSON),
+                    try decoder.decode(KMCategoryLearningRule.self, from: loser.payloadJSON)
+                )
+                try Self.applyCategoryLearningRuleDomain(merged, to: winner, encoder: encoder, now: now)
+            }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDCategoryRuleOverride>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                let merged = Self.mergeCategoryRuleOverrideDomain(
+                    try decoder.decode(KMCategoryRuleOverride.self, from: winner.payloadJSON),
+                    try decoder.decode(KMCategoryRuleOverride.self, from: loser.payloadJSON)
+                )
+                try Self.applyCategoryRuleOverrideDomain(merged, to: winner, encoder: encoder, now: now)
+            }
+        )
+        let resolvedSingletons = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDSingletonState>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.key,
+            isPreferred: { $0.updatedAt > $1.updatedAt },
+            mergeDuplicate: { winner, loser in
+                try Self.mergeSingletonRow(winner: winner, loser: loser, decoder: decoder, encoder: encoder)
+            }
+        )
+        if !canonicalBudgetId.isEmpty, let monthlyRow = resolvedSingletons["monthly-settings"] {
+            var monthly = try decoder.decode(KMMonthlyBudgetSettings.self, from: monthlyRow.payloadJSON)
+            if monthly.budgetId != canonicalBudgetId {
+                monthly.budgetId = canonicalBudgetId
+                monthlyRow.payloadJSON = try encoder.encode(monthly)
+                monthlyRow.updatedAt = now
+            }
+        }
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDArtifact>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: Self.isPreferredArtifact
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDLocalDeviceSettings>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt }
+        )
+        _ = try resolveDuplicates(
+            try context.fetch(FetchDescriptor<SDProvenance>()),
+            in: context,
+            deletionPolicy: .removeExplicit([]),
+            modelKey: \.recordId,
+            isPreferred: { $0.updatedAt > $1.updatedAt }
+        )
+    }
+
+    // MARK: - Deterministic Preference Comparators & HouseholdMeta Merge
+
+    static func isPreferredHouseholdMeta(_ lhs: SDHouseholdMeta, _ rhs: SDHouseholdMeta) -> Bool {
+        if lhs.revision != rhs.revision { return lhs.revision > rhs.revision }
+        if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+        if lhs.budgetId != rhs.budgetId { return lhs.budgetId > rhs.budgetId }
+        return lhs.revisionToken > rhs.revisionToken
+    }
+
+    static func mergeHouseholdMeta(winner: SDHouseholdMeta, loser: SDHouseholdMeta) {
+        if loser.revision > winner.revision {
+            winner.revision = loser.revision
+        }
+        if loser.schemaVersion > winner.schemaVersion {
+            winner.schemaVersion = loser.schemaVersion
+        }
+        if winner.budgetId.isEmpty && !loser.budgetId.isEmpty {
+            winner.budgetId = loser.budgetId
+        }
+        if winner.legacyProfileId == nil, let lid = loser.legacyProfileId {
+            winner.legacyProfileId = lid
+        }
+        if winner.revisionToken.isEmpty && !loser.revisionToken.isEmpty {
+            winner.revisionToken = loser.revisionToken
+        }
+        if loser.updatedAt > winner.updatedAt {
+            winner.updatedAt = loser.updatedAt
+        }
+    }
+
+    static func isPreferredArtifact(_ lhs: SDArtifact, _ rhs: SDArtifact) -> Bool {
+        if lhs.payload.isEmpty != rhs.payload.isEmpty { return !lhs.payload.isEmpty }
+        if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+        return lhs.sha256 > rhs.sha256
+    }
+
+    // MARK: - Decode & Apply Helpers
+
+    static func decodeAccount(_ row: SDAccount) throws -> KMAccount {
+        guard let accountType = KMAccountType(rawValue: row.accountTypeRaw) else {
+            throw KMDataError.invalidData("口座種別が不正です: \(row.accountTypeRaw)")
+        }
+        let provider: KMStatementProvider?
+        if let raw = row.statementProviderRaw {
+            guard let parsed = KMStatementProvider(rawValue: raw) else {
+                throw KMDataError.invalidData("明細種別が不正です: \(raw)")
+            }
+            provider = parsed
+        } else {
+            provider = nil
+        }
+        return KMAccount(
+            id: row.recordId,
+            name: row.name,
+            closed: row.closed,
+            accountType: accountType,
+            balanceYen: row.balanceYen,
+            statementProvider: provider,
+            offbudget: row.offbudget
+        )
+    }
+
+    static func applyAccountDomain(_ account: KMAccount, to row: SDAccount, now: Date) {
+        var changed = false
+        changed = assignIfChanged(&row.name, to: account.name) || changed
+        changed = assignIfChanged(&row.closed, to: account.closed) || changed
+        changed = assignIfChanged(&row.accountTypeRaw, to: account.accountType.rawValue) || changed
+        changed = assignIfChanged(&row.balanceYen, to: account.balanceYen) || changed
+        changed = assignIfChanged(&row.statementProviderRaw, to: account.statementProvider?.rawValue) || changed
+        changed = assignIfChanged(&row.offbudget, to: account.offbudget) || changed
+        if changed { row.updatedAt = now }
+    }
+
+    static func decodeCategoryGroup(_ row: SDCategoryGroup, decoder: JSONDecoder) throws -> KMCategoryGroup {
+        let ids = row.categoryIdsJSON.isEmpty ? [] : try decoder.decode([String].self, from: row.categoryIdsJSON)
+        return KMCategoryGroup(
+            id: row.recordId,
+            name: row.name,
+            isIncome: row.isIncome,
+            hidden: row.hidden,
+            categoryIds: ids
+        )
+    }
+
+    static func applyCategoryGroupDomain(
+        _ group: KMCategoryGroup,
+        ordinal: Int?,
+        to row: SDCategoryGroup,
+        encoder: JSONEncoder,
+        now: Date
+    ) throws {
+        let categoryIdsJSON = try encoder.encode(group.categoryIds)
+        var changed = false
+        if let ordinal {
+            changed = assignIfChanged(&row.ordinal, to: ordinal) || changed
+        }
+        changed = assignIfChanged(&row.name, to: group.name) || changed
+        changed = assignIfChanged(&row.isIncome, to: group.isIncome) || changed
+        changed = assignIfChanged(&row.hidden, to: group.hidden) || changed
+        changed = assignIfChanged(&row.categoryIdsJSON, to: categoryIdsJSON) || changed
+        if changed { row.updatedAt = now }
+    }
+
+    static func decodeCategory(_ row: SDCategory) throws -> KMCategory {
+        let tone: KMCategoryColorTone?
+        if let raw = row.toneRaw {
+            guard let parsed = KMCategoryColorTone(rawValue: raw) else {
+                throw KMDataError.invalidData("カテゴリ色が不正です: \(raw)")
+            }
+            tone = parsed
+        } else {
+            tone = nil
+        }
+        return KMCategory(
+            id: row.recordId,
+            name: row.name,
+            isIncome: row.isIncome,
+            hidden: row.hidden,
+            groupName: row.groupName,
+            groupId: row.groupId,
+            tone: tone,
+            usageCount: row.usageCount
+        )
+    }
+
+    static func applyCategoryDomain(_ category: KMCategory, ordinal: Int?, to row: SDCategory, now: Date) {
+        var changed = false
+        if let ordinal {
+            changed = assignIfChanged(&row.ordinal, to: ordinal) || changed
+        }
+        changed = assignIfChanged(&row.name, to: category.name) || changed
+        changed = assignIfChanged(&row.isIncome, to: category.isIncome) || changed
+        changed = assignIfChanged(&row.hidden, to: category.hidden) || changed
+        changed = assignIfChanged(&row.groupName, to: category.groupName) || changed
+        changed = assignIfChanged(&row.groupId, to: category.groupId) || changed
+        changed = assignIfChanged(&row.toneRaw, to: category.tone?.rawValue) || changed
+        changed = assignIfChanged(&row.usageCount, to: category.usageCount) || changed
+        if changed { row.updatedAt = now }
+    }
+
+    static func decodeTransaction(_ row: SDTransaction, decoder: JSONDecoder) throws -> KMTransaction {
+        guard let kind = KMTransactionKind(rawValue: row.kindRaw) else {
+            throw KMDataError.invalidData("取引種別が不正です: \(row.kindRaw)")
+        }
+        let date = try KMDate(row.date)
+        let splits: [KMTransactionSplit]?
+        if let data = row.splitsJSON {
+            splits = try decoder.decode([KMTransactionSplit].self, from: data)
+        } else {
+            splits = nil
+        }
+        return KMTransaction(
+            id: row.recordId,
+            date: date,
+            amountYen: row.amountYen,
+            kind: kind,
+            payeeName: row.payeeName,
+            categoryName: row.categoryName,
+            accountId: row.accountId,
+            cleared: row.cleared,
+            excludedFromSpending: row.excludedFromSpending,
+            categoryId: row.categoryId,
+            memo: row.memo,
+            importedId: row.importedId,
+            isSplit: row.isSplit,
+            transferAccountId: row.transferAccountId,
+            transferId: row.transferId,
+            splits: splits,
+            reconciled: row.reconciled,
+            payeeId: row.payeeId
+        )
+    }
+
+    static func applyTransactionDomain(
+        _ tx: KMTransaction,
+        to row: SDTransaction,
+        encoder: JSONEncoder,
+        now: Date
+    ) throws {
+        let splitsJSON = try tx.splits.map { try encoder.encode($0) }
+        var changed = false
+        changed = assignIfChanged(&row.date, to: tx.date.rawValue) || changed
+        changed = assignIfChanged(&row.amountYen, to: tx.amountYen) || changed
+        changed = assignIfChanged(&row.kindRaw, to: tx.kind.rawValue) || changed
+        changed = assignIfChanged(&row.payeeName, to: tx.payeeName) || changed
+        changed = assignIfChanged(&row.categoryName, to: tx.categoryName) || changed
+        changed = assignIfChanged(&row.accountId, to: tx.accountId) || changed
+        changed = assignIfChanged(&row.cleared, to: tx.cleared) || changed
+        changed = assignIfChanged(&row.excludedFromSpending, to: tx.excludedFromSpending) || changed
+        changed = assignIfChanged(&row.categoryId, to: tx.categoryId) || changed
+        changed = assignIfChanged(&row.memo, to: tx.memo) || changed
+        changed = assignIfChanged(&row.importedId, to: tx.importedId) || changed
+        changed = assignIfChanged(&row.isSplit, to: tx.isSplit) || changed
+        changed = assignIfChanged(&row.transferAccountId, to: tx.transferAccountId) || changed
+        changed = assignIfChanged(&row.transferId, to: tx.transferId) || changed
+        changed = assignIfChanged(&row.splitsJSON, to: splitsJSON) || changed
+        changed = assignIfChanged(&row.reconciled, to: tx.reconciled) || changed
+        changed = assignIfChanged(&row.payeeId, to: tx.payeeId) || changed
+        changed = assignIfChanged(&row.deletedAt, to: nil) || changed
+        if changed { row.updatedAt = now }
+    }
+
+    static func applyReceiptDomain(_ receipt: KMReceipt, to row: SDReceipt, encoder: JSONEncoder) throws {
+        let payload = try encoder.encode(receipt)
+        assignIfChanged(&row.createdAt, to: receipt.createdAt)
+        assignIfChanged(&row.updatedAt, to: receipt.updatedAt)
+        assignIfChanged(&row.registrationStatusRaw, to: receipt.registration.status.rawValue)
+        assignIfChanged(&row.actualTransactionId, to: receipt.registration.actualTransactionId)
+        assignIfChanged(&row.imageBlobId, to: receipt.image?.blobId)
+        assignIfChanged(&row.payloadJSON, to: payload)
+    }
+
+    static func applyReceiptDraftDomain(
+        _ draft: KMLocalRecord<KMReceiptDraft>,
+        to row: SDReceiptDraft,
+        encoder: JSONEncoder
+    ) throws {
+        let payload = try encoder.encode(draft)
+        assignIfChanged(&row.kindRaw, to: draft.kind.rawValue)
+        assignIfChanged(&row.updatedAt, to: draft.updatedAt)
+        assignIfChanged(&row.payloadJSON, to: payload)
+    }
+
+    static func applyStatementImportDomain(
+        _ item: KMLocalRecord<KMStatementImport>,
+        to row: SDStatementImport,
+        encoder: JSONEncoder
+    ) throws {
+        let payload = try encoder.encode(item)
+        assignIfChanged(&row.kindRaw, to: item.kind.rawValue)
+        assignIfChanged(&row.providerRaw, to: item.value.provider.rawValue)
+        assignIfChanged(&row.updatedAt, to: item.updatedAt)
+        assignIfChanged(&row.payloadJSON, to: payload)
+    }
+
+    static func applyStatementTransactionDomain(
+        _ stmt: KMStatementTransaction,
+        to row: SDStatementTransaction,
+        encoder: JSONEncoder,
+        now: Date
+    ) throws {
+        let payload = try encoder.encode(stmt)
+        var changed = false
+        changed = assignIfChanged(&row.importId, to: stmt.importId) || changed
+        changed = assignIfChanged(&row.providerRaw, to: stmt.provider.rawValue) || changed
+        changed = assignIfChanged(&row.usedDate, to: stmt.usedDate.rawValue) || changed
+        changed = assignIfChanged(&row.amountYen, to: stmt.amountYen) || changed
+        changed = assignIfChanged(&row.merchant, to: stmt.merchant) || changed
+        changed = assignIfChanged(&row.payloadJSON, to: payload) || changed
+        if changed { row.updatedAt = now }
+    }
+
+    static func applyReconciliationRunDomain(
+        _ run: KMReconciliationRun,
+        to row: SDReconciliationRun,
+        encoder: JSONEncoder
+    ) throws {
+        let payload = try encoder.encode(run)
+        assignIfChanged(&row.createdAt, to: run.createdAt)
+        assignIfChanged(&row.completedAt, to: run.completedAt)
+        assignIfChanged(&row.payloadJSON, to: payload)
+    }
+
+    static func applyReconciliationResolutionDomain(
+        _ resolution: KMReconciliationResolution,
+        to row: SDReconciliationResolution,
+        encoder: JSONEncoder
+    ) throws {
+        let payload = try encoder.encode(resolution)
+        assignIfChanged(&row.runId, to: resolution.runId)
+        assignIfChanged(&row.statementId, to: resolution.statementId)
+        assignIfChanged(&row.statusRaw, to: resolution.status.rawValue)
+        assignIfChanged(&row.createdAt, to: resolution.createdAt)
+        assignIfChanged(&row.updatedAt, to: resolution.updatedAt)
+        assignIfChanged(&row.payloadJSON, to: payload)
+    }
+
+    static func applyRecurringDomain(
+        _ rec: KMRecurringTransaction,
+        to row: SDRecurringTransaction,
+        encoder: JSONEncoder,
+        now: Date
+    ) throws {
+        let payload = try encoder.encode(rec)
+        var changed = false
+        changed = assignIfChanged(&row.name, to: rec.name) || changed
+        changed = assignIfChanged(&row.kindRaw, to: rec.kind.rawValue) || changed
+        changed = assignIfChanged(&row.amountYen, to: rec.amountYen) || changed
+        changed = assignIfChanged(&row.categoryId, to: rec.categoryId) || changed
+        changed = assignIfChanged(&row.accountId, to: rec.accountId) || changed
+        changed = assignIfChanged(&row.payloadJSON, to: payload) || changed
+        if changed { row.updatedAt = now }
+    }
+
+    static func applyPayrollDomain(_ pay: KMPayrollRecord, to row: SDPayrollRecord, encoder: JSONEncoder) throws {
+        let payload = try encoder.encode(pay)
+        assignIfChanged(&row.actualTransactionId, to: pay.actualTransactionId)
+        assignIfChanged(&row.statusRaw, to: pay.status.rawValue)
+        assignIfChanged(&row.createdAt, to: pay.createdAt)
+        assignIfChanged(&row.updatedAt, to: pay.updatedAt)
+        assignIfChanged(&row.payloadJSON, to: payload)
+    }
+
+    static func applyCategoryLearningRuleDomain(
+        _ rule: KMCategoryLearningRule,
+        to row: SDCategoryLearningRule,
+        encoder: JSONEncoder,
+        now: Date
+    ) throws {
+        let payload = try encoder.encode(rule)
+        var changed = false
+        changed = assignIfChanged(&row.targetTypeRaw, to: rule.targetType.rawValue) || changed
+        changed = assignIfChanged(&row.normalizedName, to: rule.normalizedName) || changed
+        changed = assignIfChanged(&row.categoryId, to: rule.categoryId) || changed
+        changed = assignIfChanged(&row.payloadJSON, to: payload) || changed
+        if changed { row.updatedAt = now }
+    }
+
+    static func applyCategoryRuleOverrideDomain(
+        _ override: KMCategoryRuleOverride,
+        to row: SDCategoryRuleOverride,
+        encoder: JSONEncoder,
+        now: Date
+    ) throws {
+        let payload = try encoder.encode(override)
+        var changed = false
+        changed = assignIfChanged(&row.targetTypeRaw, to: override.targetType.rawValue) || changed
+        changed = assignIfChanged(&row.normalizedName, to: override.normalizedName) || changed
+        changed = assignIfChanged(&row.payloadJSON, to: payload) || changed
+        if changed { row.updatedAt = now }
+    }
+
+    // MARK: - Lossless Domain Merge Functions (Duplicate Key Resolution)
+
+    static func mergeAccountDomain(_ winner: KMAccount, _ loser: KMAccount) -> KMAccount {
+        var out = winner
+        if out.name.isEmpty { out.name = loser.name }
+        if out.statementProvider == nil { out.statementProvider = loser.statementProvider }
+        if out.offbudget == nil { out.offbudget = loser.offbudget }
+        return out
+    }
+
+    static func mergeCategoryGroupDomain(_ winner: KMCategoryGroup, _ loser: KMCategoryGroup) -> KMCategoryGroup {
+        var out = winner
+        if out.name.isEmpty { out.name = loser.name }
+        // Preserve category IDs present only in the older duplicate while keeping winner order.
+        var seen = Set(out.categoryIds)
+        for cid in loser.categoryIds where seen.insert(cid).inserted {
+            out.categoryIds.append(cid)
+        }
+        return out
+    }
+
+    static func mergeCategoryDomain(_ winner: KMCategory, _ loser: KMCategory) -> KMCategory {
+        var out = winner
+        if out.name.isEmpty { out.name = loser.name }
+        if out.groupName.isEmpty { out.groupName = loser.groupName }
+        if out.groupId == nil { out.groupId = loser.groupId }
+        if out.tone == nil { out.tone = loser.tone }
+        out.usageCount = max(out.usageCount, loser.usageCount)
+        return out
+    }
+
+    static func mergeTransactionDomain(_ winner: KMTransaction, _ loser: KMTransaction) -> KMTransaction {
+        var out = winner
+        if out.payeeName == nil || out.payeeName?.isEmpty == true { out.payeeName = loser.payeeName }
+        if out.categoryName == nil || out.categoryName?.isEmpty == true { out.categoryName = loser.categoryName }
+        if out.accountId.isEmpty { out.accountId = loser.accountId }
+        out.cleared = out.cleared || loser.cleared
+        if out.excludedFromSpending == nil { out.excludedFromSpending = loser.excludedFromSpending }
+        if out.categoryId == nil { out.categoryId = loser.categoryId }
+        if out.memo == nil || out.memo?.isEmpty == true { out.memo = loser.memo }
+        if out.importedId == nil { out.importedId = loser.importedId }
+        if out.isSplit == nil { out.isSplit = loser.isSplit }
+        if out.transferAccountId == nil { out.transferAccountId = loser.transferAccountId }
+        if out.transferId == nil { out.transferId = loser.transferId }
+        if out.splits == nil || out.splits?.isEmpty == true { out.splits = loser.splits }
+        if out.reconciled == nil { out.reconciled = loser.reconciled }
+        if out.payeeId == nil { out.payeeId = loser.payeeId }
+        return out
+    }
+
+    static func mergeReceiptDomain(_ winner: KMReceipt, _ loser: KMReceipt) -> KMReceipt {
+        var out = winner
+        out.createdAt = min(out.createdAt, loser.createdAt)
+        out.updatedAt = max(out.updatedAt, loser.updatedAt)
+        if out.image == nil { out.image = loser.image }
+        if out.extraction == nil { out.extraction = loser.extraction }
+        if out.aiFlowId == nil { out.aiFlowId = loser.aiFlowId }
+        if out.itemCategories == nil { out.itemCategories = loser.itemCategories }
+        if let loserWarnings = loser.reviewedWarnings {
+            if let existing = out.reviewedWarnings {
+                out.reviewedWarnings = Array(Set(existing).union(loserWarnings)).sorted()
+            } else {
+                out.reviewedWarnings = loserWarnings
+            }
+        }
+        if out.classificationAttempt == nil { out.classificationAttempt = loser.classificationAttempt }
+        if out.confirmedValue == nil { out.confirmedValue = loser.confirmedValue }
+        if out.registration.actualTransactionId == nil {
+            out.registration.actualTransactionId = loser.registration.actualTransactionId
+        }
+        if out.registration.status != .registered && loser.registration.status == .registered {
+            out.registration = loser.registration
+        }
+        return out
+    }
+
+    static func mergeReceiptDraftDomain(
+        _ winner: KMLocalRecord<KMReceiptDraft>,
+        _ loser: KMLocalRecord<KMReceiptDraft>
+    ) -> KMLocalRecord<KMReceiptDraft> {
+        var out = winner
+        out.updatedAt = max(out.updatedAt, loser.updatedAt)
+        if out.value.merchant.isEmpty { out.value.merchant = loser.value.merchant }
+        if out.value.purchasedDate.isEmpty { out.value.purchasedDate = loser.value.purchasedDate }
+        if out.value.purchasedTime == nil { out.value.purchasedTime = loser.value.purchasedTime }
+        if out.value.totalAmountText.isEmpty { out.value.totalAmountText = loser.value.totalAmountText }
+        if out.value.categoryId.isEmpty { out.value.categoryId = loser.value.categoryId }
+        if out.value.accountId.isEmpty { out.value.accountId = loser.value.accountId }
+        if out.value.items.isEmpty { out.value.items = loser.value.items }
+        if out.value.adjustments.isEmpty { out.value.adjustments = loser.value.adjustments }
+        if out.value.taxAmountText.isEmpty { out.value.taxAmountText = loser.value.taxAmountText }
+        if out.value.memo == nil || out.value.memo?.isEmpty == true { out.value.memo = loser.value.memo }
+        if out.value.taxes == nil { out.value.taxes = loser.value.taxes }
+        return out
+    }
+
+    static func mergeStatementImportDomain(
+        _ winner: KMLocalRecord<KMStatementImport>,
+        _ loser: KMLocalRecord<KMStatementImport>
+    ) -> KMLocalRecord<KMStatementImport> {
+        var out = winner
+        out.updatedAt = max(out.updatedAt, loser.updatedAt)
+        if out.value.accountId == nil { out.value.accountId = loser.value.accountId }
+        if out.value.needsReviewRows == nil { out.value.needsReviewRows = loser.value.needsReviewRows }
+        return out
+    }
+
+    static func mergeStatementTransactionDomain(
+        _ winner: KMStatementTransaction,
+        _ loser: KMStatementTransaction
+    ) -> KMStatementTransaction {
+        var out = winner
+        if out.externalId == nil { out.externalId = loser.externalId }
+        if out.usedTime == nil { out.usedTime = loser.usedTime }
+        if out.postedDate == nil { out.postedDate = loser.postedDate }
+        if out.paymentMethod == nil { out.paymentMethod = loser.paymentMethod }
+        return out
+    }
+
+    static func mergeReconciliationRunDomain(
+        _ winner: KMReconciliationRun,
+        _ loser: KMReconciliationRun
+    ) -> KMReconciliationRun {
+        var out = winner
+        if out.mode == nil { out.mode = loser.mode }
+        if out.analysis == nil { out.analysis = loser.analysis }
+        if out.inputFingerprint == nil { out.inputFingerprint = loser.inputFingerprint }
+        if out.candidates.isEmpty { out.candidates = loser.candidates }
+        if out.statementResults.isEmpty { out.statementResults = loser.statementResults }
+        if out.receiptResults.isEmpty { out.receiptResults = loser.receiptResults }
+        return out
+    }
+
+    static func mergeReconciliationResolutionDomain(
+        _ winner: KMReconciliationResolution,
+        _ loser: KMReconciliationResolution
+    ) -> KMReconciliationResolution {
+        var out = winner
+        out.createdAt = min(out.createdAt, loser.createdAt)
+        out.updatedAt = max(out.updatedAt, loser.updatedAt)
+        if out.receiptId == nil { out.receiptId = loser.receiptId }
+        if out.categoryId == nil { out.categoryId = loser.categoryId }
+        if out.accountId == nil { out.accountId = loser.accountId }
+        if out.importedId == nil { out.importedId = loser.importedId }
+        if out.actualTransactionId == nil { out.actualTransactionId = loser.actualTransactionId }
+        if out.actualSnapshot == nil { out.actualSnapshot = loser.actualSnapshot }
+        if out.statementSnapshot == nil { out.statementSnapshot = loser.statementSnapshot }
+        if out.destinationAccountId == nil { out.destinationAccountId = loser.destinationAccountId }
+        if out.excludedFromSpending == nil { out.excludedFromSpending = loser.excludedFromSpending }
+        if out.undoRequestedAt == nil { out.undoRequestedAt = loser.undoRequestedAt }
+        if out.status != .applied && loser.status == .applied {
+            out.status = .applied
+            out.errorCode = nil
+        }
+        return out
+    }
+
+    static func mergeRecurringDomain(
+        _ winner: KMRecurringTransaction,
+        _ loser: KMRecurringTransaction
+    ) -> KMRecurringTransaction {
+        var out = winner
+        if out.name.isEmpty { out.name = loser.name }
+        if out.nextDate == nil { out.nextDate = loser.nextDate }
+        if out.excludedFromSpending == nil { out.excludedFromSpending = loser.excludedFromSpending }
+        return out
+    }
+
+    static func mergePayrollDomain(_ winner: KMPayrollRecord, _ loser: KMPayrollRecord) -> KMPayrollRecord {
+        var out = winner
+        out.createdAt = min(out.createdAt, loser.createdAt)
+        out.updatedAt = max(out.updatedAt, loser.updatedAt)
+        if out.actualTransactionId == nil { out.actualTransactionId = loser.actualTransactionId }
+        if out.status != .applied && loser.status == .applied {
+            out.status = .applied
+        }
+        if out.confirmed.payPeriod == nil { out.confirmed.payPeriod = loser.confirmed.payPeriod }
+        if out.confirmed.grossPayYen == nil { out.confirmed.grossPayYen = loser.confirmed.grossPayYen }
+        if out.confirmed.allowances.isEmpty { out.confirmed.allowances = loser.confirmed.allowances }
+        return out
+    }
+
+    static func mergeCategoryLearningRuleDomain(
+        _ winner: KMCategoryLearningRule,
+        _ loser: KMCategoryLearningRule
+    ) -> KMCategoryLearningRule {
+        var out = winner
+        if loser.receipts > out.receipts {
+            out.receipts = loser.receipts
+            out.matchingReceipts = loser.matchingReceipts
+            out.agreementPercent = loser.agreementPercent
+        }
+        return out
+    }
+
+    static func mergeCategoryRuleOverrideDomain(
+        _ winner: KMCategoryRuleOverride,
+        _ loser: KMCategoryRuleOverride
+    ) -> KMCategoryRuleOverride {
+        var out = winner
+        if out.disabled == nil { out.disabled = loser.disabled }
+        if out.deleted == nil { out.deleted = loser.deleted }
+        if out.categoryId == nil { out.categoryId = loser.categoryId }
+        return out
+    }
+
+    // MARK: - Singleton Payload Lossless Merge (Budgets, Settings, Service/Ledger/Master State)
+
+    static func mergeSingletonRow(
+        winner: SDSingletonState,
+        loser: SDSingletonState,
+        decoder: JSONDecoder,
+        encoder: JSONEncoder
+    ) throws {
+        let merged = try mergeSingletonPayload(
+            key: winner.key,
+            newer: winner.payloadJSON,
+            older: loser.payloadJSON,
+            decoder: decoder,
+            encoder: encoder
+        )
+        if assignIfChanged(&winner.payloadJSON, to: merged) {
+            winner.updatedAt = max(winner.updatedAt, loser.updatedAt)
+        }
+    }
+
+    static func mergeSingletonPayload(
+        key: String,
+        newer: Data,
+        older: Data,
+        decoder: JSONDecoder,
+        encoder: JSONEncoder
+    ) throws -> Data {
+        guard newer != older else { return newer }
+        switch key {
+        case "monthly-settings":
+            let n = try decoder.decode(KMMonthlyBudgetSettings.self, from: newer)
+            let o = try decoder.decode(KMMonthlyBudgetSettings.self, from: older)
+            return try encoder.encode(mergeMonthlyBudgetSettings(newer: n, older: o))
+        case "native-budgets":
+            let n = try decoder.decode([String: [String: Int]].self, from: newer)
+            let o = try decoder.decode([String: [String: Int]].self, from: older)
+            return try encoder.encode(mergeNativeBudgets(newer: n, older: o))
+        case "settings":
+            let n = try decoder.decode(KMAppSettings.self, from: newer)
+            let o = try decoder.decode(KMAppSettings.self, from: older)
+            return try encoder.encode(mergeAppSettings(newer: n, older: o))
+        case "service-state":
+            let n = try decoder.decode(KMServiceState.self, from: newer)
+            let o = try decoder.decode(KMServiceState.self, from: older)
+            return try encoder.encode(mergeServiceState(newer: n, older: o))
+        case "ledger-writes":
+            let n = try decoder.decode(KMLedgerWriteState.self, from: newer)
+            let o = try decoder.decode(KMLedgerWriteState.self, from: older)
+            return try encoder.encode(mergeLedgerWriteState(newer: n, older: o))
+        case "master-writes":
+            let n = try decoder.decode(KMMasterWriteState.self, from: newer)
+            let o = try decoder.decode(KMMasterWriteState.self, from: older)
+            return try encoder.encode(mergeMasterWriteState(newer: n, older: o))
+        default:
+            return newer
+        }
+    }
+
+    static func mergeMonthlyBudgetSettings(
+        newer: KMMonthlyBudgetSettings,
+        older: KMMonthlyBudgetSettings
+    ) -> KMMonthlyBudgetSettings {
+        var defaults = older.defaults
+        for (categoryId, amount) in newer.defaults {
+            defaults[categoryId] = amount
+        }
+
+        var monthlyOverrides = older.monthlyOverrides
+        for (month, newerMonthOverrides) in newer.monthlyOverrides {
+            var mergedMonth = monthlyOverrides[month] ?? [:]
+            for (categoryId, value) in newerMonthOverrides {
+                mergedMonth[categoryId] = value
+            }
+            monthlyOverrides[month] = mergedMonth
+        }
+
+        let monthlyTotals: [String: KMMonthlyBudgetSettings.Value]?
+        if newer.monthlyTotals != nil || older.monthlyTotals != nil {
+            var merged = older.monthlyTotals ?? [:]
+            for (month, value) in newer.monthlyTotals ?? [:] {
+                merged[month] = value
+            }
+            monthlyTotals = merged
+        } else {
+            monthlyTotals = nil
+        }
+
+        let monthlyBreakdown: [String: KMMonthlyBudgetSettings.BreakdownValue]?
+        if newer.monthlyBreakdown != nil || older.monthlyBreakdown != nil {
+            var merged = older.monthlyBreakdown ?? [:]
+            for (month, value) in newer.monthlyBreakdown ?? [:] {
+                merged[month] = value
+            }
+            monthlyBreakdown = merged
+        } else {
+            monthlyBreakdown = nil
+        }
+
+        return KMMonthlyBudgetSettings(
+            budgetId: newer.budgetId.isEmpty ? older.budgetId : newer.budgetId,
+            defaults: defaults,
+            monthlyOverrides: monthlyOverrides,
+            defaultTotal: newer.defaultTotal ?? older.defaultTotal,
+            monthlyTotals: monthlyTotals,
+            defaultBreakdown: newer.defaultBreakdown ?? older.defaultBreakdown,
+            monthlyBreakdown: monthlyBreakdown
+        )
+    }
+
+    static func mergeNativeBudgets(
+        newer: [String: [String: Int]],
+        older: [String: [String: Int]]
+    ) -> [String: [String: Int]] {
+        var merged = older
+        for (month, newerCategories) in newer {
+            var monthMap = merged[month] ?? [:]
+            for (categoryId, amount) in newerCategories {
+                monthMap[categoryId] = amount
+            }
+            merged[month] = monthMap
+        }
+        return merged
+    }
+
+    static func mergeAppSettings(newer: KMAppSettings, older: KMAppSettings) -> KMAppSettings {
+        var out = newer
+        if let nDate = newer.lastExportAt, let oDate = older.lastExportAt {
+            out.lastExportAt = max(nDate, oDate)
+        } else {
+            out.lastExportAt = newer.lastExportAt ?? older.lastExportAt
+        }
+        out.requireSamePaymentSourceForAutoMatchDefaultMigrated =
+            newer.requireSamePaymentSourceForAutoMatchDefaultMigrated || older.requireSamePaymentSourceForAutoMatchDefaultMigrated
+        out.statementProviderDefaultMigrated =
+            newer.statementProviderDefaultMigrated || older.statementProviderDefaultMigrated
+        return out
+    }
+
+    static func mergeServiceState(newer: KMServiceState, older: KMServiceState) -> KMServiceState {
+        var out = newer
+        if out.reconciliation == nil {
+            out.reconciliation = older.reconciliation
+        } else if var nRec = out.reconciliation, let oRec = older.reconciliation {
+            nRec.manualStatementIds.formUnion(oRec.manualStatementIds)
+            var seenAliases = Set(nRec.aliases.map { "\($0.merchant)|\($0.aliasMerchant)" })
+            for alias in oRec.aliases where seenAliases.insert("\(alias.merchant)|\(alias.aliasMerchant)").inserted {
+                nRec.aliases.append(alias)
+            }
+            var seenRejections = Set(nRec.rejections.map { "\($0.runId)|\($0.statementId)|\($0.receiptId)" })
+            for rej in oRec.rejections where seenRejections.insert("\(rej.runId)|\(rej.statementId)|\(rej.receiptId)").inserted {
+                nRec.rejections.append(rej)
+            }
+            var seenUndos = Set(nRec.undoHistory.map(\.resolution.id))
+            for undo in oRec.undoHistory where seenUndos.insert(undo.resolution.id).inserted {
+                nRec.undoHistory.append(undo)
+            }
+            if nRec.latest == nil {
+                nRec.latest = oRec.latest
+            }
+            out.reconciliation = nRec
+        }
+
+        var obsByReceipt: [String: KMCategoryLearningObservation] = [:]
+        for obs in older.observations {
+            obsByReceipt[obs.receiptId] = obs
+        }
+        for obs in newer.observations {
+            if let prev = obsByReceipt[obs.receiptId], prev.confirmedAt > obs.confirmedAt {
+                continue
+            }
+            obsByReceipt[obs.receiptId] = obs
+        }
+        out.observations = obsByReceipt.values.sorted {
+            if $0.confirmedAt != $1.confirmedAt { return $0.confirmedAt < $1.confirmedAt }
+            return $0.receiptId < $1.receiptId
+        }
+
+        var occByKey: [String: KMRecurringProcessedOccurrence] = [:]
+        for occ in older.occurrences {
+            occByKey["\(occ.scheduleId)|\(occ.date.rawValue)|\(occ.importedId)"] = occ
+        }
+        for occ in newer.occurrences {
+            let k = "\(occ.scheduleId)|\(occ.date.rawValue)|\(occ.importedId)"
+            if let prev = occByKey[k], prev.processedAt > occ.processedAt {
+                continue
+            }
+            occByKey[k] = occ
+        }
+        out.occurrences = occByKey.values.sorted {
+            if $0.processedAt != $1.processedAt { return $0.processedAt < $1.processedAt }
+            return $0.importedId < $1.importedId
+        }
+        return out
+    }
+
+    static func mergeLedgerWriteState(newer: KMLedgerWriteState, older: KMLedgerWriteState) -> KMLedgerWriteState {
+        var out = newer
+        var seenTombstones = Set(out.tombstones.map(\.transaction.id))
+        for item in older.tombstones where seenTombstones.insert(item.transaction.id).inserted {
+            out.tombstones.append(item)
+        }
+        var seenSplitTombstones = Set(out.splitTombstones.map { "\($0.parentId)|\($0.split.id)" })
+        for item in older.splitTombstones where seenSplitTombstones.insert("\(item.parentId)|\(item.split.id)").inserted {
+            out.splitTombstones.append(item)
+        }
+        var seenDeletions = Set(out.deletions.map(\.id))
+        for item in older.deletions where seenDeletions.insert(item.id).inserted {
+            out.deletions.append(item)
+        }
+        var seenEdits = Set(out.edits.map(\.id))
+        for item in older.edits where seenEdits.insert(item.id).inserted {
+            out.edits.append(item)
+        }
+        return out
+    }
+
+    static func mergeMasterWriteState(newer: KMMasterWriteState, older: KMMasterWriteState) -> KMMasterWriteState {
+        var out = newer
+        var seenBalances = Set(out.balanceEntries.map(\.id))
+        for item in older.balanceEntries where seenBalances.insert(item.id).inserted {
+            out.balanceEntries.append(item)
+        }
+        var seenAudits = Set(out.scheduleAudits.map(\.operationId))
+        for item in older.scheduleAudits where seenAudits.insert(item.operationId).inserted {
+            out.scheduleAudits.append(item)
+        }
+        var seenCatchUps = Set(out.catchUps.map(\.id))
+        for item in older.catchUps where seenCatchUps.insert(item.id).inserted {
+            out.catchUps.append(item)
+        }
+        var seenMF = Set(out.moneyForward.map(\.id))
+        for item in older.moneyForward where seenMF.insert(item.id).inserted {
+            out.moneyForward.append(item)
+        }
+        for (k, v) in older.moneyForwardRules.categories where out.moneyForwardRules.categories[k] == nil {
+            out.moneyForwardRules.categories[k] = v
+        }
+        for (k, v) in older.moneyForwardRules.accounts where out.moneyForwardRules.accounts[k] == nil {
+            out.moneyForwardRules.accounts[k] = v
+        }
+        return out
+    }
 }

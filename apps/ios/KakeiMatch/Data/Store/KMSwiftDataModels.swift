@@ -87,6 +87,7 @@ extension KMCloudKitGate {
     var recordId: String = "meta"
     var budgetId: String = ""
     var revision: Int = 0
+    var revisionToken: String = ""
     var schemaVersion: Int = 4
     var legacyProfileId: String? = nil
     var updatedAt: Date = Date()
@@ -95,6 +96,7 @@ extension KMCloudKitGate {
         recordId: String = "meta",
         budgetId: String = "",
         revision: Int = 0,
+        revisionToken: String = "",
         schemaVersion: Int = 4,
         legacyProfileId: String? = nil,
         updatedAt: Date = Date()
@@ -102,6 +104,7 @@ extension KMCloudKitGate {
         self.recordId = recordId
         self.budgetId = budgetId
         self.revision = revision
+        self.revisionToken = revisionToken
         self.schemaVersion = schemaVersion
         self.legacyProfileId = legacyProfileId
         self.updatedAt = updatedAt

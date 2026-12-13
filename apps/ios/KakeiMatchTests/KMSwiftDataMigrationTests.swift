@@ -892,4 +892,549 @@ import Testing
         #expect(afterMutations.count <= KMLegacySQLiteBackup.defaultMaxRetainedBackups)
         #expect(afterMutations.count >= 1)
     }
+
+    // MARK: - Path A: Delta-Only Sync & Revision/Token Optimistic Concurrency
+
+    private func makeDirectSyncContainer(storeDir: URL) throws -> ModelContainer {
+        let syncConfig = KMCloudKitGate.makeSyncConfiguration(
+            storeDirectory: storeDir,
+            role: .migrationStaging,
+            state: KMStorageState.initial(),
+            policy: .disabled
+        )
+        return try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
+    }
+
+    @Test func staleCachedSaveDoesNotOverwriteRemoteEditedRecord() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let initialTxs = try await store.transactions(matching: .init())
+        let targetTx = try #require(initialTxs.first { $0.importedId == "mig-exp-1" })
+
+        // Simulate CloudKit delivering a remote edit to `targetTx` before `SDHouseholdMeta` arrives.
+        let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+        let directContext = ModelContext(directContainer)
+        let targetId = targetTx.id
+        let fetched = try directContext.fetch(FetchDescriptor<SDTransaction>(predicate: #Predicate { $0.recordId == targetId }))
+        let remoteRow = try #require(fetched.first)
+        remoteRow.amountYen = -9_876
+        remoteRow.memo = "リモート端末で編集済み"
+        remoteRow.updatedAt = Date().addingTimeInterval(60)
+        try directContext.save()
+
+        // Local save on an unrelated record MUST NOT revert the remote edit on `targetTx`.
+        let added = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 550,
+            date: KMDate(rawValue: "2026-10-27"),
+            payeeName: "合成別取引",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "ローカル追加",
+            importedId: "path-a1-local-add"
+        ))
+
+        let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+        let verifyContext = ModelContext(verifyContainer)
+        let verifyRows = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+        let remoteAfter = try #require(verifyRows.first { $0.recordId == targetTx.id })
+        let addedAfter = try #require(verifyRows.first { $0.recordId == added.id })
+        #expect(remoteAfter.amountYen == -9_876)
+        #expect(remoteAfter.memo == "リモート端末で編集済み")
+        #expect(addedAfter.amountYen == -550)
+    }
+
+    @Test func staleCachedSaveDoesNotResurrectRemotelyDeletedRecordAndRejectsEditingIt() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store1 = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let initialTxs = try await store1.transactions(matching: .init())
+        let deletedTargetA = try #require(initialTxs.first { $0.importedId == "mig-exp-1" })
+        let deletedTargetB = try #require(initialTxs.first { $0.importedId == "mig-inc-1" })
+
+        // Delete `deletedTargetA` directly on disk without bumping SDHouseholdMeta.revision.
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            let targetAId = deletedTargetA.id
+            let rows = try directContext.fetch(FetchDescriptor<SDTransaction>(predicate: #Predicate { $0.recordId == targetAId }))
+            for row in rows { directContext.delete(row) }
+            try directContext.save()
+        }
+
+        // Saving an unrelated record MUST NOT resurrect `deletedTargetA`.
+        _ = try await store1.saveManual(.init(
+            kind: .expense,
+            amountYen: 320,
+            date: KMDate(rawValue: "2026-10-28"),
+            payeeName: "合成無関係取引",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: nil,
+            importedId: "path-a2-unrelated"
+        ))
+
+        do {
+            let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let verifyContext = ModelContext(verifyContainer)
+            let targetAId = deletedTargetA.id
+            let rows = try verifyContext.fetch(FetchDescriptor<SDTransaction>(predicate: #Predicate { $0.recordId == targetAId }))
+            #expect(rows.isEmpty)
+        }
+
+        // Open a fresh cached store, then delete `deletedTargetB` on disk and attempt to edit it.
+        let store2 = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            let targetBId = deletedTargetB.id
+            let rows = try directContext.fetch(FetchDescriptor<SDTransaction>(predicate: #Predicate { $0.recordId == targetBId }))
+            for row in rows { directContext.delete(row) }
+            try directContext.save()
+        }
+
+        do {
+            try await store2.setSpendingExclusion(id: deletedTargetB.id, excluded: true)
+            Issue.record("Expected staleRevision when updating a remotely deleted record")
+        } catch let error as KMDataError {
+            #expect(error == .staleRevision)
+        }
+
+        // Verify `deletedTargetB` was NOT resurrected on disk.
+        let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+        let verifyContext = ModelContext(verifyContainer)
+        let targetBId = deletedTargetB.id
+        let remainingB = try verifyContext.fetch(FetchDescriptor<SDTransaction>(predicate: #Predicate { $0.recordId == targetBId }))
+        #expect(remainingB.isEmpty)
+    }
+
+    @Test func staleRevisionOrTokenRejectsSaveRollsBackAndRecoversOnRetry() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+
+        // 1. Advance SDHouseholdMeta.revision on disk (simulating remote commit).
+        var bumpedRevision = 0
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            let meta = try #require(try directContext.fetch(FetchDescriptor<SDHouseholdMeta>()).first)
+            meta.revision += 5
+            meta.revisionToken = "remote-token-rev-bump"
+            bumpedRevision = meta.revision
+            try directContext.save()
+        }
+
+        do {
+            _ = try await store.saveManual(.init(
+                kind: .expense,
+                amountYen: 777,
+                date: KMDate(rawValue: "2026-10-29"),
+                payeeName: "合成拒否取引",
+                categoryId: "cat-food",
+                accountId: "acc-cash",
+                memo: nil,
+                importedId: "path-a3-rejected"
+            ))
+            Issue.record("Expected staleRevision when disk revision moved ahead")
+        } catch let error as KMDataError {
+            #expect(error == .staleRevision)
+        }
+
+        // Verify transaction was rolled back and disk revision was untouched.
+        do {
+            let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let verifyContext = ModelContext(verifyContainer)
+            let txs = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
+            #expect(!txs.contains { $0.importedId == "path-a3-rejected" })
+            let meta = try #require(try verifyContext.fetch(FetchDescriptor<SDHouseholdMeta>()).first)
+            #expect(meta.revision == bumpedRevision)
+        }
+
+        // Cache was discarded on failure, so retrying reloads fresh revision/token and succeeds.
+        let retried = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 888,
+            date: KMDate(rawValue: "2026-10-29"),
+            payeeName: "合成再試行取引",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: nil,
+            importedId: "path-a3-retried"
+        ))
+        #expect(retried.amountYen == -888)
+
+        // 2. Same revision number, different revisionToken (offline collision) MUST also fail.
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            let meta = try #require(try directContext.fetch(FetchDescriptor<SDHouseholdMeta>()).first)
+            meta.revisionToken = "offline-other-device-token"
+            try directContext.save()
+        }
+
+        do {
+            _ = try await store.saveManual(.init(
+                kind: .expense,
+                amountYen: 999,
+                date: KMDate(rawValue: "2026-10-30"),
+                payeeName: "合成トークン衝突",
+                categoryId: "cat-food",
+                accountId: "acc-cash",
+                memo: nil,
+                importedId: "path-a3-token-mismatch"
+            ))
+            Issue.record("Expected staleRevision when revisionToken mismatches at same revision")
+        } catch let error as KMDataError {
+            #expect(error == .staleRevision)
+        }
+    }
+
+    // MARK: - Path B: Lossless Duplicate Merge (Two-Device Migration + Sync)
+
+    @Test func duplicateKeysFromTwoDeviceSyncMergeLosslesslyBeforeConsolidation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated(let storeId, _, _) = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let encoder = KMJSON.encoder()
+        let olderTime = Date(timeIntervalSince1970: 1_797_000_000)
+        let newerTime = Date(timeIntervalSince1970: 1_797_500_000)
+
+        // Inject duplicate rows simulating two devices independently migrating and syncing via CloudKit.
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+
+            // 1. Duplicate SDHouseholdMeta
+            let existingMeta = try #require(try directContext.fetch(FetchDescriptor<SDHouseholdMeta>()).first)
+            existingMeta.updatedAt = newerTime
+            directContext.insert(
+                SDHouseholdMeta(
+                    recordId: "meta",
+                    budgetId: "older-device-budget-id",
+                    revision: existingMeta.revision,
+                    revisionToken: "older-token",
+                    schemaVersion: 4,
+                    legacyProfileId: nil,
+                    updatedAt: olderTime
+                )
+            )
+
+            // 2. Duplicate SDSingletonState("monthly-settings"): older has cat-daily & defaultTotal, newer has cat-food only
+            let singletons = try directContext.fetch(FetchDescriptor<SDSingletonState>())
+            let newerMonthlyRow = try #require(singletons.first { $0.key == "monthly-settings" })
+            let newerMonthly = KMMonthlyBudgetSettings(
+                budgetId: existingMeta.budgetId,
+                defaults: ["cat-food": 50_000],
+                monthlyOverrides: ["2026-10": ["cat-food": .amount(55_000)]],
+                defaultTotal: nil,
+                monthlyTotals: ["2026-10": .amount(200_000)],
+                defaultBreakdown: nil,
+                monthlyBreakdown: nil
+            )
+            newerMonthlyRow.payloadJSON = try encoder.encode(newerMonthly)
+            newerMonthlyRow.updatedAt = newerTime
+
+            let olderMonthly = KMMonthlyBudgetSettings(
+                budgetId: "older-device-budget-id",
+                defaults: ["cat-food": 30_000, "cat-daily": 25_000],
+                monthlyOverrides: [
+                    "2026-10": ["cat-daily": .amount(22_000)],
+                    "2026-09": ["cat-daily": .amount(19_000)],
+                ],
+                defaultTotal: 180_000,
+                monthlyTotals: ["2026-09": .amount(175_000)],
+                defaultBreakdown: true,
+                monthlyBreakdown: ["2026-09": .enabled(true)]
+            )
+            directContext.insert(
+                SDSingletonState(
+                    key: "monthly-settings",
+                    payloadJSON: try encoder.encode(olderMonthly),
+                    updatedAt: olderTime
+                )
+            )
+
+            // 3. Duplicate SDSingletonState("native-budgets"): older has 2026-09, newer has 2026-10
+            let newerNativeRow = try #require(singletons.first { $0.key == "native-budgets" })
+            newerNativeRow.payloadJSON = try encoder.encode(["2026-10": ["cat-food": 45_000]])
+            newerNativeRow.updatedAt = newerTime
+            directContext.insert(
+                SDSingletonState(
+                    key: "native-budgets",
+                    payloadJSON: try encoder.encode(["2026-09": ["cat-daily": 12_000]]),
+                    updatedAt: olderTime
+                )
+            )
+
+            // 4. Duplicate SDCategoryGroup("grp-exp"): older has an extra categoryId
+            let groups = try directContext.fetch(FetchDescriptor<SDCategoryGroup>())
+            let newerGroup = try #require(groups.first { $0.recordId == "grp-exp" })
+            newerGroup.updatedAt = newerTime
+            directContext.insert(
+                SDCategoryGroup(
+                    recordId: "grp-exp",
+                    ordinal: 0,
+                    name: "支出",
+                    isIncome: false,
+                    hidden: false,
+                    categoryIdsJSON: try encoder.encode(["cat-food", "cat-older-only"]),
+                    updatedAt: olderTime
+                )
+            )
+
+            try directContext.save()
+        }
+
+        // Reading MUST merge older-only budget settings & categoryIds without dropping them.
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        let mergedBudget = try await store.budgetSettings()
+        #expect(mergedBudget.defaults["cat-food"] == 50_000)
+        #expect(mergedBudget.defaults["cat-daily"] == 25_000)
+        #expect(mergedBudget.defaultTotal == 180_000)
+        #expect(mergedBudget.defaultBreakdown == true)
+        #expect(mergedBudget.monthlyOverrides["2026-10"]?["cat-food"] == .amount(55_000))
+        #expect(mergedBudget.monthlyOverrides["2026-10"]?["cat-daily"] == .amount(22_000))
+        #expect(mergedBudget.monthlyOverrides["2026-09"]?["cat-daily"] == .amount(19_000))
+        #expect(mergedBudget.monthlyTotals?["2026-10"] == .amount(200_000))
+        #expect(mergedBudget.monthlyTotals?["2026-09"] == .amount(175_000))
+
+        let mergedGroups = try await store.categoryGroups()
+        let expGroup = try #require(mergedGroups.first { $0.id == "grp-exp" })
+        #expect(expGroup.categoryIds.contains("cat-older-only"))
+
+        // Trigger a normal save -> duplicates MUST consolidate to 1 row per key on disk while preserving merged values.
+        _ = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 400,
+            date: KMDate(rawValue: "2026-10-30"),
+            payeeName: "合成統合確認",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: nil,
+            importedId: "path-b1-consolidate"
+        ))
+
+        let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
+        let verifyContext = ModelContext(verifyContainer)
+        #expect(try verifyContext.fetch(FetchDescriptor<SDHouseholdMeta>()).count == 1)
+        let monthlyRows = try verifyContext.fetch(FetchDescriptor<SDSingletonState>()).filter { $0.key == "monthly-settings" }
+        #expect(monthlyRows.count == 1)
+        let persistedMonthly = try KMJSON.decoder().decode(KMMonthlyBudgetSettings.self, from: try #require(monthlyRows.first).payloadJSON)
+        #expect(persistedMonthly.defaults["cat-daily"] == 25_000)
+        #expect(persistedMonthly.defaults["cat-food"] == 50_000)
+
+        let nativeRows = try verifyContext.fetch(FetchDescriptor<SDSingletonState>()).filter { $0.key == "native-budgets" }
+        #expect(nativeRows.count == 1)
+        let persistedNative = try KMJSON.decoder().decode([String: [String: Int]].self, from: try #require(nativeRows.first).payloadJSON)
+        #expect(persistedNative["2026-09"]?["cat-daily"] == 12_000)
+        #expect(persistedNative["2026-10"]?["cat-food"] == 45_000)
+
+        let expGroupRows = try verifyContext.fetch(FetchDescriptor<SDCategoryGroup>()).filter { $0.recordId == "grp-exp" }
+        #expect(expGroupRows.count == 1)
+        let persistedIds = try KMJSON.decoder().decode([String].self, from: try #require(expGroupRows.first).categoryIdsJSON)
+        #expect(persistedIds.contains("cat-older-only"))
+    }
+
+    // MARK: - Path C: Fail-Closed Legacy SQLite Write Guard After Migration
+
+    @Test func legacySQLiteRejectsAllWritesAfterMigrationAndLeavesBytesUntouched() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let (existingLegacyStore, profileId) = try await seedLegacyStore(in: dir)
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let digestsAfterMigration = try digestOfFiles(in: dir, profileId: profileId)
+        let reopenedLegacyStore = try KMSQLiteStore(directory: dir)
+
+        for legacyStore in [existingLegacyStore, reopenedLegacyStore] {
+            do {
+                _ = try await legacyStore.saveManual(.init(
+                    kind: .expense,
+                    amountYen: 500,
+                    date: KMDate(rawValue: "2026-10-31"),
+                    payeeName: "合成拒否SQLite",
+                    categoryId: "cat-food",
+                    accountId: "acc-cash",
+                    memo: nil,
+                    importedId: "path-c1-manual"
+                ))
+                Issue.record("Expected migratedToSwiftData on saveManual")
+            } catch let error as KMDataError {
+                #expect(error == .migratedToSwiftData)
+            }
+
+            do {
+                var budget = try await legacyStore.budgetSettings()
+                budget.defaults["cat-food"] = 99_999
+                try await legacyStore.saveBudgetSettings(budget)
+                Issue.record("Expected migratedToSwiftData on saveBudgetSettings")
+            } catch let error as KMDataError {
+                #expect(error == .migratedToSwiftData)
+            }
+
+            do {
+                var settings = try await legacyStore.settings()
+                settings.theme = .dark
+                try await legacyStore.saveSettings(settings)
+                Issue.record("Expected migratedToSwiftData on saveSettings")
+            } catch let error as KMDataError {
+                #expect(error == .migratedToSwiftData)
+            }
+
+            do {
+                try await legacyStore.saveReceiptDraft(
+                    KMReceiptDraft(
+                        merchant: "合成拒否下書き",
+                        purchasedDate: "2026-10-31",
+                        purchasedTime: nil,
+                        totalAmountText: "500",
+                        categoryId: "cat-food",
+                        accountId: "acc-cash",
+                        items: [],
+                        adjustments: [],
+                        taxAmountText: "",
+                        memo: nil,
+                        excludedFromSpending: false,
+                        taxes: nil
+                    ),
+                    receiptId: "rcpt-blocked",
+                    at: Date()
+                )
+                Issue.record("Expected migratedToSwiftData on saveReceiptDraft")
+            } catch let error as KMDataError {
+                #expect(error == .migratedToSwiftData)
+            }
+
+            do {
+                _ = try await legacyStore.exportNativeBackup()
+                Issue.record("Expected migratedToSwiftData on exportNativeBackup")
+            } catch let error as KMDataError {
+                #expect(error == .migratedToSwiftData)
+            }
+
+            do {
+                try await legacyStore.returnToPreviousProfile()
+                Issue.record("Expected migratedToSwiftData on returnToPreviousProfile")
+            } catch let error as KMDataError {
+                #expect(error == .migratedToSwiftData)
+            }
+        }
+
+        // Legacy SQLite files MUST remain byte-for-byte identical.
+        let digestsAfterBlockedWrites = try digestOfFiles(in: dir, profileId: profileId)
+        #expect(digestsAfterBlockedWrites.keys == digestsAfterMigration.keys)
+        for (name, before) in digestsAfterMigration {
+            let after = try #require(digestsAfterBlockedWrites[name])
+            #expect(after.0 == before.0)
+            #expect(after.1 == before.1)
+        }
+
+        // Corrupt storage-state.json MUST also fail closed (never silently fall back to writing SQLite).
+        let stateURL = KMStorageState.fileURL(in: dir)
+        try Data("{corrupt-json".utf8).write(to: stateURL, options: .atomic)
+        do {
+            _ = try await existingLegacyStore.saveManual(.init(
+                kind: .expense,
+                amountYen: 123,
+                date: KMDate(rawValue: "2026-10-31"),
+                payeeName: "合成破損ガード",
+                categoryId: "cat-food",
+                accountId: "acc-cash",
+                memo: nil,
+                importedId: "path-c1-corrupt"
+            ))
+            Issue.record("Expected migratedToSwiftData when storage-state.json is corrupt")
+        } catch let error as KMDataError {
+            #expect(error == .migratedToSwiftData)
+        }
+    }
+
+    @Test func legacySQLiteAllowsWritesBeforeMigrationAndPreservesReadOnlyAccessAfterMigration() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let (legacyStore, profileId) = try await seedLegacyStore(in: dir)
+
+        // Pre-migration writes MUST continue to work normally.
+        let preMigrationTx = try await legacyStore.saveManual(.init(
+            kind: .expense,
+            amountYen: 650,
+            date: KMDate(rawValue: "2026-10-15"),
+            payeeName: "合成移行前カフェ",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "移行前書き込み",
+            importedId: "path-c2-pre-migration"
+        ))
+        #expect(preMigrationTx.amountYen == -650)
+
+        let outcome = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir)
+        guard case .migrated = outcome else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+
+        let digestsAfterMigration = try digestOfFiles(in: dir, profileId: profileId)
+
+        // Post-migration read-only access via KMSQLiteStore MUST succeed without mutating legacy SQLite bytes.
+        let readOnlyLegacyStore = try KMSQLiteStore(directory: dir)
+        let txs = try await readOnlyLegacyStore.transactions(matching: .init())
+        #expect(txs.contains { $0.importedId == "path-c2-pre-migration" })
+        let accounts = try await readOnlyLegacyStore.accounts()
+        #expect(accounts.count >= 2)
+        let categories = try await readOnlyLegacyStore.categories()
+        #expect(categories.count >= 3)
+        _ = try await readOnlyLegacyStore.budgetSettings()
+        _ = try await readOnlyLegacyStore.settings()
+
+        let digestsAfterReads = try digestOfFiles(in: dir, profileId: profileId)
+        #expect(digestsAfterReads.keys == digestsAfterMigration.keys)
+        for (name, before) in digestsAfterMigration {
+            let after = try #require(digestsAfterReads[name])
+            #expect(after.0 == before.0)
+            #expect(after.1 == before.1)
+        }
+    }
 }
