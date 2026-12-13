@@ -1581,13 +1581,34 @@ import Testing
             return
         }
 
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let encoder = KMJSON.encoder()
+        // Align local row with older-only fill-in semantics (local has cat-food only; remote carries cat-daily & defaultTotal).
+        let olderTime: Date
+        do {
+            let setupContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let setupContext = ModelContext(setupContainer)
+            let existingMeta = try #require(try setupContext.fetch(FetchDescriptor<SDHouseholdMeta>()).first)
+            let existingMonthlyRow = try #require(
+                try setupContext.fetch(FetchDescriptor<SDSingletonState>()).first { $0.key == "monthly-settings" }
+            )
+            let localMonthly = KMMonthlyBudgetSettings(
+                budgetId: existingMeta.budgetId,
+                defaults: ["cat-food": 50_000],
+                monthlyOverrides: [:],
+                defaultTotal: nil,
+                monthlyTotals: [:],
+                defaultBreakdown: nil,
+                monthlyBreakdown: nil
+            )
+            existingMonthlyRow.payloadJSON = try encoder.encode(localMonthly)
+            olderTime = existingMonthlyRow.updatedAt.addingTimeInterval(-120)
+            try setupContext.save()
+        }
+
         let store = try KMSwiftDataStore(baseDirectory: dir)
         // Load into memory BEFORE the remote device's duplicate rows arrive.
         var localBudget = try await store.budgetSettings()
-
-        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
-        let encoder = KMJSON.encoder()
-        let olderTime = Date(timeIntervalSince1970: 1_797_000_000)
 
         // Simulate late CloudKit delivery: lower-revision SDHouseholdMeta + duplicate monthly-settings row.
         do {
@@ -1669,13 +1690,33 @@ import Testing
             return
         }
 
-        let store = try KMSwiftDataStore(baseDirectory: dir)
-        var localBudget = try await store.budgetSettings()
-
         // CloudKit non-atomic delivery: ONLY the duplicate SDSingletonState arrives (no SDHouseholdMeta change at all).
         let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
         let encoder = KMJSON.encoder()
-        let olderTime = Date(timeIntervalSince1970: 1_797_000_000)
+        let olderTime: Date
+        do {
+            let setupContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let setupContext = ModelContext(setupContainer)
+            let existingMeta = try #require(try setupContext.fetch(FetchDescriptor<SDHouseholdMeta>()).first)
+            let existingMonthlyRow = try #require(
+                try setupContext.fetch(FetchDescriptor<SDSingletonState>()).first { $0.key == "monthly-settings" }
+            )
+            let localMonthly = KMMonthlyBudgetSettings(
+                budgetId: existingMeta.budgetId,
+                defaults: ["cat-food": 50_000],
+                monthlyOverrides: [:],
+                defaultTotal: nil,
+                monthlyTotals: [:],
+                defaultBreakdown: nil,
+                monthlyBreakdown: nil
+            )
+            existingMonthlyRow.payloadJSON = try encoder.encode(localMonthly)
+            olderTime = existingMonthlyRow.updatedAt.addingTimeInterval(-120)
+            try setupContext.save()
+        }
+
+        let store = try KMSwiftDataStore(baseDirectory: dir)
+        var localBudget = try await store.budgetSettings()
         do {
             let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
             let directContext = ModelContext(directContainer)
@@ -1734,15 +1775,32 @@ import Testing
         }
 
         let store = try KMSwiftDataStore(baseDirectory: dir)
-        var expGroup = try #require((try await store.categoryGroups()).first { $0.id == "grp-exp" })
+        let expGroup = try #require((try await store.categoryGroups()).first { $0.id == "grp-exp" })
 
-        // Late-arriving duplicate SDCategoryGroup with an older timestamp and no SDHouseholdMeta row.
+        // Late-arriving duplicate SDCategoryGroup (with its remote category) at an older timestamp and no SDHouseholdMeta row.
         let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
         let encoder = KMJSON.encoder()
-        let olderTime = Date(timeIntervalSince1970: 1_797_000_000)
         do {
             let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
             let directContext = ModelContext(directContainer)
+            let existingGroupRow = try #require(
+                try directContext.fetch(FetchDescriptor<SDCategoryGroup>()).first { $0.recordId == "grp-exp" }
+            )
+            let olderTime = existingGroupRow.updatedAt.addingTimeInterval(-120)
+            directContext.insert(
+                SDCategory(
+                    recordId: "cat-remote-only",
+                    ordinal: 99,
+                    name: "他端末カテゴリ",
+                    isIncome: false,
+                    hidden: false,
+                    groupName: expGroup.name,
+                    groupId: "grp-exp",
+                    toneRaw: nil,
+                    usageCount: 0,
+                    updatedAt: olderTime
+                )
+            )
             directContext.insert(
                 SDCategoryGroup(
                     recordId: "grp-exp",
@@ -1757,9 +1815,15 @@ import Testing
             try directContext.save()
         }
 
-        expGroup.categoryIds.append("cat-local-only")
+        let localOnlyCategory = KMCategory(
+            id: "cat-local-only",
+            name: "ローカルカテゴリ",
+            isIncome: false,
+            groupName: expGroup.name,
+            groupId: "grp-exp"
+        )
         do {
-            try await store.saveCategoryGroup(expGroup)
+            try await store.saveCategory(localOnlyCategory)
             Issue.record("Expected staleRevision when a late duplicate SDCategoryGroup arrived after load")
         } catch let error as KMDataError {
             #expect(error == .staleRevision)
@@ -1774,10 +1838,9 @@ import Testing
         }
 
         // Reload and retry consolidates both remote and local category IDs into a single row.
-        var mergedGroup = try #require((try await store.categoryGroups()).first { $0.id == "grp-exp" })
+        let mergedGroup = try #require((try await store.categoryGroups()).first { $0.id == "grp-exp" })
         #expect(mergedGroup.categoryIds.contains("cat-remote-only"))
-        mergedGroup.categoryIds.append("cat-local-only")
-        try await store.saveCategoryGroup(mergedGroup)
+        try await store.saveCategory(localOnlyCategory)
 
         let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
         let verifyContext = ModelContext(verifyContainer)

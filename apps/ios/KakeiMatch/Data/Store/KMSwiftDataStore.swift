@@ -377,6 +377,7 @@ import SwiftData
     ) throws -> Bool {
         let existingRows = try context.fetch(FetchDescriptor<Model>())
         var hasUnrelatedDrift = false
+        var touchedKeysForResolution: Set<String>? = nil
         if let expectedRowsByKey, let modelFingerprint {
             var touchedKeys = Set(targets.map(targetKey))
             switch deletionPolicy {
@@ -396,9 +397,17 @@ import SwiftData
                 modelKey: modelKey,
                 modelFingerprint: modelFingerprint
             )
+            touchedKeysForResolution = touchedKeys
+        }
+        let rowsForResolution: [Model]
+        if let touchedKeys = touchedKeysForResolution {
+            // Leave untouched keys intact so unobserved late duplicates on other keys are never deleted without verification.
+            rowsForResolution = existingRows.filter { touchedKeys.contains(modelKey($0)) }
+        } else {
+            rowsForResolution = existingRows
         }
         var existingByKey = try resolveDuplicates(
-            existingRows,
+            rowsForResolution,
             in: context,
             deletionPolicy: deletionPolicy,
             modelKey: modelKey,
@@ -1211,6 +1220,7 @@ import SwiftData
             modelKey: \.key,
             targetKey: { $0.0 },
             modelUpdatedAt: \.updatedAt,
+            isPreferred: Self.isPreferredSingleton,
             mergeDuplicate: { winner, loser in
                 try Self.mergeSingletonRow(winner: winner, loser: loser, decoder: decoder, encoder: encoder)
             },
@@ -1644,7 +1654,7 @@ import SwiftData
         let singletonGroups = groupedDuplicates(
             try context.fetch(FetchDescriptor<SDSingletonState>()),
             key: \.key,
-            isPreferred: { $0.updatedAt > $1.updatedAt },
+            isPreferred: Self.isPreferredSingleton,
             hadDuplicates: &hadDuplicates
         )
         var singletonMap: [String: Data] = [:]
@@ -1683,7 +1693,7 @@ import SwiftData
 
         let deviceRows = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>())
         if deviceRows.count > 1 { hadDuplicates = true }
-        if let device = deviceRows.max(by: { $0.updatedAt < $1.updatedAt }) {
+        if let device = deviceRows.sorted(by: Self.isPreferredDeviceSettings).first {
             if let theme = KMThemePreference(rawValue: device.themeRaw) {
                 settings.theme = theme
             }
@@ -1832,7 +1842,7 @@ import SwiftData
         let needsDuplicateConsolidation = observed.hadDuplicateRows
 
         guard delta.hasAnyChanges || hasArtifactChanges || needsDuplicateConsolidation else {
-            // Even on a no-op write, reject if SDHouseholdMeta drifted on disk since load.
+            // Even on a no-op write, reject if SDHouseholdMeta or any collection row count drifted on disk since load.
             let checkContext = ModelContext(container)
             let diskMetas = try checkContext.fetch(FetchDescriptor<SDHouseholdMeta>())
             guard !diskMetas.isEmpty else {
@@ -1840,6 +1850,10 @@ import SwiftData
                 throw KMDataError.invalidData("SwiftDataストアのメタ情報が欠けています。")
             }
             if Set(diskMetas.map(Self.fingerprint(meta:))) != observed.metaRows {
+                discardCache()
+                throw KMDataError.staleRevision
+            }
+            if try Self.hasUnobservedRowCountChange(in: checkContext, observed: observed, excluding: []) {
                 discardCache()
                 throw KMDataError.staleRevision
             }
@@ -1932,16 +1946,21 @@ import SwiftData
             // Force a fresh load on the next operation so unrelated remote rows or consolidated duplicates are reflected.
             discardCache()
         } else {
-            let refreshContext = ModelContext(container)
-            let refreshed = try Self.refreshObservedSnapshot(
-                observed,
-                in: refreshContext,
-                touchedCollections: touchedCollections,
-                newRevision: committedRevision,
-                newRevisionToken: committedToken
-            )
-            cachedStore = working
-            cachedObservedSnapshot = refreshed
+            do {
+                let refreshContext = ModelContext(container)
+                let refreshed = try Self.refreshObservedSnapshot(
+                    observed,
+                    in: refreshContext,
+                    touchedCollections: touchedCollections,
+                    newRevision: committedRevision,
+                    newRevisionToken: committedToken
+                )
+                cachedStore = working
+                cachedObservedSnapshot = refreshed
+            } catch {
+                discardCache()
+                throw error
+            }
         }
         return committedRevision
     }
@@ -2025,7 +2044,7 @@ import SwiftData
             let encoder = KMJSON.encoder()
 
             let deviceRows = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>())
-            let sortedDevices = deviceRows.sorted { $0.updatedAt > $1.updatedAt }
+            let sortedDevices = deviceRows.sorted(by: Self.isPreferredDeviceSettings)
             if let device = sortedDevices.first {
                 for loser in sortedDevices.dropFirst() {
                     context.delete(loser)
@@ -2046,7 +2065,7 @@ import SwiftData
             }
 
             let singletons = try context.fetch(FetchDescriptor<SDSingletonState>())
-            let settingsRows = singletons.filter { $0.key == "settings" }.sorted { $0.updatedAt > $1.updatedAt }
+            let settingsRows = singletons.filter { $0.key == "settings" }.sorted(by: Self.isPreferredSingleton)
             if let settingsRow = settingsRows.first {
                 for loser in settingsRows.dropFirst() {
                     try Self.mergeSingletonRow(winner: settingsRow, loser: loser, decoder: decoder, encoder: encoder)
@@ -3265,6 +3284,7 @@ private extension KMSwiftDataStore {
                 targetKey: { $0.0 },
                 modelUpdatedAt: \.updatedAt,
                 modelFingerprint: Self.fingerprint(singleton:),
+                isPreferred: Self.isPreferredSingleton,
                 mergeDuplicate: { winner, loser in
                     try Self.mergeSingletonRow(winner: winner, loser: loser, decoder: decoder, encoder: encoder)
                 },
@@ -3614,7 +3634,7 @@ private extension KMSwiftDataStore {
             in: context,
             deletionPolicy: .removeExplicit([]),
             modelKey: \.key,
-            isPreferred: { $0.updatedAt > $1.updatedAt },
+            isPreferred: Self.isPreferredSingleton,
             mergeDuplicate: { winner, loser in
                 try Self.mergeSingletonRow(winner: winner, loser: loser, decoder: decoder, encoder: encoder)
             }
@@ -3638,8 +3658,8 @@ private extension KMSwiftDataStore {
             try context.fetch(FetchDescriptor<SDLocalDeviceSettings>()),
             in: context,
             deletionPolicy: .removeExplicit([]),
-            modelKey: \.recordId,
-            isPreferred: { $0.updatedAt > $1.updatedAt }
+            modelKey: { _ in "device" },
+            isPreferred: Self.isPreferredDeviceSettings
         )
         _ = try resolveDuplicates(
             try context.fetch(FetchDescriptor<SDProvenance>()),
@@ -3684,6 +3704,19 @@ private extension KMSwiftDataStore {
         if lhs.payload.isEmpty != rhs.payload.isEmpty { return !lhs.payload.isEmpty }
         if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
         return lhs.sha256 > rhs.sha256
+    }
+
+    static func isPreferredSingleton(_ lhs: SDSingletonState, _ rhs: SDSingletonState) -> Bool {
+        if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+        if lhs.payloadJSON.count != rhs.payloadJSON.count { return lhs.payloadJSON.count > rhs.payloadJSON.count }
+        return lhs.payloadJSON.lexicographicallyPrecedes(rhs.payloadJSON)
+    }
+
+    static func isPreferredDeviceSettings(_ lhs: SDLocalDeviceSettings, _ rhs: SDLocalDeviceSettings) -> Bool {
+        if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+        if lhs.recordId != rhs.recordId { return lhs.recordId > rhs.recordId }
+        if lhs.themeRaw != rhs.themeRaw { return lhs.themeRaw > rhs.themeRaw }
+        return lhs.receiptMaskingEnabled && !rhs.receiptMaskingEnabled
     }
 
     // MARK: - Decode & Apply Helpers
