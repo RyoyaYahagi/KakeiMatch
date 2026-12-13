@@ -1509,7 +1509,7 @@ import Testing
         })
         let finalAmount: Int = finalTx.amountYen
         let finalMemo: String? = finalTx.memo
-        let finalExcluded: Bool = finalTx.excludedFromSpending
+        let finalExcluded: Bool? = finalTx.excludedFromSpending
         #expect(finalAmount == -9_876)
         #expect(finalMemo == "保存中リモート編集")
         #expect(finalExcluded == true)
@@ -1535,7 +1535,7 @@ import Testing
         let originalId: String = original.id
         let originalDateRaw: String = original.date.rawValue
         let originalKindRaw: String = original.kind.rawValue
-        let originalCategoryName: String = original.categoryName
+        let originalCategoryName: String? = original.categoryName
         let originalAccountId: String = original.accountId
         let originalCategoryId: String? = original.categoryId
         let originalAmount: Int = original.amountYen
