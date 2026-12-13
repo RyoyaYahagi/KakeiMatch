@@ -2631,7 +2631,7 @@ private extension KMSwiftDataStore {
                     deletedAt: nil
                 )
             },
-            updateIfChanged: { row, item in
+            updateIfChanged: { (row: SDTransaction, item: CollectionDelta<KMTransaction>.Item) in
                 if !item.isNew, row.deletedAt != nil {
                     throw KMDataError.staleRevision
                 }
