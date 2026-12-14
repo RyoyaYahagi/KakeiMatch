@@ -2055,10 +2055,12 @@ import SwiftData
                 }
 
                 if needsDuplicateConsolidation {
+                    let alreadyHandledKeys = expectedDigestsByCollection.mapValues { Set($0.keys) }
                     try Self.consolidateDuplicates(
                         in: context,
                         canonicalBudgetId: diskMeta.budgetId,
                         observed: observed,
+                        excludingKeysByCollection: alreadyHandledKeys,
                         now: now
                     )
                 }
@@ -3547,6 +3549,7 @@ private extension KMSwiftDataStore {
         rows: [Model],
         in context: ModelContext,
         observed: ObservedStoreSnapshot?,
+        excludingKeys: Set<String> = [],
         modelKey: (Model) -> String,
         modelUpdatedAt: (Model) -> Date,
         modelFingerprint: (Model) -> ObservedRowFingerprint,
@@ -3557,7 +3560,8 @@ private extension KMSwiftDataStore {
         let rowsToResolve: [Model]
         if let observed {
             let expectedByKey = observed.collections[kind]?.rowsByKey ?? [:]
-            let observedDuplicateKeys = Set(expectedByKey.compactMap { $0.value.count > 1 ? $0.key : nil })
+            var observedDuplicateKeys = Set(expectedByKey.compactMap { $0.value.count > 1 ? $0.key : nil })
+            observedDuplicateKeys.subtract(excludingKeys)
             guard !observedDuplicateKeys.isEmpty else {
                 return [:]
             }
@@ -3592,6 +3596,7 @@ private extension KMSwiftDataStore {
         in context: ModelContext,
         canonicalBudgetId: String,
         observed: ObservedStoreSnapshot? = nil,
+        excludingKeysByCollection: [ObservedCollectionKind: Set<String>] = [:],
         now: Date
     ) throws {
         let encoder = KMJSON.encoder()
@@ -3602,6 +3607,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDAccount>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.accounts] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(account:),
@@ -3615,6 +3621,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDCategoryGroup>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.groups] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(categoryGroup:),
@@ -3631,6 +3638,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDCategory>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.categories] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(category:),
@@ -3644,6 +3652,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDPayee>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.payees] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(payee:),
@@ -3665,6 +3674,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDTransaction>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.transactions] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(transaction:),
@@ -3683,6 +3693,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDReceipt>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.receipts] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(receipt:),
@@ -3699,6 +3710,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDReceiptDraft>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.receiptDrafts] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(receiptDraft:),
@@ -3715,6 +3727,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDStatementImport>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.imports] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(statementImport:),
@@ -3731,6 +3744,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDStatementTransaction>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.statements] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(statementTransaction:),
@@ -3747,6 +3761,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDReconciliationRun>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.runs] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.completedAt,
             modelFingerprint: Self.fingerprint(reconciliationRun:),
@@ -3763,6 +3778,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDReconciliationResolution>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.resolutions] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(reconciliationResolution:),
@@ -3779,6 +3795,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDSuspectedStatement>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.suspected] ?? [],
             modelKey: \.statementId,
             modelUpdatedAt: \.markedAt,
             modelFingerprint: Self.fingerprint(suspected:),
@@ -3793,6 +3810,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDRecurringTransaction>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.recurring] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(recurring:),
@@ -3809,6 +3827,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDPayrollRecord>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.payroll] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(payroll:),
@@ -3825,6 +3844,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDCategoryLearningRule>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.rules] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(rule:),
@@ -3841,6 +3861,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDCategoryRuleOverride>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.ruleOverrides] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(ruleOverride:),
@@ -3858,6 +3879,7 @@ private extension KMSwiftDataStore {
             rows: singletonRows,
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.singletons] ?? [],
             modelKey: \.key,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(singleton:),
@@ -3894,6 +3916,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDArtifact>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.artifacts] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.createdAt,
             modelFingerprint: Self.fingerprint(artifact:),
@@ -3904,6 +3927,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDLocalDeviceSettings>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.deviceSettings] ?? [],
             modelKey: { _ in "device" },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(deviceSettings:),
@@ -3914,6 +3938,7 @@ private extension KMSwiftDataStore {
             rows: try context.fetch(FetchDescriptor<SDProvenance>()),
             in: context,
             observed: observed,
+            excludingKeys: excludingKeysByCollection[.provenance] ?? [],
             modelKey: \.recordId,
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(provenance:)
