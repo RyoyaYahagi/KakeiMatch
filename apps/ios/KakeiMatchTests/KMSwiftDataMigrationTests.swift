@@ -3731,16 +3731,17 @@ import Testing
         }
 
         _ = try await seedLegacyStore(in: dirA)
-        _ = try await seedLegacyStore(in: dirB)
-        guard case .migrated(let storeIdA, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dirA),
-              case .migrated(let storeIdB, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dirB)
-        else {
-            Issue.record("Expected both migrations to succeed")
+        guard case .migrated(let storeIdA, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dirA) else {
+            Issue.record("Expected migration to succeed")
             return
         }
 
+        // Clone Device A's migrated store directory to Device B so both devices share the same seeded record IDs.
+        try FileManager.default.removeItem(at: dirB)
+        try FileManager.default.copyItem(at: dirA, to: dirB)
+
         let storeDirA = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dirA, storeId: storeIdA)
-        let storeDirB = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dirB, storeId: storeIdB)
+        let storeDirB = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dirB, storeId: storeIdA)
 
         let storeA = try KMSwiftDataStore(baseDirectory: dirA, cloudKitPolicy: .disabled)
         let transfer = try await storeA.saveTransfer(.init(
@@ -3800,7 +3801,7 @@ import Testing
         try KMSwiftDataStore.mergeSyncRecords(from: storeDirB, into: storeDirA, now: Date())
 
         let storeAFinal = try KMSwiftDataStore(baseDirectory: dirA, cloudKitPolicy: .disabled)
-        let finalTxs: [KMTransaction] = try await storeAFinal.transactions(matching: .init())
+        let finalTxs: [KMTransaction] = try await storeAFinal.transactions(matching: .init(includeIncomingTransfers: true))
         #expect(finalTxs.contains { $0.id == leg1Id })
         #expect(finalTxs.contains { $0.id == leg2Id })
 
@@ -3946,8 +3947,8 @@ import Testing
         let tOld = Date(timeIntervalSince1970: 1_760_000_100)
         let tNew = Date(timeIntervalSince1970: 1_760_000_500)
         let mergeNow = Date(timeIntervalSince1970: 1_760_009_000)
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
+        let encoder = KMJSON.encoder()
+        let decoder = KMJSON.decoder()
 
         let runTargetNewer = "run-target-newer"
         let runSourceNewer = "run-source-newer"
