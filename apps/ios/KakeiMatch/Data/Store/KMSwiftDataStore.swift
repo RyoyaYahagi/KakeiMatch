@@ -181,6 +181,29 @@ import SwiftData
     /// CloudKit-backed store may already contain records added by another device.
     /// Upserts local `household-sync` records by stable `recordId`/`key` WITHOUT deleting any
     /// records that exist only in `targetStoreDirectory` (and is idempotent on re-execution).
+    struct SourceSyncTimestamps: Sendable {
+        var accounts: [String: Date] = [:]
+        var groups: [String: Date] = [:]
+        var categories: [String: Date] = [:]
+        var payees: [String: Date] = [:]
+        var transactions: [String: Date] = [:]
+        var receipts: [String: Date] = [:]
+        var receiptDrafts: [String: Date] = [:]
+        var imports: [String: Date] = [:]
+        var statements: [String: Date] = [:]
+        var runs: [String: Date] = [:]
+        var resolutions: [String: Date] = [:]
+        var suspected: [String: Date] = [:]
+        var recurring: [String: Date] = [:]
+        var payroll: [String: Date] = [:]
+        var rules: [String: Date] = [:]
+        var ruleOverrides: [String: Date] = [:]
+        var singletons: [String: Date] = [:]
+        var artifacts: [String: Date] = [:]
+
+        static let empty = SourceSyncTimestamps()
+    }
+
     static func mergeSyncRecords(
         from sourceStoreDirectory: URL,
         into targetStoreDirectory: URL,
@@ -188,7 +211,7 @@ import SwiftData
         now: Date = Date()
     ) throws {
         let sourceSnapshot = try readStagingSnapshot(from: sourceStoreDirectory)
-        let sourceTransactionUpdatedAt = try readSourceTransactionUpdatedAt(from: sourceStoreDirectory)
+        let sourceTimestamps = try readSourceSyncTimestamps(from: sourceStoreDirectory)
         let targetConfig = ModelConfiguration(
             KMCloudKitStoreRole.householdSync.rawValue,
             schema: KMSwiftDataSchema.syncSchema,
@@ -203,14 +226,36 @@ import SwiftData
             try mergeLocalSnapshotIntoSyncContext(
                 sourceSnapshot,
                 legacyProfileId: legacyProfileId,
-                sourceTransactionUpdatedAt: sourceTransactionUpdatedAt,
+                sourceTimestamps: sourceTimestamps,
                 in: context,
                 now: now
             )
         }
     }
 
-    private static func readSourceTransactionUpdatedAt(from storeDirectory: URL) throws -> [String: Date] {
+    private static func readLatestTimestamps<Model: PersistentModel>(
+        of _: Model.Type,
+        in context: ModelContext,
+        key: (Model) -> String,
+        timestamp: (Model) -> Date,
+        where predicate: (Model) -> Bool = { _ in true }
+    ) throws -> [String: Date] {
+        let rows = try context.fetch(FetchDescriptor<Model>())
+        var result: [String: Date] = [:]
+        result.reserveCapacity(rows.count)
+        for row in rows where predicate(row) {
+            let k = key(row)
+            let ts = timestamp(row)
+            if let existing = result[k] {
+                result[k] = max(existing, ts)
+            } else {
+                result[k] = ts
+            }
+        }
+        return result
+    }
+
+    private static func readSourceSyncTimestamps(from storeDirectory: URL) throws -> SourceSyncTimestamps {
         let syncConfig = ModelConfiguration(
             KMCloudKitStoreRole.householdSync.rawValue,
             schema: KMSwiftDataSchema.syncSchema,
@@ -222,17 +267,32 @@ import SwiftData
             configurations: [syncConfig]
         )
         let context = ModelContext(container)
-        let rows = try context.fetch(FetchDescriptor<SDTransaction>())
-        var result: [String: Date] = [:]
-        result.reserveCapacity(rows.count)
-        for row in rows where row.deletedAt == nil {
-            if let existing = result[row.recordId] {
-                result[row.recordId] = max(existing, row.updatedAt)
-            } else {
-                result[row.recordId] = row.updatedAt
-            }
-        }
-        return result
+        return SourceSyncTimestamps(
+            accounts: try readLatestTimestamps(of: SDAccount.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            groups: try readLatestTimestamps(of: SDCategoryGroup.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            categories: try readLatestTimestamps(of: SDCategory.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            payees: try readLatestTimestamps(of: SDPayee.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            transactions: try readLatestTimestamps(
+                of: SDTransaction.self,
+                in: context,
+                key: \.recordId,
+                timestamp: \.updatedAt,
+                where: { $0.deletedAt == nil }
+            ),
+            receipts: try readLatestTimestamps(of: SDReceipt.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            receiptDrafts: try readLatestTimestamps(of: SDReceiptDraft.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            imports: try readLatestTimestamps(of: SDStatementImport.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            statements: try readLatestTimestamps(of: SDStatementTransaction.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            runs: try readLatestTimestamps(of: SDReconciliationRun.self, in: context, key: \.recordId, timestamp: \.completedAt),
+            resolutions: try readLatestTimestamps(of: SDReconciliationResolution.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            suspected: try readLatestTimestamps(of: SDSuspectedStatement.self, in: context, key: \.statementId, timestamp: \.markedAt),
+            recurring: try readLatestTimestamps(of: SDRecurringTransaction.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            payroll: try readLatestTimestamps(of: SDPayrollRecord.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            rules: try readLatestTimestamps(of: SDCategoryLearningRule.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            ruleOverrides: try readLatestTimestamps(of: SDCategoryRuleOverride.self, in: context, key: \.recordId, timestamp: \.updatedAt),
+            singletons: try readLatestTimestamps(of: SDSingletonState.self, in: context, key: \.key, timestamp: \.updatedAt),
+            artifacts: try readLatestTimestamps(of: SDArtifact.self, in: context, key: \.recordId, timestamp: \.createdAt)
+        )
     }
 
     /// Explicitly opts into CloudKit private sync for an already-verified SwiftData store.
@@ -521,6 +581,7 @@ import SwiftData
         isPreferred: ((Model, Model) -> Bool)? = nil,
         mergeDuplicate: ((Model, Model) throws -> Void)? = nil,
         mergeGroup: ((Model, [Model]) throws -> Void)? = nil,
+        softDelete: ((Model) -> Void)? = nil,
         makeModel: (CollectionDelta<Element>.Item) throws -> Model,
         updateIfChanged: (Model, CollectionDelta<Element>.Item) throws -> Void
     ) throws -> Bool {
@@ -583,9 +644,18 @@ import SwiftData
 
         for deletedKey in delta.deletions {
             if let removed = existingByKey.removeValue(forKey: deletedKey) {
-                context.delete(removed)
+                if let softDelete {
+                    softDelete(removed)
+                    if let modelFingerprint {
+                        onExpectedDigest?(deletedKey, modelFingerprint(removed).contentDigest)
+                    }
+                } else {
+                    context.delete(removed)
+                    onExpectedDigest?(deletedKey, nil)
+                }
+            } else {
+                onExpectedDigest?(deletedKey, nil)
             }
-            onExpectedDigest?(deletedKey, nil)
         }
         return hasUnrelatedDrift
     }
@@ -603,7 +673,7 @@ import SwiftData
     private static func mergeLocalSnapshotIntoSyncContext(
         _ snapshot: KMLegacySnapshot,
         legacyProfileId: UUID?,
-        sourceTransactionUpdatedAt: [String: Date] = [:],
+        sourceTimestamps: SourceSyncTimestamps = .empty,
         in context: ModelContext,
         now: Date = Date()
     ) throws {
@@ -614,7 +684,7 @@ import SwiftData
             deletionScope: .additiveOnly,
             artifactSync: .additiveOnly(snapshot.artifacts),
             monotonicMetaRevision: true,
-            sourceTransactionUpdatedAt: sourceTransactionUpdatedAt,
+            sourceTimestamps: sourceTimestamps,
             now: now
         )
     }
@@ -643,9 +713,11 @@ import SwiftData
             in: context,
             targets: [snapshot.settings],
             deletionPolicy: .removeUnlisted,
-            modelKey: \.recordId,
+            modelKey: { _ in "device" },
             targetKey: { _ in "device" },
             modelUpdatedAt: \.updatedAt,
+            modelFingerprint: Self.fingerprint(deviceSettings:),
+            isPreferred: Self.isPreferredDeviceSettings,
             makeModel: { settings in
                 SDLocalDeviceSettings(
                     recordId: "device",
@@ -671,6 +743,7 @@ import SwiftData
                 modelKey: \.recordId,
                 targetKey: \.id,
                 modelUpdatedAt: \.updatedAt,
+                modelFingerprint: Self.fingerprint(provenance:),
                 makeModel: { entry in
                     SDProvenance(
                         recordId: entry.id,
@@ -700,7 +773,7 @@ import SwiftData
         deletionScope: DeletionScope,
         artifactSync: ArtifactSyncMode,
         monotonicMetaRevision: Bool,
-        sourceTransactionUpdatedAt: [String: Date] = [:],
+        sourceTimestamps: SourceSyncTimestamps = .empty,
         now: Date
     ) throws {
         let encoder = KMJSON.encoder()
@@ -764,7 +837,13 @@ import SwiftData
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(account:),
             makeModel: { index, account in
-                SDAccount(
+                let rowUpdatedAt: Date
+                if case .additiveOnly = deletionScope {
+                    rowUpdatedAt = sourceTimestamps.accounts[account.id] ?? account.updatedAt ?? now
+                } else {
+                    rowUpdatedAt = now
+                }
+                return SDAccount(
                     recordId: account.id,
                     ordinal: index,
                     name: account.name,
@@ -774,11 +853,23 @@ import SwiftData
                     statementProviderRaw: account.statementProvider?.rawValue,
                     offbudget: account.offbudget,
                     domainUpdatedAt: account.updatedAt,
-                    updatedAt: now
+                    updatedAt: rowUpdatedAt
                 )
             },
             updateIfChanged: { row, entry in
                 let (index, account) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = sourceTimestamps.accounts[account.id] ?? account.updatedAt ?? Date.distantPast
+                    let existing = try Self.decodeAccount(row)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        let merged = Self.mergeAccountDomain(existing, account)
+                        Self.applyAccountDomain(merged, to: row, now: row.updatedAt)
+                    } else {
+                        let merged = Self.mergeAccountDomain(account, existing)
+                        Self.applyAccountDomain(merged, to: row, now: sourceUpdatedAt)
+                    }
+                    return
+                }
                 var changed = false
                 changed = assignIfChanged(&row.ordinal, to: index) || changed
                 changed = assignIfChanged(&row.name, to: account.name) || changed
@@ -802,18 +893,36 @@ import SwiftData
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(categoryGroup:),
             makeModel: { index, group in
-                SDCategoryGroup(
+                let rowUpdatedAt: Date
+                if case .additiveOnly = deletionScope {
+                    rowUpdatedAt = sourceTimestamps.groups[group.id] ?? now
+                } else {
+                    rowUpdatedAt = now
+                }
+                return SDCategoryGroup(
                     recordId: group.id,
                     ordinal: index,
                     name: group.name,
                     isIncome: group.isIncome,
                     hidden: group.hidden,
                     categoryIdsJSON: try encoder.encode(group.categoryIds),
-                    updatedAt: now
+                    updatedAt: rowUpdatedAt
                 )
             },
             updateIfChanged: { row, entry in
                 let (index, group) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = sourceTimestamps.groups[group.id] ?? Date.distantPast
+                    let existing = try Self.decodeCategoryGroup(row, decoder: decoder)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        let merged = Self.mergeCategoryGroupDomain(existing, group)
+                        try Self.applyCategoryGroupDomain(merged, ordinal: nil, to: row, encoder: encoder, now: row.updatedAt)
+                    } else {
+                        let merged = Self.mergeCategoryGroupDomain(group, existing)
+                        try Self.applyCategoryGroupDomain(merged, ordinal: nil, to: row, encoder: encoder, now: sourceUpdatedAt)
+                    }
+                    return
+                }
                 let categoryIdsJSON = try encoder.encode(group.categoryIds)
                 var changed = false
                 changed = assignIfChanged(&row.ordinal, to: index) || changed
@@ -835,7 +944,13 @@ import SwiftData
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(category:),
             makeModel: { index, category in
-                SDCategory(
+                let rowUpdatedAt: Date
+                if case .additiveOnly = deletionScope {
+                    rowUpdatedAt = sourceTimestamps.categories[category.id] ?? category.updatedAt ?? now
+                } else {
+                    rowUpdatedAt = now
+                }
+                return SDCategory(
                     recordId: category.id,
                     ordinal: index,
                     name: category.name,
@@ -846,11 +961,23 @@ import SwiftData
                     toneRaw: category.tone?.rawValue,
                     usageCount: category.usageCount,
                     domainUpdatedAt: category.updatedAt,
-                    updatedAt: now
+                    updatedAt: rowUpdatedAt
                 )
             },
             updateIfChanged: { row, entry in
                 let (index, category) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = sourceTimestamps.categories[category.id] ?? category.updatedAt ?? Date.distantPast
+                    let existing = try Self.decodeCategory(row)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        let merged = Self.mergeCategoryDomain(existing, category)
+                        Self.applyCategoryDomain(merged, ordinal: nil, to: row, now: row.updatedAt)
+                    } else {
+                        let merged = Self.mergeCategoryDomain(category, existing)
+                        Self.applyCategoryDomain(merged, ordinal: nil, to: row, now: sourceUpdatedAt)
+                    }
+                    return
+                }
                 var changed = false
                 changed = assignIfChanged(&row.ordinal, to: index) || changed
                 changed = assignIfChanged(&row.name, to: category.name) || changed
@@ -875,16 +1002,43 @@ import SwiftData
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(payee:),
             makeModel: { index, payee in
-                SDPayee(
+                let rowUpdatedAt: Date
+                if case .additiveOnly = deletionScope {
+                    rowUpdatedAt = sourceTimestamps.payees[payee.id] ?? now
+                } else {
+                    rowUpdatedAt = now
+                }
+                return SDPayee(
                     recordId: payee.id,
                     ordinal: index,
                     name: payee.name,
                     transferAccountId: payee.transferAccountId,
-                    updatedAt: now
+                    updatedAt: rowUpdatedAt
                 )
             },
             updateIfChanged: { row, entry in
                 let (index, payee) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = sourceTimestamps.payees[payee.id] ?? Date.distantPast
+                    if row.updatedAt >= sourceUpdatedAt {
+                        if row.name.isEmpty && !payee.name.isEmpty {
+                            row.name = payee.name
+                        }
+                        if row.transferAccountId == nil && payee.transferAccountId != nil {
+                            row.transferAccountId = payee.transferAccountId
+                        }
+                    } else {
+                        var changed = false
+                        if !payee.name.isEmpty {
+                            changed = assignIfChanged(&row.name, to: payee.name) || changed
+                        }
+                        if let transferId = payee.transferAccountId {
+                            changed = assignIfChanged(&row.transferAccountId, to: transferId) || changed
+                        }
+                        if changed { row.updatedAt = sourceUpdatedAt }
+                    }
+                    return
+                }
                 var changed = false
                 changed = assignIfChanged(&row.ordinal, to: index) || changed
                 changed = assignIfChanged(&row.name, to: payee.name) || changed
@@ -915,7 +1069,7 @@ import SwiftData
                 let splitsJSON = try tx.splits.map { try encoder.encode($0) }
                 let rowUpdatedAt: Date
                 if case .additiveOnly = deletionScope {
-                    rowUpdatedAt = sourceTransactionUpdatedAt[tx.id] ?? tx.updatedAt ?? now
+                    rowUpdatedAt = sourceTimestamps.transactions[tx.id] ?? tx.updatedAt ?? now
                 } else {
                     rowUpdatedAt = now
                 }
@@ -947,7 +1101,7 @@ import SwiftData
             updateIfChanged: { (row: SDTransaction, entry: (offset: Int, element: KMTransaction)) in
                 let (index, tx) = entry
                 if case .additiveOnly = deletionScope {
-                    let sourceUpdatedAt = sourceTransactionUpdatedAt[tx.id] ?? tx.updatedAt ?? Date.distantPast
+                    let sourceUpdatedAt = sourceTimestamps.transactions[tx.id] ?? tx.updatedAt ?? Date.distantPast
                     if let targetDeletedAt = row.deletedAt {
                         // Never resurrect a transaction deleted on another device unless local copy is strictly newer.
                         guard sourceUpdatedAt > targetDeletedAt else {
@@ -1017,6 +1171,20 @@ import SwiftData
             },
             updateIfChanged: { row, entry in
                 let (index, receipt) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = max(sourceTimestamps.receipts[receipt.id] ?? Date.distantPast, receipt.updatedAt)
+                    let existing = try decoder.decode(KMReceipt.self, from: row.payloadJSON)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        var merged = Self.mergeReceiptDomain(existing, receipt)
+                        merged.updatedAt = row.updatedAt
+                        try Self.applyReceiptDomain(merged, to: row, encoder: encoder)
+                    } else {
+                        var merged = Self.mergeReceiptDomain(receipt, existing)
+                        merged.updatedAt = sourceUpdatedAt
+                        try Self.applyReceiptDomain(merged, to: row, encoder: encoder)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(receipt)
                 assignIfChanged(&row.ordinal, to: index)
                 assignIfChanged(&row.createdAt, to: receipt.createdAt)
@@ -1049,6 +1217,20 @@ import SwiftData
             },
             updateIfChanged: { row, entry in
                 let (index, pair) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = max(sourceTimestamps.receiptDrafts[pair.key] ?? Date.distantPast, pair.value.updatedAt)
+                    let existing = try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: row.payloadJSON)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        var merged = Self.mergeReceiptDraftDomain(existing, pair.value)
+                        merged.updatedAt = row.updatedAt
+                        try Self.applyReceiptDraftDomain(merged, to: row, encoder: encoder)
+                    } else {
+                        var merged = Self.mergeReceiptDraftDomain(pair.value, existing)
+                        merged.updatedAt = sourceUpdatedAt
+                        try Self.applyReceiptDraftDomain(merged, to: row, encoder: encoder)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(pair.value)
                 assignIfChanged(&row.ordinal, to: index)
                 assignIfChanged(&row.kindRaw, to: pair.value.kind.rawValue)
@@ -1078,6 +1260,20 @@ import SwiftData
             },
             updateIfChanged: { row, entry in
                 let (index, item) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = max(sourceTimestamps.imports[item.id] ?? Date.distantPast, item.updatedAt)
+                    let existing = try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: row.payloadJSON)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        var merged = Self.mergeStatementImportDomain(existing, item)
+                        merged.updatedAt = row.updatedAt
+                        try Self.applyStatementImportDomain(merged, to: row, encoder: encoder)
+                    } else {
+                        var merged = Self.mergeStatementImportDomain(item, existing)
+                        merged.updatedAt = sourceUpdatedAt
+                        try Self.applyStatementImportDomain(merged, to: row, encoder: encoder)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(item)
                 assignIfChanged(&row.ordinal, to: index)
                 assignIfChanged(&row.kindRaw, to: item.kind.rawValue)
@@ -1097,7 +1293,13 @@ import SwiftData
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(statementTransaction:),
             makeModel: { index, stmt in
-                SDStatementTransaction(
+                let rowUpdatedAt: Date
+                if case .additiveOnly = deletionScope {
+                    rowUpdatedAt = sourceTimestamps.statements[stmt.id] ?? now
+                } else {
+                    rowUpdatedAt = now
+                }
+                return SDStatementTransaction(
                     recordId: stmt.id,
                     ordinal: index,
                     importId: stmt.importId,
@@ -1106,11 +1308,23 @@ import SwiftData
                     amountYen: stmt.amountYen,
                     merchant: stmt.merchant,
                     payloadJSON: try encoder.encode(stmt),
-                    updatedAt: now
+                    updatedAt: rowUpdatedAt
                 )
             },
             updateIfChanged: { row, entry in
                 let (index, stmt) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = sourceTimestamps.statements[stmt.id] ?? Date.distantPast
+                    let existing = try decoder.decode(KMStatementTransaction.self, from: row.payloadJSON)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        let merged = Self.mergeStatementTransactionDomain(existing, stmt)
+                        try Self.applyStatementTransactionDomain(merged, to: row, encoder: encoder, now: row.updatedAt)
+                    } else {
+                        let merged = Self.mergeStatementTransactionDomain(stmt, existing)
+                        try Self.applyStatementTransactionDomain(merged, to: row, encoder: encoder, now: sourceUpdatedAt)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(stmt)
                 var changed = false
                 changed = assignIfChanged(&row.ordinal, to: index) || changed
@@ -1144,6 +1358,18 @@ import SwiftData
             },
             updateIfChanged: { row, entry in
                 let (index, run) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceCompletedAt = max(sourceTimestamps.runs[run.runId] ?? Date.distantPast, run.completedAt)
+                    let existing = try decoder.decode(KMReconciliationRun.self, from: row.payloadJSON)
+                    if row.completedAt >= sourceCompletedAt {
+                        let merged = Self.mergeReconciliationRunDomain(existing, run)
+                        try Self.applyReconciliationRunDomain(merged, to: row, encoder: encoder)
+                    } else {
+                        let merged = Self.mergeReconciliationRunDomain(run, existing)
+                        try Self.applyReconciliationRunDomain(merged, to: row, encoder: encoder)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(run)
                 assignIfChanged(&row.ordinal, to: index)
                 assignIfChanged(&row.createdAt, to: run.createdAt)
@@ -1175,6 +1401,20 @@ import SwiftData
             },
             updateIfChanged: { row, entry in
                 let (index, resolution) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = max(sourceTimestamps.resolutions[resolution.id] ?? Date.distantPast, resolution.updatedAt)
+                    let existing = try decoder.decode(KMReconciliationResolution.self, from: row.payloadJSON)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        var merged = Self.mergeReconciliationResolutionDomain(existing, resolution)
+                        merged.updatedAt = row.updatedAt
+                        try Self.applyReconciliationResolutionDomain(merged, to: row, encoder: encoder)
+                    } else {
+                        var merged = Self.mergeReconciliationResolutionDomain(resolution, existing)
+                        merged.updatedAt = sourceUpdatedAt
+                        try Self.applyReconciliationResolutionDomain(merged, to: row, encoder: encoder)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(resolution)
                 assignIfChanged(&row.ordinal, to: index)
                 assignIfChanged(&row.runId, to: resolution.runId)
@@ -1205,6 +1445,13 @@ import SwiftData
             },
             updateIfChanged: { row, entry in
                 let (index, suspected) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceMarkedAt = max(sourceTimestamps.suspected[suspected.statementId] ?? Date.distantPast, suspected.markedAt)
+                    if sourceMarkedAt > row.markedAt {
+                        row.markedAt = sourceMarkedAt
+                    }
+                    return
+                }
                 assignIfChanged(&row.ordinal, to: index)
                 assignIfChanged(&row.statementId, to: suspected.statementId)
                 assignIfChanged(&row.markedAt, to: suspected.markedAt)
@@ -1221,7 +1468,13 @@ import SwiftData
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(recurring:),
             makeModel: { index, rec in
-                SDRecurringTransaction(
+                let rowUpdatedAt: Date
+                if case .additiveOnly = deletionScope {
+                    rowUpdatedAt = sourceTimestamps.recurring[rec.id] ?? now
+                } else {
+                    rowUpdatedAt = now
+                }
+                return SDRecurringTransaction(
                     recordId: rec.id,
                     ordinal: index,
                     name: rec.name,
@@ -1230,11 +1483,23 @@ import SwiftData
                     categoryId: rec.categoryId,
                     accountId: rec.accountId,
                     payloadJSON: try encoder.encode(rec),
-                    updatedAt: now
+                    updatedAt: rowUpdatedAt
                 )
             },
             updateIfChanged: { row, entry in
                 let (index, rec) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = sourceTimestamps.recurring[rec.id] ?? Date.distantPast
+                    let existing = try decoder.decode(KMRecurringTransaction.self, from: row.payloadJSON)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        let merged = Self.mergeRecurringDomain(existing, rec)
+                        try Self.applyRecurringDomain(merged, to: row, encoder: encoder, now: row.updatedAt)
+                    } else {
+                        let merged = Self.mergeRecurringDomain(rec, existing)
+                        try Self.applyRecurringDomain(merged, to: row, encoder: encoder, now: sourceUpdatedAt)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(rec)
                 var changed = false
                 changed = assignIfChanged(&row.ordinal, to: index) || changed
@@ -1270,6 +1535,20 @@ import SwiftData
             },
             updateIfChanged: { row, entry in
                 let (index, pay) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = max(sourceTimestamps.payroll[pay.id] ?? Date.distantPast, pay.updatedAt)
+                    let existing = try decoder.decode(KMPayrollRecord.self, from: row.payloadJSON)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        var merged = Self.mergePayrollDomain(existing, pay)
+                        merged.updatedAt = row.updatedAt
+                        try Self.applyPayrollDomain(merged, to: row, encoder: encoder)
+                    } else {
+                        var merged = Self.mergePayrollDomain(pay, existing)
+                        merged.updatedAt = sourceUpdatedAt
+                        try Self.applyPayrollDomain(merged, to: row, encoder: encoder)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(pay)
                 assignIfChanged(&row.ordinal, to: index)
                 assignIfChanged(&row.actualTransactionId, to: pay.actualTransactionId)
@@ -1290,18 +1569,36 @@ import SwiftData
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(rule:),
             makeModel: { index, rule in
-                SDCategoryLearningRule(
+                let rowUpdatedAt: Date
+                if case .additiveOnly = deletionScope {
+                    rowUpdatedAt = sourceTimestamps.rules[rule.id] ?? now
+                } else {
+                    rowUpdatedAt = now
+                }
+                return SDCategoryLearningRule(
                     recordId: rule.id,
                     ordinal: index,
                     targetTypeRaw: rule.targetType.rawValue,
                     normalizedName: rule.normalizedName,
                     categoryId: rule.categoryId,
                     payloadJSON: try encoder.encode(rule),
-                    updatedAt: now
+                    updatedAt: rowUpdatedAt
                 )
             },
             updateIfChanged: { row, entry in
                 let (index, rule) = entry
+                if case .additiveOnly = deletionScope {
+                    let sourceUpdatedAt = sourceTimestamps.rules[rule.id] ?? Date.distantPast
+                    let existing = try decoder.decode(KMCategoryLearningRule.self, from: row.payloadJSON)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        let merged = Self.mergeCategoryLearningRuleDomain(existing, rule)
+                        try Self.applyCategoryLearningRuleDomain(merged, to: row, encoder: encoder, now: row.updatedAt)
+                    } else {
+                        let merged = Self.mergeCategoryLearningRuleDomain(rule, existing)
+                        try Self.applyCategoryLearningRuleDomain(merged, to: row, encoder: encoder, now: sourceUpdatedAt)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(rule)
                 var changed = false
                 changed = assignIfChanged(&row.ordinal, to: index) || changed
@@ -1323,17 +1620,37 @@ import SwiftData
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(ruleOverride:),
             makeModel: { index, override in
-                SDCategoryRuleOverride(
-                    recordId: "\(override.targetType.rawValue):\(override.normalizedName)",
+                let recordId = "\(override.targetType.rawValue):\(override.normalizedName)"
+                let rowUpdatedAt: Date
+                if case .additiveOnly = deletionScope {
+                    rowUpdatedAt = sourceTimestamps.ruleOverrides[recordId] ?? now
+                } else {
+                    rowUpdatedAt = now
+                }
+                return SDCategoryRuleOverride(
+                    recordId: recordId,
                     ordinal: index,
                     targetTypeRaw: override.targetType.rawValue,
                     normalizedName: override.normalizedName,
                     payloadJSON: try encoder.encode(override),
-                    updatedAt: now
+                    updatedAt: rowUpdatedAt
                 )
             },
             updateIfChanged: { row, entry in
                 let (index, override) = entry
+                if case .additiveOnly = deletionScope {
+                    let recordId = "\(override.targetType.rawValue):\(override.normalizedName)"
+                    let sourceUpdatedAt = sourceTimestamps.ruleOverrides[recordId] ?? Date.distantPast
+                    let existing = try decoder.decode(KMCategoryRuleOverride.self, from: row.payloadJSON)
+                    if row.updatedAt >= sourceUpdatedAt {
+                        let merged = Self.mergeCategoryRuleOverrideDomain(existing, override)
+                        try Self.applyCategoryRuleOverrideDomain(merged, to: row, encoder: encoder, now: row.updatedAt)
+                    } else {
+                        let merged = Self.mergeCategoryRuleOverrideDomain(override, existing)
+                        try Self.applyCategoryRuleOverrideDomain(merged, to: row, encoder: encoder, now: sourceUpdatedAt)
+                    }
+                    return
+                }
                 let payload = try encoder.encode(override)
                 var changed = false
                 changed = assignIfChanged(&row.ordinal, to: index) || changed
@@ -1365,19 +1682,22 @@ import SwiftData
                 try Self.mergeSingletonRow(winner: winner, loser: loser, decoder: decoder, encoder: encoder)
             },
             makeModel: { key, payload in
-                SDSingletonState(key: key, payloadJSON: payload, updatedAt: now)
+                let rowUpdatedAt = monotonicMetaRevision ? (sourceTimestamps.singletons[key] ?? now) : now
+                return SDSingletonState(key: key, payloadJSON: payload, updatedAt: rowUpdatedAt)
             },
             updateIfChanged: { row, entry in
                 if monotonicMetaRevision {
+                    let sourceUpdatedAt = sourceTimestamps.singletons[entry.0] ?? Date.distantPast
+                    let targetIsNewer = row.updatedAt >= sourceUpdatedAt
                     let merged = try Self.mergeSingletonPayload(
                         key: entry.0,
-                        newer: row.payloadJSON,
-                        older: entry.1,
+                        newer: targetIsNewer ? row.payloadJSON : entry.1,
+                        older: targetIsNewer ? entry.1 : row.payloadJSON,
                         decoder: decoder,
                         encoder: encoder
                     )
                     if assignIfChanged(&row.payloadJSON, to: merged) {
-                        row.updatedAt = now
+                        row.updatedAt = targetIsNewer ? row.updatedAt : sourceUpdatedAt
                     }
                 } else if assignIfChanged(&row.payloadJSON, to: entry.1) {
                     row.updatedAt = now
@@ -1395,6 +1715,8 @@ import SwiftData
                 modelKey: \.recordId,
                 targetKey: \.metadata.id,
                 modelUpdatedAt: \.createdAt,
+                modelFingerprint: Self.fingerprint(artifact:),
+                isPreferred: Self.isPreferredArtifact,
                 makeModel: { artifact in
                     SDArtifact(
                         recordId: artifact.metadata.id,
@@ -1430,6 +1752,8 @@ import SwiftData
                     modelKey: \.recordId,
                     targetKey: \.metadata.id,
                     modelUpdatedAt: \.createdAt,
+                    modelFingerprint: Self.fingerprint(artifact:),
+                    isPreferred: Self.isPreferredArtifact,
                     makeModel: { artifact in
                         SDArtifact(
                             recordId: artifact.metadata.id,
@@ -1465,6 +1789,8 @@ import SwiftData
                 modelKey: \.recordId,
                 targetKey: \.metadata.id,
                 modelUpdatedAt: \.createdAt,
+                modelFingerprint: Self.fingerprint(artifact:),
+                isPreferred: Self.isPreferredArtifact,
                 makeModel: { artifact in
                     SDArtifact(
                         recordId: artifact.metadata.id,
@@ -1478,12 +1804,21 @@ import SwiftData
                     )
                 },
                 updateIfChanged: { row, artifact in
+                    let sourceCreatedAt = max(sourceTimestamps.artifacts[artifact.metadata.id] ?? Date.distantPast, artifact.metadata.createdAt)
+                    let targetHasPayload = !row.payload.isEmpty
+                    let sourceHasPayload = !artifact.data.isEmpty
+                    if targetHasPayload && !sourceHasPayload {
+                        return
+                    }
+                    if targetHasPayload == sourceHasPayload && row.createdAt >= sourceCreatedAt {
+                        return
+                    }
                     let metadataJSON = try encoder.encode(artifact.metadata)
                     let digest = KMMigrationVerifier.sha256Hex(artifact.data)
                     assignIfChanged(&row.ownerKind, to: artifact.metadata.ownerKind)
                     assignIfChanged(&row.ownerId, to: artifact.metadata.ownerId)
                     assignIfChanged(&row.contentType, to: artifact.metadata.contentType)
-                    assignIfChanged(&row.createdAt, to: artifact.metadata.createdAt)
+                    assignIfChanged(&row.createdAt, to: sourceCreatedAt)
                     assignIfChanged(&row.metadataJSON, to: metadataJSON)
                     if row.sha256 != digest {
                         row.payload = artifact.data
@@ -2971,6 +3306,11 @@ private extension KMSwiftDataStore {
                         now: now
                     )
                 },
+                softDelete: { (row: SDTransaction) in
+                    let tombstoneAt = max(now, row.updatedAt, row.deletedAt ?? .distantPast)
+                    row.deletedAt = tombstoneAt
+                    row.updatedAt = tombstoneAt
+                },
                 makeModel: { item in
                     let tx = item.value
                     let splitsJSON = try tx.splits.map { try encoder.encode($0) }
@@ -4034,9 +4374,8 @@ private extension KMSwiftDataStore {
         for otherActive in activeRows.dropFirst() {
             merged = Self.mergeTransactionDomain(merged, try Self.decodeTransaction(otherActive, decoder: decoder))
         }
-        let targetUpdatedAt = max(latestActiveUpdatedAt, now)
-        try Self.applyTransactionDomain(merged, to: winner, encoder: encoder, now: targetUpdatedAt)
-        if winner.updatedAt < latestActiveUpdatedAt {
+        try Self.applyTransactionDomain(merged, to: winner, encoder: encoder, now: latestActiveUpdatedAt)
+        if winner.updatedAt != latestActiveUpdatedAt {
             winner.updatedAt = latestActiveUpdatedAt
         }
     }
