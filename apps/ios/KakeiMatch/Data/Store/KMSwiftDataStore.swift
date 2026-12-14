@@ -406,20 +406,14 @@ import SwiftData
             if let mergeGroup {
                 try mergeGroup(winner, losers)
                 for loser in losers {
-                    if case .preserveAll = deletionPolicy {
-                        // Never delete during additive merge.
-                    } else {
-                        context.delete(loser)
-                    }
+                    // Collapse redundant same-key duplicate rows after merging into winner
+                    // (unlisted target-only keys are still preserved by syncCollection's .preserveAll).
+                    context.delete(loser)
                 }
             } else {
                 for loser in losers {
                     try mergeDuplicate?(winner, loser)
-                    if case .preserveAll = deletionPolicy {
-                        // Never delete during additive merge.
-                    } else {
-                        context.delete(loser)
-                    }
+                    context.delete(loser)
                 }
             }
             existingByKey[key] = winner

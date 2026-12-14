@@ -3212,9 +3212,13 @@ import Testing
         let cashAcc = try #require(accounts.first { (a: KMAccount) -> Bool in a.id == "acc-cash" })
         let bankAcc = try #require(accounts.first { (a: KMAccount) -> Bool in a.id == "acc-bank" })
         #expect(cashAcc.name == "新しい他端末現金")
-        #expect(cashAcc.balanceYen == 99_999)
         #expect(bankAcc.name == "新しいローカル銀行")
-        #expect(bankAcc.balanceYen == 888_888)
+
+        let mergedSnapshot = try KMSwiftDataStore.readStagingSnapshot(from: remoteStoreDir)
+        let persistedCashAcc = try #require(mergedSnapshot.accounts.first { (a: KMAccount) -> Bool in a.id == "acc-cash" })
+        let persistedBankAcc = try #require(mergedSnapshot.accounts.first { (a: KMAccount) -> Bool in a.id == "acc-bank" })
+        #expect(persistedCashAcc.balanceYen == 99_999)
+        #expect(persistedBankAcc.balanceYen == 888_888)
 
         let categories = try await mergedStore.categories()
         let foodCat = try #require(categories.first { (c: KMCategory) -> Bool in c.id == "cat-food" })
@@ -3232,7 +3236,6 @@ import Testing
         let budgets = try await mergedStore.budgetSettings()
         #expect(budgets.defaults["cat-food"] == 77_000)
 
-        let mergedSnapshot = try KMSwiftDataStore.readStagingSnapshot(from: remoteStoreDir)
         let sharedArtifact = try #require(mergedSnapshot.artifacts.first { (a: KMBackupArtifact) -> Bool in a.metadata.id == "art-lww-shared" })
         #expect(sharedArtifact.data == Data("newer-remote-artifact".utf8))
     }
