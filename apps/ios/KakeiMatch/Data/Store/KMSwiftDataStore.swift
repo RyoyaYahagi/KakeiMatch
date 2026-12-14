@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SQLite3
 import SwiftData
 
 /// SwiftData-backed household repository store conforming to `KMHouseholdBackupStore`.
@@ -8,6 +9,55 @@ import SwiftData
 /// `ModelConfiguration` creation exclusively through `KMCloudKitGate`, and persists via diff-based upsert
 /// inside a single atomic `ModelContext` transaction.
 @MainActor final class KMSwiftDataStore: KMHouseholdBackupStore {
+    /// Lightweight read-only SQLite connection tracking `PRAGMA data_version` on a `.store` file so
+    /// external writes from another `ModelContainer`, extension, or process are detected deterministically
+    /// even when CoreData's `NSPersistentStoreCoordinator` row cache (`NSSQLRowCache`) is still warm.
+    private final class SQLiteDataVersionWatcher {
+        private var db: OpaquePointer?
+        private var lastVersion: Int64?
+
+        init?(url: URL) {
+            var handle: OpaquePointer?
+            let rc = sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil)
+            guard rc == SQLITE_OK, let handle else {
+                if let handle { sqlite3_close_v2(handle) }
+                return nil
+            }
+            sqlite3_busy_timeout(handle, 1000)
+            self.db = handle
+            self.lastVersion = Self.queryDataVersion(db: handle)
+        }
+
+        deinit {
+            if let db {
+                sqlite3_close_v2(db)
+            }
+        }
+
+        func consumeExternalChange() -> Bool {
+            guard let db, let current = Self.queryDataVersion(db: db) else { return true }
+            let changed = (lastVersion == nil) || (current != lastVersion)
+            lastVersion = current
+            return changed
+        }
+
+        func acknowledgeOwnCommit() {
+            guard let db, let current = Self.queryDataVersion(db: db) else { return }
+            lastVersion = current
+        }
+
+        private static func queryDataVersion(db: OpaquePointer) -> Int64? {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "PRAGMA data_version;", -1, &stmt, nil) == SQLITE_OK,
+                  let stmt else {
+                return nil
+            }
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            return sqlite3_column_int64(stmt, 0)
+        }
+    }
+
     let baseDirectory: URL
     private var cloudKitPolicy: KMCloudKitPolicy
     private let queue = KMSerialQueue()
@@ -17,6 +67,8 @@ import SwiftData
 
     private var activeStoreId: UUID
     private var container: ModelContainer
+    private var syncVersionWatcher: SQLiteDataVersionWatcher?
+    private var localVersionWatcher: SQLiteDataVersionWatcher?
     private var cachedStore: KMInMemoryStore?
     private var cachedObservedSnapshot: ObservedStoreSnapshot?
     private var cachedReconciledSourceIds: (storeId: UUID, sourceIds: KMReconciledSourceIds?)?
@@ -53,8 +105,14 @@ import SwiftData
         self.syncCloudKitDecision = decision
         self.activeStoreId = storeId
         self.container = container
+        self.syncVersionWatcher = SQLiteDataVersionWatcher(
+            url: storeDir.appendingPathComponent(KMSwiftDataSchema.syncStoreFileName)
+        )
+        self.localVersionWatcher = SQLiteDataVersionWatcher(
+            url: storeDir.appendingPathComponent(KMSwiftDataSchema.localStoreFileName)
+        )
 
-        let readContext = ModelContext(container)
+        let readContext = Self.makeReadContext(in: container)
         let readResult = try Self.readSnapshotState(in: readContext)
         self.cachedStore = readResult.snapshot.toInMemoryStore()
         self.cachedObservedSnapshot = readResult.observed
@@ -108,6 +166,69 @@ import SwiftData
             for: KMSwiftDataSchema.combinedSchema,
             configurations: [syncConfig, localConfig]
         )
+    }
+
+    private static func makeReadContext(in container: ModelContainer) -> ModelContext {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        return context
+    }
+
+    private func installVersionWatchers(for storeDirectory: URL) {
+        syncVersionWatcher = SQLiteDataVersionWatcher(
+            url: storeDirectory.appendingPathComponent(KMSwiftDataSchema.syncStoreFileName)
+        )
+        localVersionWatcher = SQLiteDataVersionWatcher(
+            url: storeDirectory.appendingPathComponent(KMSwiftDataSchema.localStoreFileName)
+        )
+    }
+
+    private func acknowledgeOwnCommit() {
+        syncVersionWatcher?.acknowledgeOwnCommit()
+        localVersionWatcher?.acknowledgeOwnCommit()
+    }
+
+    /// Detects external SQLite commits (from another `ModelContainer`, extension, or process) via
+    /// `PRAGMA data_version` and bypasses CoreData's stale `NSSQLRowCache` deterministically.
+    /// - When `syncCloudKitDecision == .none`, reopens `self.container` in place so subsequent reads
+    ///   and transactions start with an empty row cache.
+    /// - When CloudKit is active, keeps `self.container` intact (preserving `NSCloudKitMirroringDelegate`)
+    ///   and returns a fresh local-read `ModelContainer` for disk-truth verification.
+    private func containerForDiskRead() throws -> ModelContainer {
+        let syncChanged = syncVersionWatcher?.consumeExternalChange() ?? true
+        let localChanged = localVersionWatcher?.consumeExternalChange() ?? true
+        guard syncChanged || localChanged else {
+            return container
+        }
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(
+            baseDirectory: baseDirectory,
+            storeId: activeStoreId
+        )
+        if syncCloudKitDecision == .none {
+            let refreshed = try Self.makeContainer(
+                storeDirectory: storeDir,
+                role: .householdSync,
+                state: storageState,
+                policy: cloudKitPolicy
+            )
+            self.container = refreshed
+            acknowledgeOwnCommit()
+            return refreshed
+        }
+        return try Self.makeContainer(
+            storeDirectory: storeDir,
+            role: .householdSync,
+            state: storageState,
+            policy: .disabled
+        )
+    }
+
+    /// Refreshes `self.container` before a write transaction when an external SQLite commit occurred
+    /// in local-only mode, ensuring `withTransactionContext` reads current on-disk rows rather than
+    /// a stale `NSPersistentStoreCoordinator` row cache.
+    private func refreshContainerForWriteIfNeeded() throws {
+        guard syncCloudKitDecision == .none else { return }
+        _ = try containerForDiskRead()
     }
 
     private static func withTransactionContext<T>(
@@ -173,7 +294,7 @@ import SwiftData
             state: stagingState,
             policy: .disabled
         )
-        let context = ModelContext(container)
+        let context = makeReadContext(in: container)
         return try readSnapshot(in: context)
     }
 
@@ -292,7 +413,7 @@ import SwiftData
             for: KMSwiftDataSchema.syncSchema,
             configurations: [syncConfig]
         )
-        let context = ModelContext(container)
+        let context = makeReadContext(in: container)
         let txTimestamps = try readTransactionSyncTimestamps(in: context)
         return SourceSyncTimestamps(
             accounts: try readLatestTimestamps(of: SDAccount.self, in: context, key: \.recordId, timestamp: \.updatedAt),
@@ -341,6 +462,7 @@ import SwiftData
             self.activeStoreId = storeId
             self.storageState = nextState
             self.syncCloudKitDecision = decision
+            self.installVersionWatchers(for: storeDir)
             self.discardCache()
         }
     }
@@ -2466,7 +2588,7 @@ import SwiftData
         if let store = cachedStore, let observed = cachedObservedSnapshot {
             return (store, observed)
         }
-        let readContext = ModelContext(container)
+        let readContext = Self.makeReadContext(in: try containerForDiskRead())
         let readResult = try Self.readSnapshotState(in: readContext)
         let store = readResult.snapshot.toInMemoryStore()
         cachedStore = store
@@ -2510,7 +2632,7 @@ import SwiftData
 
         guard delta.hasAnyChanges || hasArtifactChanges || needsDuplicateConsolidation else {
             // Even on a no-op write, reject if SDHouseholdMeta or any collection row count drifted on disk since load.
-            let checkContext = ModelContext(container)
+            let checkContext = Self.makeReadContext(in: try containerForDiskRead())
             let diskMetas = try checkContext.fetch(FetchDescriptor<SDHouseholdMeta>())
             guard !diskMetas.isEmpty else {
                 discardCache()
@@ -2533,6 +2655,7 @@ import SwiftData
         var expectedMetaContent: ObservedMetaContent? = nil
 
         do {
+            try refreshContainerForWriteIfNeeded()
             try Self.withTransactionContext(in: container, beforeSave: beforeCommitSaveForTesting) { context in
                 guard let diskState = try KMStorageState.load(from: baseDirectory),
                       diskState.swiftDataStoreId == activeStoreId else {
@@ -2614,6 +2737,7 @@ import SwiftData
             discardCache()
             throw error
         }
+        acknowledgeOwnCommit()
 
         let didUpdateMeta = delta.hasSyncChanges || hasArtifactChanges || needsDuplicateConsolidation
         let committedRevision = didUpdateMeta ? nextRevision : currentRevision
@@ -2630,7 +2754,7 @@ import SwiftData
                 if let afterCommitSaveForTesting {
                     try afterCommitSaveForTesting()
                 }
-                let refreshContext = ModelContext(container)
+                let refreshContext = Self.makeReadContext(in: try containerForDiskRead())
                 if let expectedMetaContent,
                    let refreshed = try Self.refreshObservedSnapshot(
                     observed,
@@ -2665,7 +2789,7 @@ import SwiftData
         observed: ObservedStoreSnapshot
     ) throws {
         guard !id.isEmpty, base.transactionValues.contains(where: { $0.id == id }) else { return }
-        let readContext = ModelContext(container)
+        let readContext = Self.makeReadContext(in: try containerForDiskRead())
         let targetId = id
         let rows = try readContext.fetch(
             FetchDescriptor<SDTransaction>(predicate: #Predicate { $0.recordId == targetId })
@@ -2713,6 +2837,7 @@ import SwiftData
         self.activeStoreId = storeId
         self.storageState = state
         self.syncCloudKitDecision = decision
+        self.installVersionWatchers(for: storeDir)
         self.discardCache()
     }
 
@@ -2759,7 +2884,7 @@ import SwiftData
         try await serialized {
             defer { discardCache() }
             let timestamp = Date()
-            let snapshot = try Self.readSnapshot(in: ModelContext(container))
+            let snapshot = try Self.readSnapshot(in: Self.makeReadContext(in: try containerForDiskRead()))
 
             let tempDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: false)
@@ -2802,7 +2927,7 @@ import SwiftData
             let file = try Data(contentsOf: url, options: [.mappedIfSafe])
             let magic = Data(file.prefix(8))
 
-            let currentDevice = try Self.readSnapshot(in: ModelContext(container)).settings
+            let currentDevice = try Self.readSnapshot(in: Self.makeReadContext(in: try containerForDiskRead())).settings
             let importedSnapshot: KMLegacySnapshot
 
             if KMNativeBackup.isNativeBackup(prefix: magic) {
@@ -2866,7 +2991,7 @@ import SwiftData
         try await serialized {
             defer { discardCache() }
             let currentState = (try KMStorageState.load(from: baseDirectory)) ?? storageState
-            let currentDevice = try Self.readSnapshot(in: ModelContext(container)).settings
+            let currentDevice = try Self.readSnapshot(in: Self.makeReadContext(in: try containerForDiskRead())).settings
 
             if let previousId = currentState.previousSwiftDataStoreId,
                KMSwiftDataMigrator.hasCompleteSwiftDataStore(baseDirectory: baseDirectory, storeId: previousId) {
@@ -2922,7 +3047,7 @@ import SwiftData
     }
 
     func originalArtifact(id: String) throws -> Data? {
-        let context = ModelContext(container)
+        let context = Self.makeReadContext(in: try containerForDiskRead())
         let descriptor = FetchDescriptor<SDArtifact>(predicate: #Predicate { $0.recordId == id })
         let rows = try context.fetch(descriptor)
         return rows.sorted(by: Self.isPreferredArtifact).first?.payload
@@ -2944,7 +3069,7 @@ import SwiftData
                 if let cached = cachedReconciledSourceIds, cached.storeId == activeStoreId {
                     sourceIds = cached.sourceIds
                 } else {
-                    let context = ModelContext(container)
+                    let context = Self.makeReadContext(in: try containerForDiskRead())
                     let descriptor = FetchDescriptor<SDProvenance>(predicate: #Predicate { $0.recordId == "actual-budget.zip" })
                     if let actualZIP = try context.fetch(descriptor).first?.payload {
                         let parsed = try KMActualImport.reconciledSourceIds(actualZIP: actualZIP)
