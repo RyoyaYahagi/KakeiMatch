@@ -411,10 +411,10 @@ import SwiftData
         targetKey: (Target) -> String,
         modelUpdatedAt: (Model) -> Date,
         modelFingerprint: ((Model) -> ObservedRowFingerprint)? = nil,
+        onExpectedDigest: ((String, Data?) -> Void)? = nil,
         isPreferred: ((Model, Model) -> Bool)? = nil,
         mergeDuplicate: ((Model, Model) throws -> Void)? = nil,
         mergeGroup: ((Model, [Model]) throws -> Void)? = nil,
-        onExpectedDigest: ((String, Data?) -> Void)? = nil,
         makeModel: (Target) throws -> Model,
         updateIfChanged: (Model, Target) throws -> Void
     ) throws -> Bool {
@@ -517,10 +517,10 @@ import SwiftData
         modelKey: (Model) -> String,
         modelUpdatedAt: (Model) -> Date,
         modelFingerprint: ((Model) -> ObservedRowFingerprint)? = nil,
+        onExpectedDigest: ((String, Data?) -> Void)? = nil,
         isPreferred: ((Model, Model) -> Bool)? = nil,
         mergeDuplicate: ((Model, Model) throws -> Void)? = nil,
         mergeGroup: ((Model, [Model]) throws -> Void)? = nil,
-        onExpectedDigest: ((String, Data?) -> Void)? = nil,
         makeModel: (CollectionDelta<Element>.Item) throws -> Model,
         updateIfChanged: (Model, CollectionDelta<Element>.Item) throws -> Void
     ) throws -> Bool {
@@ -1345,7 +1345,6 @@ import SwiftData
         )
 
         // 18. SDSingletonState
-        let decoder = KMJSON.decoder()
         let singletons: [(String, Data)] = [
             ("service-state", try encoder.encode(snapshot.serviceState)),
             ("ledger-writes", try encoder.encode(snapshot.ledgerWriteState)),
