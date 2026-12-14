@@ -187,6 +187,7 @@ import SwiftData
         var categories: [String: Date] = [:]
         var payees: [String: Date] = [:]
         var transactions: [String: Date] = [:]
+        var transactionTombstones: [String: Date] = [:]
         var receipts: [String: Date] = [:]
         var receiptDrafts: [String: Date] = [:]
         var imports: [String: Date] = [:]
@@ -255,6 +256,31 @@ import SwiftData
         return result
     }
 
+    private static func readTransactionSyncTimestamps(
+        in context: ModelContext
+    ) throws -> (active: [String: Date], tombstones: [String: Date]) {
+        let rows = try context.fetch(FetchDescriptor<SDTransaction>())
+        var grouped: [String: [SDTransaction]] = [:]
+        grouped.reserveCapacity(rows.count)
+        for row in rows {
+            grouped[row.recordId, default: []].append(row)
+        }
+        var active: [String: Date] = [:]
+        var tombstones: [String: Date] = [:]
+        active.reserveCapacity(grouped.count)
+        for (recordId, group) in grouped {
+            let activeRows = group.filter { $0.deletedAt == nil }
+            let maxDeletedAt = group.compactMap(\.deletedAt).max()
+            let latestActiveUpdatedAt = activeRows.map(\.updatedAt).max() ?? Date.distantPast
+            if let maxDeletedAt, maxDeletedAt >= latestActiveUpdatedAt {
+                tombstones[recordId] = maxDeletedAt
+            } else if !activeRows.isEmpty {
+                active[recordId] = latestActiveUpdatedAt
+            }
+        }
+        return (active: active, tombstones: tombstones)
+    }
+
     private static func readSourceSyncTimestamps(from storeDirectory: URL) throws -> SourceSyncTimestamps {
         let syncConfig = ModelConfiguration(
             KMCloudKitStoreRole.householdSync.rawValue,
@@ -267,18 +293,14 @@ import SwiftData
             configurations: [syncConfig]
         )
         let context = ModelContext(container)
+        let txTimestamps = try readTransactionSyncTimestamps(in: context)
         return SourceSyncTimestamps(
             accounts: try readLatestTimestamps(of: SDAccount.self, in: context, key: \.recordId, timestamp: \.updatedAt),
             groups: try readLatestTimestamps(of: SDCategoryGroup.self, in: context, key: \.recordId, timestamp: \.updatedAt),
             categories: try readLatestTimestamps(of: SDCategory.self, in: context, key: \.recordId, timestamp: \.updatedAt),
             payees: try readLatestTimestamps(of: SDPayee.self, in: context, key: \.recordId, timestamp: \.updatedAt),
-            transactions: try readLatestTimestamps(
-                of: SDTransaction.self,
-                in: context,
-                key: \.recordId,
-                timestamp: \.updatedAt,
-                where: { $0.deletedAt == nil }
-            ),
+            transactions: txTimestamps.active,
+            transactionTombstones: txTimestamps.tombstones,
             receipts: try readLatestTimestamps(of: SDReceipt.self, in: context, key: \.recordId, timestamp: \.updatedAt),
             receiptDrafts: try readLatestTimestamps(of: SDReceiptDraft.self, in: context, key: \.recordId, timestamp: \.updatedAt),
             imports: try readLatestTimestamps(of: SDStatementImport.self, in: context, key: \.recordId, timestamp: \.updatedAt),
@@ -830,6 +852,17 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(account:),
+            mergeDuplicate: { winner, loser in
+                let preservedUpdatedAt = max(winner.updatedAt, loser.updatedAt)
+                let merged = Self.mergeAccountDomain(
+                    try Self.decodeAccount(winner),
+                    try Self.decodeAccount(loser)
+                )
+                Self.applyAccountDomain(merged, to: winner, now: preservedUpdatedAt)
+                if winner.updatedAt < preservedUpdatedAt {
+                    winner.updatedAt = preservedUpdatedAt
+                }
+            },
             makeModel: { index, account in
                 let rowUpdatedAt: Date
                 if case .additiveOnly = deletionScope {
@@ -886,6 +919,17 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(categoryGroup:),
+            mergeDuplicate: { winner, loser in
+                let preservedUpdatedAt = max(winner.updatedAt, loser.updatedAt)
+                let merged = Self.mergeCategoryGroupDomain(
+                    try Self.decodeCategoryGroup(winner, decoder: decoder),
+                    try Self.decodeCategoryGroup(loser, decoder: decoder)
+                )
+                try Self.applyCategoryGroupDomain(merged, ordinal: nil, to: winner, encoder: encoder, now: preservedUpdatedAt)
+                if winner.updatedAt < preservedUpdatedAt {
+                    winner.updatedAt = preservedUpdatedAt
+                }
+            },
             makeModel: { index, group in
                 let rowUpdatedAt: Date
                 if case .additiveOnly = deletionScope {
@@ -937,6 +981,17 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(category:),
+            mergeDuplicate: { winner, loser in
+                let preservedUpdatedAt = max(winner.updatedAt, loser.updatedAt)
+                let merged = Self.mergeCategoryDomain(
+                    try Self.decodeCategory(winner),
+                    try Self.decodeCategory(loser)
+                )
+                Self.applyCategoryDomain(merged, ordinal: nil, to: winner, now: preservedUpdatedAt)
+                if winner.updatedAt < preservedUpdatedAt {
+                    winner.updatedAt = preservedUpdatedAt
+                }
+            },
             makeModel: { index, category in
                 let rowUpdatedAt: Date
                 if case .additiveOnly = deletionScope {
@@ -995,6 +1050,21 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(payee:),
+            mergeDuplicate: { winner, loser in
+                var changed = false
+                if winner.name.isEmpty && !loser.name.isEmpty {
+                    winner.name = loser.name
+                    changed = true
+                }
+                if winner.transferAccountId == nil, let tid = loser.transferAccountId {
+                    winner.transferAccountId = tid
+                    changed = true
+                }
+                let preservedUpdatedAt = max(winner.updatedAt, loser.updatedAt)
+                if changed || winner.updatedAt < preservedUpdatedAt {
+                    winner.updatedAt = preservedUpdatedAt
+                }
+            },
             makeModel: { index, payee in
                 let rowUpdatedAt: Date
                 if case .additiveOnly = deletionScope {
@@ -1142,6 +1212,35 @@ import SwiftData
             }
         )
 
+        if case .additiveOnly = deletionScope, !sourceTimestamps.transactionTombstones.isEmpty {
+            let currentRows = try context.fetch(FetchDescriptor<SDTransaction>())
+            var existingByKey: [String: SDTransaction] = [:]
+            existingByKey.reserveCapacity(currentRows.count)
+            for row in currentRows where !row.isDeleted {
+                existingByKey[row.recordId] = row
+            }
+
+            for (recordId, sourceDeletedAt) in sourceTimestamps.transactionTombstones.sorted(by: { $0.key < $1.key }) {
+                if let row = existingByKey[recordId] {
+                    let targetLatest = max(row.updatedAt, row.deletedAt ?? .distantPast)
+                    if sourceDeletedAt >= targetLatest {
+                        let nextDeletedAt = max(row.deletedAt ?? .distantPast, sourceDeletedAt)
+                        let nextUpdatedAt = max(row.updatedAt, sourceDeletedAt)
+                        assignIfChanged(&row.deletedAt, to: nextDeletedAt)
+                        assignIfChanged(&row.updatedAt, to: nextUpdatedAt)
+                    }
+                } else {
+                    let tombstone = SDTransaction(
+                        recordId: recordId,
+                        updatedAt: sourceDeletedAt,
+                        deletedAt: sourceDeletedAt
+                    )
+                    context.insert(tombstone)
+                    existingByKey[recordId] = tombstone
+                }
+            }
+        }
+
         // 7. SDReceipt
         try syncCollection(
             in: context,
@@ -1151,6 +1250,14 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(receipt:),
+            mergeDuplicate: { winner, loser in
+                var merged = Self.mergeReceiptDomain(
+                    try decoder.decode(KMReceipt.self, from: winner.payloadJSON),
+                    try decoder.decode(KMReceipt.self, from: loser.payloadJSON)
+                )
+                merged.updatedAt = max(merged.updatedAt, winner.updatedAt, loser.updatedAt)
+                try Self.applyReceiptDomain(merged, to: winner, encoder: encoder)
+            },
             makeModel: { index, receipt in
                 SDReceipt(
                     recordId: receipt.id,
@@ -1200,6 +1307,14 @@ import SwiftData
             targetKey: { $0.element.key },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(receiptDraft:),
+            mergeDuplicate: { winner, loser in
+                var merged = Self.mergeReceiptDraftDomain(
+                    try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: winner.payloadJSON),
+                    try decoder.decode(KMLocalRecord<KMReceiptDraft>.self, from: loser.payloadJSON)
+                )
+                merged.updatedAt = max(merged.updatedAt, winner.updatedAt, loser.updatedAt)
+                try Self.applyReceiptDraftDomain(merged, to: winner, encoder: encoder)
+            },
             makeModel: { index, entry in
                 SDReceiptDraft(
                     recordId: entry.key,
@@ -1242,6 +1357,14 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(statementImport:),
+            mergeDuplicate: { winner, loser in
+                var merged = Self.mergeStatementImportDomain(
+                    try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: winner.payloadJSON),
+                    try decoder.decode(KMLocalRecord<KMStatementImport>.self, from: loser.payloadJSON)
+                )
+                merged.updatedAt = max(merged.updatedAt, winner.updatedAt, loser.updatedAt)
+                try Self.applyStatementImportDomain(merged, to: winner, encoder: encoder)
+            },
             makeModel: { index, item in
                 SDStatementImport(
                     recordId: item.id,
@@ -1286,6 +1409,17 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(statementTransaction:),
+            mergeDuplicate: { winner, loser in
+                let preservedUpdatedAt = max(winner.updatedAt, loser.updatedAt)
+                let merged = Self.mergeStatementTransactionDomain(
+                    try decoder.decode(KMStatementTransaction.self, from: winner.payloadJSON),
+                    try decoder.decode(KMStatementTransaction.self, from: loser.payloadJSON)
+                )
+                try Self.applyStatementTransactionDomain(merged, to: winner, encoder: encoder, now: preservedUpdatedAt)
+                if winner.updatedAt < preservedUpdatedAt {
+                    winner.updatedAt = preservedUpdatedAt
+                }
+            },
             makeModel: { index, stmt in
                 let rowUpdatedAt: Date
                 if case .additiveOnly = deletionScope {
@@ -1341,13 +1475,28 @@ import SwiftData
             targetKey: { $0.element.runId },
             modelUpdatedAt: \.completedAt,
             modelFingerprint: Self.fingerprint(reconciliationRun:),
+            mergeDuplicate: { winner, loser in
+                var merged = Self.mergeReconciliationRunDomain(
+                    try decoder.decode(KMReconciliationRun.self, from: winner.payloadJSON),
+                    try decoder.decode(KMReconciliationRun.self, from: loser.payloadJSON)
+                )
+                merged.completedAt = max(merged.completedAt, winner.completedAt, loser.completedAt)
+                try Self.applyReconciliationRunDomain(merged, to: winner, encoder: encoder)
+            },
             makeModel: { index, run in
-                SDReconciliationRun(
-                    recordId: run.runId,
+                var persistedRun = run
+                if case .additiveOnly = deletionScope {
+                    persistedRun.completedAt = max(
+                        sourceTimestamps.runs[run.runId] ?? Date.distantPast,
+                        run.completedAt
+                    )
+                }
+                return SDReconciliationRun(
+                    recordId: persistedRun.runId,
                     ordinal: index,
-                    createdAt: run.createdAt,
-                    completedAt: run.completedAt,
-                    payloadJSON: try encoder.encode(run)
+                    createdAt: persistedRun.createdAt,
+                    completedAt: persistedRun.completedAt,
+                    payloadJSON: try encoder.encode(persistedRun)
                 )
             },
             updateIfChanged: { row, entry in
@@ -1356,10 +1505,12 @@ import SwiftData
                     let sourceCompletedAt = max(sourceTimestamps.runs[run.runId] ?? Date.distantPast, run.completedAt)
                     let existing = try decoder.decode(KMReconciliationRun.self, from: row.payloadJSON)
                     if row.completedAt >= sourceCompletedAt {
-                        let merged = Self.mergeReconciliationRunDomain(existing, run)
+                        var merged = Self.mergeReconciliationRunDomain(existing, run)
+                        merged.completedAt = row.completedAt
                         try Self.applyReconciliationRunDomain(merged, to: row, encoder: encoder)
                     } else {
-                        let merged = Self.mergeReconciliationRunDomain(run, existing)
+                        var merged = Self.mergeReconciliationRunDomain(run, existing)
+                        merged.completedAt = sourceCompletedAt
                         try Self.applyReconciliationRunDomain(merged, to: row, encoder: encoder)
                     }
                     return
@@ -1381,6 +1532,14 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(reconciliationResolution:),
+            mergeDuplicate: { winner, loser in
+                var merged = Self.mergeReconciliationResolutionDomain(
+                    try decoder.decode(KMReconciliationResolution.self, from: winner.payloadJSON),
+                    try decoder.decode(KMReconciliationResolution.self, from: loser.payloadJSON)
+                )
+                merged.updatedAt = max(merged.updatedAt, winner.updatedAt, loser.updatedAt)
+                try Self.applyReconciliationResolutionDomain(merged, to: winner, encoder: encoder)
+            },
             makeModel: { index, resolution in
                 SDReconciliationResolution(
                     recordId: resolution.id,
@@ -1429,6 +1588,11 @@ import SwiftData
             targetKey: { $0.element.statementId },
             modelUpdatedAt: \.markedAt,
             modelFingerprint: Self.fingerprint(suspected:),
+            mergeDuplicate: { winner, loser in
+                if loser.markedAt > winner.markedAt {
+                    winner.markedAt = loser.markedAt
+                }
+            },
             makeModel: { index, suspected in
                 SDSuspectedStatement(
                     recordId: suspected.statementId,
@@ -1461,6 +1625,17 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(recurring:),
+            mergeDuplicate: { winner, loser in
+                let preservedUpdatedAt = max(winner.updatedAt, loser.updatedAt)
+                let merged = Self.mergeRecurringDomain(
+                    try decoder.decode(KMRecurringTransaction.self, from: winner.payloadJSON),
+                    try decoder.decode(KMRecurringTransaction.self, from: loser.payloadJSON)
+                )
+                try Self.applyRecurringDomain(merged, to: winner, encoder: encoder, now: preservedUpdatedAt)
+                if winner.updatedAt < preservedUpdatedAt {
+                    winner.updatedAt = preservedUpdatedAt
+                }
+            },
             makeModel: { index, rec in
                 let rowUpdatedAt: Date
                 if case .additiveOnly = deletionScope {
@@ -1516,6 +1691,14 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(payroll:),
+            mergeDuplicate: { winner, loser in
+                var merged = Self.mergePayrollDomain(
+                    try decoder.decode(KMPayrollRecord.self, from: winner.payloadJSON),
+                    try decoder.decode(KMPayrollRecord.self, from: loser.payloadJSON)
+                )
+                merged.updatedAt = max(merged.updatedAt, winner.updatedAt, loser.updatedAt)
+                try Self.applyPayrollDomain(merged, to: winner, encoder: encoder)
+            },
             makeModel: { index, pay in
                 SDPayrollRecord(
                     recordId: pay.id,
@@ -1562,6 +1745,17 @@ import SwiftData
             targetKey: { $0.element.id },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(rule:),
+            mergeDuplicate: { winner, loser in
+                let preservedUpdatedAt = max(winner.updatedAt, loser.updatedAt)
+                let merged = Self.mergeCategoryLearningRuleDomain(
+                    try decoder.decode(KMCategoryLearningRule.self, from: winner.payloadJSON),
+                    try decoder.decode(KMCategoryLearningRule.self, from: loser.payloadJSON)
+                )
+                try Self.applyCategoryLearningRuleDomain(merged, to: winner, encoder: encoder, now: preservedUpdatedAt)
+                if winner.updatedAt < preservedUpdatedAt {
+                    winner.updatedAt = preservedUpdatedAt
+                }
+            },
             makeModel: { index, rule in
                 let rowUpdatedAt: Date
                 if case .additiveOnly = deletionScope {
@@ -1613,6 +1807,17 @@ import SwiftData
             targetKey: { "\($0.element.targetType.rawValue):\($0.element.normalizedName)" },
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(ruleOverride:),
+            mergeDuplicate: { winner, loser in
+                let preservedUpdatedAt = max(winner.updatedAt, loser.updatedAt)
+                let merged = Self.mergeCategoryRuleOverrideDomain(
+                    try decoder.decode(KMCategoryRuleOverride.self, from: winner.payloadJSON),
+                    try decoder.decode(KMCategoryRuleOverride.self, from: loser.payloadJSON)
+                )
+                try Self.applyCategoryRuleOverrideDomain(merged, to: winner, encoder: encoder, now: preservedUpdatedAt)
+                if winner.updatedAt < preservedUpdatedAt {
+                    winner.updatedAt = preservedUpdatedAt
+                }
+            },
             makeModel: { index, override in
                 let recordId = "\(override.targetType.rawValue):\(override.normalizedName)"
                 let rowUpdatedAt: Date
@@ -1660,7 +1865,7 @@ import SwiftData
             ("service-state", try encoder.encode(snapshot.serviceState)),
             ("ledger-writes", try encoder.encode(snapshot.ledgerWriteState)),
             ("master-writes", try encoder.encode(snapshot.masterWriteState)),
-            ("settings", try encoder.encode(snapshot.settings)),
+            ("settings", try encoder.encode(snapshot.settings.syncedHouseholdSettings)),
             ("monthly-settings", try encoder.encode(snapshot.monthlySettings)),
             ("native-budgets", try encoder.encode(snapshot.nativeBudgets)),
         ]
@@ -2315,7 +2520,7 @@ import SwiftData
                 discardCache()
                 throw KMDataError.staleRevision
             }
-            if try Self.hasUnobservedRowCountChange(in: checkContext, observed: observed, excluding: []) {
+            if try Self.hasUnobservedCollectionDrift(in: checkContext, observed: observed, excluding: []) {
                 discardCache()
                 throw KMDataError.staleRevision
             }
@@ -2374,7 +2579,7 @@ import SwiftData
                 expectedDigestsByCollection = outcome.expectedDigestsByCollection
 
                 if !detectedUnrelatedDrift && !needsDuplicateConsolidation {
-                    if try Self.hasUnobservedRowCountChange(
+                    if try Self.hasUnobservedCollectionDrift(
                         in: context,
                         observed: observed,
                         excluding: touchedCollections
@@ -2511,25 +2716,20 @@ import SwiftData
         self.discardCache()
     }
 
-    /// Diff-updates only device-local settings (`SDLocalDeviceSettings` and the `"settings"` singleton)
-    /// inside an existing target SwiftData store without touching any household records.
+    /// Diff-updates only device-local settings (`SDLocalDeviceSettings`) inside an existing
+    /// target SwiftData store without opening or mutating `household-sync.store`.
     private static func syncDeviceSettings(
         theme: KMThemePreference,
         receiptMaskingEnabled: Bool,
         in storeDirectory: URL,
         now: Date = Date()
     ) throws {
-        let stagingState = KMStorageState.initial()
-        let targetContainer = try makeContainer(
-            storeDirectory: storeDirectory,
-            role: .migrationStaging,
-            state: stagingState,
-            policy: .disabled
+        let localConfig = KMCloudKitGate.makeLocalConfiguration(storeDirectory: storeDirectory)
+        let targetContainer = try ModelContainer(
+            for: KMSwiftDataSchema.localSchema,
+            configurations: [localConfig]
         )
         try withTransactionContext(in: targetContainer) { context in
-            let decoder = KMJSON.decoder()
-            let encoder = KMJSON.encoder()
-
             let deviceRows = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>())
             let sortedDevices = deviceRows.sorted(by: Self.isPreferredDeviceSettings)
             if let device = sortedDevices.first {
@@ -2549,22 +2749,6 @@ import SwiftData
                         updatedAt: now
                     )
                 )
-            }
-
-            let singletons = try context.fetch(FetchDescriptor<SDSingletonState>())
-            let settingsRows = singletons.filter { $0.key == "settings" }.sorted(by: Self.isPreferredSingleton)
-            if let settingsRow = settingsRows.first {
-                for loser in settingsRows.dropFirst() {
-                    try Self.mergeSingletonRow(winner: settingsRow, loser: loser, decoder: decoder, encoder: encoder)
-                    context.delete(loser)
-                }
-                var decoded = try decoder.decode(KMAppSettings.self, from: settingsRow.payloadJSON)
-                if decoded.theme != theme || decoded.receiptMaskingEnabled != receiptMaskingEnabled {
-                    decoded.theme = theme
-                    decoded.receiptMaskingEnabled = receiptMaskingEnabled
-                    settingsRow.payloadJSON = try encoder.encode(decoded)
-                    settingsRow.updatedAt = now
-                }
             }
         }
     }
@@ -3086,8 +3270,8 @@ private extension KMSwiftDataStore {
         if base.masterWriteState != next.masterWriteState {
             delta.masterWriteState = next.masterWriteState
         }
-        if base.settings != next.settings {
-            delta.settings = next.settings
+        if base.settings.hasSyncedHouseholdChanges(comparedTo: next.settings) {
+            delta.settings = next.settings.syncedHouseholdSettings
         }
         if base.monthlySettings != next.monthlySettings {
             delta.monthlySettings = next.monthlySettings
@@ -3095,7 +3279,7 @@ private extension KMSwiftDataStore {
         if base.nativeBudgets != next.nativeBudgets {
             delta.nativeBudgets = next.nativeBudgets
         }
-        if base.settings.theme != next.settings.theme || base.settings.receiptMaskingEnabled != next.settings.receiptMaskingEnabled {
+        if base.settings.hasDeviceLocalChanges(comparedTo: next.settings) {
             delta.deviceSettings = next.settings
         }
         return delta
@@ -3337,7 +3521,14 @@ private extension KMSwiftDataStore {
                     if !item.isNew, row.deletedAt != nil {
                         throw KMDataError.staleRevision
                     }
-                    try Self.applyTransactionDomain(item.value, to: row, encoder: encoder, now: now)
+                    let effectiveNow: Date
+                    if let deletedAt = row.deletedAt {
+                        let prevMax = max(row.updatedAt, deletedAt)
+                        effectiveNow = now > prevMax ? now : prevMax.addingTimeInterval(0.001)
+                    } else {
+                        effectiveNow = now
+                    }
+                    try Self.applyTransactionDomain(item.value, to: row, encoder: encoder, now: effectiveNow)
                 }
             ) {
                 outcome.detectedUnrelatedDrift = true
@@ -4809,6 +5000,8 @@ private extension KMSwiftDataStore {
         _ loser: KMReconciliationRun
     ) -> KMReconciliationRun {
         var out = winner
+        out.createdAt = min(out.createdAt, loser.createdAt)
+        out.completedAt = max(out.completedAt, loser.completedAt)
         if out.mode == nil { out.mode = loser.mode }
         if out.analysis == nil { out.analysis = loser.analysis }
         if out.inputFingerprint == nil { out.inputFingerprint = loser.inputFingerprint }
@@ -5016,7 +5209,7 @@ private extension KMSwiftDataStore {
     }
 
     static func mergeAppSettings(newer: KMAppSettings, older: KMAppSettings) -> KMAppSettings {
-        var out = newer
+        var out = newer.syncedHouseholdSettings
         if let nDate = newer.lastExportAt, let oDate = older.lastExportAt {
             out.lastExportAt = max(nDate, oDate)
         } else {
@@ -5571,37 +5764,82 @@ extension KMSwiftDataStore {
         return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
     }
 
-    private static func hasUnobservedRowCountChange(
+    private static func hasUnobservedCollectionDrift(
         in context: ModelContext,
         observed: ObservedStoreSnapshot,
         excluding touched: Set<ObservedCollectionKind>
     ) throws -> Bool {
-        func countMatches<Model: PersistentModel>(_ kind: ObservedCollectionKind, _ type: Model.Type) throws -> Bool {
-            guard !touched.contains(kind) else { return true }
-            let expected = observed.collections[kind]?.totalRowCount ?? 0
-            let actual = try context.fetchCount(FetchDescriptor<Model>())
-            return actual == expected
+        func collectionMatches<Model: PersistentModel>(
+            _ kind: ObservedCollectionKind,
+            _ type: Model.Type,
+            key: (Model) -> String,
+            fingerprint: (Model) -> ObservedRowFingerprint
+        ) throws -> Bool {
+            let expected = observed.collections[kind]
+            let expectedCount = expected?.totalRowCount ?? 0
+            let expectedByKey = expected?.rowsByKey ?? [:]
+            let rows = try context.fetch(FetchDescriptor<Model>())
+            guard rows.count == expectedCount else { return false }
+            if rows.isEmpty {
+                return expectedByKey.isEmpty
+            }
+            return try !verifyObservedRows(
+                existingRows: rows,
+                touchedKeys: [],
+                expectedByKey: expectedByKey,
+                modelKey: key,
+                modelFingerprint: fingerprint
+            )
         }
-        if try !countMatches(.accounts, SDAccount.self) { return true }
-        if try !countMatches(.groups, SDCategoryGroup.self) { return true }
-        if try !countMatches(.categories, SDCategory.self) { return true }
-        if try !countMatches(.payees, SDPayee.self) { return true }
-        if try !countMatches(.transactions, SDTransaction.self) { return true }
-        if try !countMatches(.receipts, SDReceipt.self) { return true }
-        if try !countMatches(.receiptDrafts, SDReceiptDraft.self) { return true }
-        if try !countMatches(.imports, SDStatementImport.self) { return true }
-        if try !countMatches(.statements, SDStatementTransaction.self) { return true }
-        if try !countMatches(.runs, SDReconciliationRun.self) { return true }
-        if try !countMatches(.resolutions, SDReconciliationResolution.self) { return true }
-        if try !countMatches(.suspected, SDSuspectedStatement.self) { return true }
-        if try !countMatches(.recurring, SDRecurringTransaction.self) { return true }
-        if try !countMatches(.payroll, SDPayrollRecord.self) { return true }
-        if try !countMatches(.rules, SDCategoryLearningRule.self) { return true }
-        if try !countMatches(.ruleOverrides, SDCategoryRuleOverride.self) { return true }
-        if try !countMatches(.singletons, SDSingletonState.self) { return true }
-        if try !countMatches(.artifacts, SDArtifact.self) { return true }
-        if try !countMatches(.deviceSettings, SDLocalDeviceSettings.self) { return true }
-        if try !countMatches(.provenance, SDProvenance.self) { return true }
+
+        for kind in ObservedCollectionKind.allCases where !touched.contains(kind) {
+            let matches: Bool
+            switch kind {
+            case .accounts:
+                matches = try collectionMatches(kind, SDAccount.self, key: \.recordId, fingerprint: Self.fingerprint(account:))
+            case .groups:
+                matches = try collectionMatches(kind, SDCategoryGroup.self, key: \.recordId, fingerprint: Self.fingerprint(categoryGroup:))
+            case .categories:
+                matches = try collectionMatches(kind, SDCategory.self, key: \.recordId, fingerprint: Self.fingerprint(category:))
+            case .payees:
+                matches = try collectionMatches(kind, SDPayee.self, key: \.recordId, fingerprint: Self.fingerprint(payee:))
+            case .transactions:
+                matches = try collectionMatches(kind, SDTransaction.self, key: \.recordId, fingerprint: Self.fingerprint(transaction:))
+            case .receipts:
+                matches = try collectionMatches(kind, SDReceipt.self, key: \.recordId, fingerprint: Self.fingerprint(receipt:))
+            case .receiptDrafts:
+                matches = try collectionMatches(kind, SDReceiptDraft.self, key: \.recordId, fingerprint: Self.fingerprint(receiptDraft:))
+            case .imports:
+                matches = try collectionMatches(kind, SDStatementImport.self, key: \.recordId, fingerprint: Self.fingerprint(statementImport:))
+            case .statements:
+                matches = try collectionMatches(kind, SDStatementTransaction.self, key: \.recordId, fingerprint: Self.fingerprint(statementTransaction:))
+            case .runs:
+                matches = try collectionMatches(kind, SDReconciliationRun.self, key: \.recordId, fingerprint: Self.fingerprint(reconciliationRun:))
+            case .resolutions:
+                matches = try collectionMatches(kind, SDReconciliationResolution.self, key: \.recordId, fingerprint: Self.fingerprint(reconciliationResolution:))
+            case .suspected:
+                matches = try collectionMatches(kind, SDSuspectedStatement.self, key: \.statementId, fingerprint: Self.fingerprint(suspected:))
+            case .recurring:
+                matches = try collectionMatches(kind, SDRecurringTransaction.self, key: \.recordId, fingerprint: Self.fingerprint(recurring:))
+            case .payroll:
+                matches = try collectionMatches(kind, SDPayrollRecord.self, key: \.recordId, fingerprint: Self.fingerprint(payroll:))
+            case .rules:
+                matches = try collectionMatches(kind, SDCategoryLearningRule.self, key: \.recordId, fingerprint: Self.fingerprint(rule:))
+            case .ruleOverrides:
+                matches = try collectionMatches(kind, SDCategoryRuleOverride.self, key: \.recordId, fingerprint: Self.fingerprint(ruleOverride:))
+            case .singletons:
+                matches = try collectionMatches(kind, SDSingletonState.self, key: \.key, fingerprint: Self.fingerprint(singleton:))
+            case .artifacts:
+                matches = try collectionMatches(kind, SDArtifact.self, key: \.recordId, fingerprint: Self.fingerprint(artifact:))
+            case .deviceSettings:
+                matches = try collectionMatches(kind, SDLocalDeviceSettings.self, key: { _ in "device" }, fingerprint: Self.fingerprint(deviceSettings:))
+            case .provenance:
+                matches = try collectionMatches(kind, SDProvenance.self, key: \.recordId, fingerprint: Self.fingerprint(provenance:))
+            }
+            if !matches {
+                return true
+            }
+        }
         return false
     }
 
@@ -5614,20 +5852,36 @@ extension KMSwiftDataStore {
         fingerprint: (Model) -> ObservedRowFingerprint
     ) -> ObservedCollectionState? {
         var state = previous ?? ObservedCollectionState(rowsByKey: [:], totalRowCount: 0)
-        guard !touchedKeys.isEmpty else { return state }
 
-        var fetchedTouched: [String: Set<ObservedRowFingerprint>] = [:]
+        var fetchedByKey: [String: Set<ObservedRowFingerprint>] = [:]
+        fetchedByKey.reserveCapacity(rows.count)
         for row in rows {
             let rowKey = key(row)
-            guard touchedKeys.contains(rowKey) else { continue }
-            fetchedTouched[rowKey, default: []].insert(fingerprint(row))
+            let fp = fingerprint(row)
+            guard fetchedByKey[rowKey, default: []].insert(fp).inserted else {
+                return nil
+            }
         }
 
-        // Only update keys mutated by this commit, AND verify each touched key still matches
-        // the exact row presence and content digest written by this commit. Any concurrent
-        // overwrite, deletion, re-insertion, or duplicate on a touched key forces cache discard.
+        // Verify untouched keys match the previously observed snapshot exactly
+        // (no unexpected insertions, deletions, in-place edits, soft-deletes, or duplicates).
+        let expectedUntouchedKeys = Set(state.rowsByKey.keys).subtracting(touchedKeys)
+        let actualUntouchedKeys = Set(fetchedByKey.keys).subtracting(touchedKeys)
+        guard actualUntouchedKeys == expectedUntouchedKeys else {
+            return nil
+        }
+        for untouchedKey in expectedUntouchedKeys {
+            guard fetchedByKey[untouchedKey] == state.rowsByKey[untouchedKey] else {
+                return nil
+            }
+        }
+
+        // Verify touched keys match the exact row presence and content digest written by this commit.
+        guard expectedDigests.count == touchedKeys.count else {
+            return nil
+        }
         for touchedKey in touchedKeys {
-            let newRows = fetchedTouched[touchedKey] ?? []
+            let newRows = fetchedByKey[touchedKey] ?? []
             guard let expectedDigestBox = expectedDigests[touchedKey] else {
                 return nil
             }
@@ -5649,6 +5903,10 @@ extension KMSwiftDataStore {
                 state.rowsByKey[touchedKey] = newRows
             }
             state.totalRowCount += newRows.count - oldCount
+        }
+
+        guard state.totalRowCount == rows.count else {
+            return nil
         }
         return state
     }
@@ -5765,7 +6023,7 @@ extension KMSwiftDataStore {
                 let keys: Set<String> = delta.deviceSettings != nil ? ["device"] : []
                 patched = Self.patchObservedCollection(previous: previous.collections[.deviceSettings], rows: rows, touchedKeys: keys, expectedDigests: expectedDigests, key: { _ in "device" }, fingerprint: Self.fingerprint(deviceSettings:))
             case .provenance:
-                continue
+                return nil
             }
             guard let patched else {
                 return nil

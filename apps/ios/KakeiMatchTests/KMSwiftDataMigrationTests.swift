@@ -1476,28 +1476,8 @@ import Testing
         store.beforeCommitSaveForTesting = nil
         #expect(injected)
 
-        do {
-            try await store.setSpendingExclusion(id: originalId, excluded: true)
-            Issue.record("Expected staleRevision when editing a record modified during a prior commit")
-        } catch let error as KMDataError {
-            #expect(error == .staleRevision)
-        }
-
-        do {
-            let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
-            let verifyContext = ModelContext(verifyContainer)
-            let persistedRows: [SDTransaction] = try verifyContext.fetch(FetchDescriptor<SDTransaction>())
-            let persisted = try #require(persistedRows.first { (row: SDTransaction) -> Bool in
-                row.recordId == originalId
-            })
-            let persistedAmount: Int = persisted.amountYen
-            let persistedMemo: String? = persisted.memo
-            let persistedExcluded: Bool? = persisted.excludedFromSpending
-            #expect(persistedAmount == -9_876)
-            #expect(persistedMemo == "保存中リモート編集")
-            #expect(persistedExcluded != true)
-        }
-
+        // Blocker 4B: `patchObservedCollection` verifies untouched keys too, so the
+        // mid-save remote edit discards `cachedStore` immediately on commit.
         let reloadedTxs: [KMTransaction] = try await store.transactions(matching: .init())
         let reloaded = try #require(reloadedTxs.first { (tx: KMTransaction) -> Bool in
             tx.id == originalId
@@ -1507,6 +1487,7 @@ import Testing
         #expect(reloadedAmount == -9_876)
         #expect(reloadedMemo == "保存中リモート編集")
 
+        // Next edit operates on the fresh reloaded state and preserves the remote edit.
         try await store.setSpendingExclusion(id: originalId, excluded: true)
         let finalTxs: [KMTransaction] = try await store.transactions(matching: .init())
         let finalTx = try #require(finalTxs.first { (tx: KMTransaction) -> Bool in
@@ -1593,13 +1574,8 @@ import Testing
         store.beforeCommitSaveForTesting = nil
         #expect(injected)
 
-        do {
-            try await store.setSpendingExclusion(id: originalId, excluded: true)
-            Issue.record("Expected staleRevision when a duplicate row arrived during a prior commit")
-        } catch let error as KMDataError {
-            #expect(error == .staleRevision)
-        }
-
+        // Immediately after `saveManual`, the unobserved duplicate row must still exist on disk
+        // (never deleted by the unrelated save) and `cachedStore` must have been discarded.
         do {
             let verifyContainer = try makeDirectSyncContainer(storeDir: storeDir)
             let verifyContext = ModelContext(verifyContainer)
@@ -1624,6 +1600,15 @@ import Testing
             #expect(hasRemoteDuplicateRow)
             #expect(hasOriginalRow)
         }
+
+        // Next edit reloads fresh from disk (merging the duplicate losslessly) and applies the flag.
+        try await store.setSpendingExclusion(id: originalId, excluded: true)
+        let finalTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let finalTx = try #require(finalTxs.first { (tx: KMTransaction) -> Bool in
+            tx.id == originalId
+        })
+        let finalExcluded: Bool? = finalTx.excludedFromSpending
+        #expect(finalExcluded == true)
     }
 
     // MARK: - Path B: Lossless Duplicate Merge (Two-Device Migration + Sync)
@@ -3478,6 +3463,627 @@ import Testing
         let dupArtRows = diskArts.filter { (r: SDArtifact) -> Bool in r.recordId == dupArtId }
         #expect(dupArtRows.count == 1)
         #expect(dupArtRows.first?.payload == populatedPayload)
+    }
+
+    // MARK: - PR #646 Re-Audit Blocker Regression Tests
+
+    @Test func mergeSyncRecordsPreservesTargetDuplicateLoserFieldsIncludingTargetOnlyKeys() async throws {
+        let sourceDir = try makeTempDir()
+        let targetDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: sourceDir)
+            try? FileManager.default.removeItem(at: targetDir)
+        }
+
+        _ = try await seedLegacyStore(in: sourceDir)
+        _ = try await seedLegacyStore(in: targetDir)
+        guard case .migrated(let sourceStoreId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: sourceDir),
+              case .migrated(let targetStoreId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: targetDir)
+        else {
+            Issue.record("Expected both migrations to succeed")
+            return
+        }
+
+        let sourceStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: sourceDir, storeId: sourceStoreId)
+        let targetStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: targetDir, storeId: targetStoreId)
+
+        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
+        let mergeNow = Date(timeIntervalSince1970: 1_760_009_999)
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let dupAccId = "acc-target-only-dup"
+        let dupGroupId = "grp-target-only-dup"
+
+        do {
+            let targetContainer = try makeDirectSyncContainer(storeDir: targetStoreDir)
+            let targetCtx = ModelContext(targetContainer)
+            // Winner (newer t2) lacks statementProviderRaw and domainUpdatedAt; loser (older t1) has them.
+            targetCtx.insert(
+                SDAccount(
+                    recordId: dupAccId,
+                    ordinal: 90,
+                    name: "楽天カード",
+                    closed: false,
+                    accountTypeRaw: KMAccountType.creditCard.rawValue,
+                    balanceYen: -5_000,
+                    statementProviderRaw: nil,
+                    offbudget: false,
+                    domainUpdatedAt: nil,
+                    updatedAt: t2
+                )
+            )
+            targetCtx.insert(
+                SDAccount(
+                    recordId: dupAccId,
+                    ordinal: 91,
+                    name: "楽天カード旧",
+                    closed: false,
+                    accountTypeRaw: KMAccountType.creditCard.rawValue,
+                    balanceYen: -4_000,
+                    statementProviderRaw: KMStatementProvider.rakutenCard.rawValue,
+                    offbudget: false,
+                    domainUpdatedAt: t1,
+                    updatedAt: t1
+                )
+            )
+            // Target-only duplicate category group: winner has ["cat-a"], loser has ["cat-b"].
+            targetCtx.insert(
+                SDCategoryGroup(
+                    recordId: dupGroupId,
+                    ordinal: 90,
+                    name: "特別費",
+                    isIncome: false,
+                    hidden: false,
+                    categoryIdsJSON: try encoder.encode(["cat-a"]),
+                    updatedAt: t2
+                )
+            )
+            targetCtx.insert(
+                SDCategoryGroup(
+                    recordId: dupGroupId,
+                    ordinal: 91,
+                    name: "特別費旧",
+                    isIncome: false,
+                    hidden: false,
+                    categoryIdsJSON: try encoder.encode(["cat-b"]),
+                    updatedAt: t1
+                )
+            )
+            try targetCtx.save()
+        }
+
+        try KMSwiftDataStore.mergeSyncRecords(from: sourceStoreDir, into: targetStoreDir, now: mergeNow)
+
+        let verifyContainer = try makeDirectSyncContainer(storeDir: targetStoreDir)
+        let verifyCtx = ModelContext(verifyContainer)
+
+        let accRows: [SDAccount] = try verifyCtx.fetch(FetchDescriptor<SDAccount>())
+            .filter { $0.recordId == dupAccId }
+        #expect(accRows.count == 1)
+        let mergedAcc = try #require(accRows.first)
+        #expect(mergedAcc.name == "楽天カード")
+        #expect(mergedAcc.statementProviderRaw == KMStatementProvider.rakutenCard.rawValue)
+        #expect(mergedAcc.domainUpdatedAt == t1)
+        #expect(mergedAcc.updatedAt == t2)
+
+        let groupRows: [SDCategoryGroup] = try verifyCtx.fetch(FetchDescriptor<SDCategoryGroup>())
+            .filter { $0.recordId == dupGroupId }
+        #expect(groupRows.count == 1)
+        let mergedGroup = try #require(groupRows.first)
+        let mergedCategoryIds = try decoder.decode([String].self, from: mergedGroup.categoryIdsJSON)
+        #expect(mergedCategoryIds.contains("cat-a"))
+        #expect(mergedCategoryIds.contains("cat-b"))
+        #expect(mergedGroup.updatedAt == t2)
+    }
+
+    @Test func mergeSyncRecordsPropagatesSourceTombstonesToLiveTargetAndAbsentKeys() async throws {
+        let sourceDir = try makeTempDir()
+        let targetDir = try makeTempDir()
+        let thirdDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: sourceDir)
+            try? FileManager.default.removeItem(at: targetDir)
+            try? FileManager.default.removeItem(at: thirdDir)
+        }
+
+        _ = try await seedLegacyStore(in: sourceDir)
+        _ = try await seedLegacyStore(in: targetDir)
+        _ = try await seedLegacyStore(in: thirdDir)
+        guard case .migrated(let sourceStoreId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: sourceDir),
+              case .migrated(let targetStoreId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: targetDir),
+              case .migrated(let thirdStoreId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: thirdDir)
+        else {
+            Issue.record("Expected all migrations to succeed")
+            return
+        }
+
+        let sourceStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: sourceDir, storeId: sourceStoreId)
+        let targetStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: targetDir, storeId: targetStoreId)
+        let thirdStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: thirdDir, storeId: thirdStoreId)
+
+        let sourceStore = try KMSwiftDataStore(baseDirectory: sourceDir, cloudKitPolicy: .disabled)
+        let targetStoreBefore = try KMSwiftDataStore(baseDirectory: targetDir, cloudKitPolicy: .disabled)
+        let sourceTxs: [KMTransaction] = try await sourceStore.transactions(matching: .init())
+        let targetTx = try #require(sourceTxs.first { $0.importedId == "mig-exp-1" })
+        let targetTxId = targetTx.id
+
+        // Align recordId in target so both devices share the exact same transaction key.
+        let targetInitialTxs: [KMTransaction] = try await targetStoreBefore.transactions(matching: .init())
+        let targetLocalTx = try #require(targetInitialTxs.first { $0.importedId == "mig-exp-1" })
+        let tOld = Date(timeIntervalSince1970: 1_760_000_100)
+        let tDelete = Date(timeIntervalSince1970: 1_760_000_500)
+        let mergeNow = Date(timeIntervalSince1970: 1_760_000_900)
+        let absentKey = "tx-source-only-deleted"
+
+        do {
+            let targetContainer = try makeDirectSyncContainer(storeDir: targetStoreDir)
+            let targetCtx = ModelContext(targetContainer)
+            let rows: [SDTransaction] = try targetCtx.fetch(FetchDescriptor<SDTransaction>())
+            if let row = rows.first(where: { $0.recordId == targetLocalTx.id }) {
+                row.recordId = targetTxId
+                row.updatedAt = tOld
+                row.deletedAt = nil
+            }
+            try targetCtx.save()
+        }
+
+        // Source deletes `targetTxId` at `tDelete` and also holds a tombstone for `absentKey`.
+        do {
+            let sourceContainer = try makeDirectSyncContainer(storeDir: sourceStoreDir)
+            let sourceCtx = ModelContext(sourceContainer)
+            let rows: [SDTransaction] = try sourceCtx.fetch(FetchDescriptor<SDTransaction>())
+            let row = try #require(rows.first(where: { $0.recordId == targetTxId }))
+            row.deletedAt = tDelete
+            row.updatedAt = tDelete
+            sourceCtx.insert(
+                SDTransaction(
+                    recordId: absentKey,
+                    ordinal: 99,
+                    date: "2026-10-20",
+                    amountYen: -1_500,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "削除済店",
+                    categoryName: "食費",
+                    accountId: "acc-cash",
+                    cleared: true,
+                    excludedFromSpending: nil,
+                    categoryId: "cat-food",
+                    memo: nil,
+                    importedId: nil,
+                    isSplit: nil,
+                    transferAccountId: nil,
+                    transferId: nil,
+                    splitsJSON: nil,
+                    reconciled: nil,
+                    payeeId: nil,
+                    updatedAt: tDelete,
+                    deletedAt: tDelete
+                )
+            )
+            try sourceCtx.save()
+        }
+
+        // 3rd stale device still has a live older row for `absentKey` at `tOld < tDelete`.
+        do {
+            let thirdContainer = try makeDirectSyncContainer(storeDir: thirdStoreDir)
+            let thirdCtx = ModelContext(thirdContainer)
+            thirdCtx.insert(
+                SDTransaction(
+                    recordId: absentKey,
+                    ordinal: 99,
+                    date: "2026-10-20",
+                    amountYen: -1_500,
+                    kindRaw: KMTransactionKind.expense.rawValue,
+                    payeeName: "削除済店",
+                    categoryName: "食費",
+                    accountId: "acc-cash",
+                    cleared: true,
+                    excludedFromSpending: nil,
+                    categoryId: "cat-food",
+                    memo: nil,
+                    importedId: nil,
+                    isSplit: nil,
+                    transferAccountId: nil,
+                    transferId: nil,
+                    splitsJSON: nil,
+                    reconciled: nil,
+                    payeeId: nil,
+                    updatedAt: tOld,
+                    deletedAt: nil
+                )
+            )
+            try thirdCtx.save()
+        }
+
+        // 1. Merge Source -> Target: live `targetTxId` must be tombstoned, and `absentKey` tombstone inserted.
+        try KMSwiftDataStore.mergeSyncRecords(from: sourceStoreDir, into: targetStoreDir, now: mergeNow)
+
+        let targetStoreAfter = try KMSwiftDataStore(baseDirectory: targetDir, cloudKitPolicy: .disabled)
+        let liveAfterMerge: [KMTransaction] = try await targetStoreAfter.transactions(matching: .init())
+        #expect(!liveAfterMerge.contains { $0.id == targetTxId })
+        #expect(!liveAfterMerge.contains { $0.id == absentKey })
+
+        do {
+            let verifyContainer = try makeDirectSyncContainer(storeDir: targetStoreDir)
+            let verifyCtx = ModelContext(verifyContainer)
+            let diskRows: [SDTransaction] = try verifyCtx.fetch(FetchDescriptor<SDTransaction>())
+            let tombstonedTarget = try #require(diskRows.first { $0.recordId == targetTxId })
+            #expect(tombstonedTarget.deletedAt == tDelete)
+            let propagatedAbsent = try #require(diskRows.first { $0.recordId == absentKey })
+            #expect(propagatedAbsent.deletedAt == tDelete)
+        }
+
+        // 2. Merge 3rd stale device -> Target: `absentKey` must NOT resurrect.
+        try KMSwiftDataStore.mergeSyncRecords(from: thirdStoreDir, into: targetStoreDir, now: mergeNow.addingTimeInterval(60))
+        let targetStoreFinal = try KMSwiftDataStore(baseDirectory: targetDir, cloudKitPolicy: .disabled)
+        let liveAfterThird: [KMTransaction] = try await targetStoreFinal.transactions(matching: .init())
+        #expect(!liveAfterThird.contains { $0.id == absentKey })
+    }
+
+    @Test func undoTransactionDeletionAdvancesUpdatedAtPastPrevDeletedAtAndSurvivesRemoteTombstoneMerge() async throws {
+        let dirA = try makeTempDir()
+        let dirB = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        _ = try await seedLegacyStore(in: dirA)
+        _ = try await seedLegacyStore(in: dirB)
+        guard case .migrated(let storeIdA, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dirA),
+              case .migrated(let storeIdB, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dirB)
+        else {
+            Issue.record("Expected both migrations to succeed")
+            return
+        }
+
+        let storeDirA = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dirA, storeId: storeIdA)
+        let storeDirB = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dirB, storeId: storeIdB)
+
+        let storeA = try KMSwiftDataStore(baseDirectory: dirA, cloudKitPolicy: .disabled)
+        let transfer = try await storeA.saveTransfer(.init(
+            amountYen: 12_000,
+            date: KMDate(rawValue: "2026-10-29"),
+            sourceAccountId: "acc-bank",
+            destinationAccountId: "acc-cash",
+            memo: "振替復元テスト",
+            importedId: "undo-transfer-1"
+        ))
+        let leg1Id = transfer.id
+        let leg2Id = try #require(transfer.transferId)
+
+        let accountsBeforeDelete = try await storeA.accounts()
+        let bankBalanceBefore = try #require(accountsBeforeDelete.first { $0.id == "acc-bank" }).balanceYen
+        let cashBalanceBefore = try #require(accountsBeforeDelete.first { $0.id == "acc-cash" }).balanceYen
+
+        // Delete with a future timestamp (simulating clock skew: wall clock `now` < `futureDeletedAt`).
+        let futureDeletedAt = Date().addingTimeInterval(3_600)
+        let deletion = try await storeA.deleteTransaction(id: leg1Id, expected: nil, at: futureDeletedAt)
+
+        // Stamp both tombstone rows on disk with `futureDeletedAt` (as if Device A's clock was ahead
+        // when deleting, or a skewed remote tombstone arrived).
+        do {
+            let containerA = try makeDirectSyncContainer(storeDir: storeDirA)
+            let ctxA = ModelContext(containerA)
+            let rows: [SDTransaction] = try ctxA.fetch(FetchDescriptor<SDTransaction>())
+            for row in rows where row.recordId == leg1Id || row.recordId == leg2Id {
+                row.deletedAt = futureDeletedAt
+                row.updatedAt = futureDeletedAt
+            }
+            try ctxA.save()
+        }
+
+        // Propagate the skewed tombstone to Device B before undoing on Device A.
+        try KMSwiftDataStore.mergeSyncRecords(from: storeDirA, into: storeDirB, now: Date())
+
+        // Undo deletion on Device A while current wall clock is still < futureDeletedAt.
+        let storeAForUndo = try KMSwiftDataStore(baseDirectory: dirA, cloudKitPolicy: .disabled)
+        try await storeAForUndo.undoTransactionDeletion(id: deletion.id, at: Date())
+
+        // Both legs must now have deletedAt == nil and updatedAt strictly > futureDeletedAt.
+        do {
+            let verifyContainer = try makeDirectSyncContainer(storeDir: storeDirA)
+            let verifyCtx = ModelContext(verifyContainer)
+            let rows: [SDTransaction] = try verifyCtx.fetch(FetchDescriptor<SDTransaction>())
+            let row1 = try #require(rows.first { $0.recordId == leg1Id })
+            let row2 = try #require(rows.first { $0.recordId == leg2Id })
+            #expect(row1.deletedAt == nil)
+            #expect(row2.deletedAt == nil)
+            #expect(row1.updatedAt > futureDeletedAt)
+            #expect(row2.updatedAt > futureDeletedAt)
+        }
+
+        // Merging Device B (which still holds the tombstone at futureDeletedAt) back into Device A
+        // must NOT re-delete either leg, and balances must remain intact.
+        try KMSwiftDataStore.mergeSyncRecords(from: storeDirB, into: storeDirA, now: Date())
+
+        let storeAFinal = try KMSwiftDataStore(baseDirectory: dirA, cloudKitPolicy: .disabled)
+        let finalTxs: [KMTransaction] = try await storeAFinal.transactions(matching: .init())
+        #expect(finalTxs.contains { $0.id == leg1Id })
+        #expect(finalTxs.contains { $0.id == leg2Id })
+
+        let accountsFinal = try await storeAFinal.accounts()
+        let bankBalanceFinal = try #require(accountsFinal.first { $0.id == "acc-bank" }).balanceYen
+        let cashBalanceFinal = try #require(accountsFinal.first { $0.id == "acc-cash" }).balanceYen
+        #expect(bankBalanceFinal == bankBalanceBefore)
+        #expect(cashBalanceFinal == cashBalanceBefore)
+    }
+
+    @Test func rowCountInvariantRemoteSoftDeleteAndInPlaceUpdateDiscardStaleCacheAndRejectNoOp() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        guard case .migrated(let storeId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir) else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+
+        let initialTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let tx1 = try #require(initialTxs.first { $0.importedId == "mig-exp-1" })
+        let tx1Id = tx1.id
+
+        // 1. Row-count-invariant remote soft-delete (same row count, SDHouseholdMeta untouched).
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directCtx = ModelContext(directContainer)
+            let rows: [SDTransaction] = try directCtx.fetch(FetchDescriptor<SDTransaction>())
+            let row = try #require(rows.first { $0.recordId == tx1Id })
+            let deletedAt = Date().addingTimeInterval(60)
+            row.deletedAt = deletedAt
+            row.updatedAt = deletedAt
+            try directCtx.save()
+        }
+
+        // Write to an unrelated collection (settings): `hasUnobservedCollectionDrift` must detect
+        // the row-count-invariant transaction soft-delete and discard `cachedStore`.
+        var settings = try await store.settings()
+        settings.requireSamePaymentSourceForAutoMatch.toggle()
+        try await store.saveSettings(settings)
+
+        let txsAfterSettingsSave: [KMTransaction] = try await store.transactions(matching: .init())
+        #expect(!txsAfterSettingsSave.contains { $0.id == tx1Id })
+
+        // 2. Row-count-invariant remote in-place update + no-op save must throw `.staleRevision`.
+        let remainingTx = try #require(txsAfterSettingsSave.first)
+        let remainingTxId = remainingTx.id
+        do {
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directCtx = ModelContext(directContainer)
+            let rows: [SDTransaction] = try directCtx.fetch(FetchDescriptor<SDTransaction>())
+            let row = try #require(rows.first { $0.recordId == remainingTxId })
+            row.memo = "リモートインプレース更新"
+            row.updatedAt = Date().addingTimeInterval(120)
+            try directCtx.save()
+        }
+
+        let currentSettings = try await store.settings()
+        do {
+            try await store.saveSettings(currentSettings)
+            Issue.record("Expected staleRevision on no-op save when an unobserved collection drifted in place")
+        } catch let error as KMDataError {
+            #expect(error == .staleRevision)
+        }
+    }
+
+    @Test func patchObservedCollectionDiscardsCacheWhenSameCollectionUntouchedKeyChangesPostSave() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try await seedLegacyStore(in: dir)
+        guard case .migrated(let storeId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir) else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+
+        let initialTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let untouched = try #require(initialTxs.first { $0.importedId == "mig-exp-1" })
+        let untouchedId = untouched.id
+
+        // Mutate an untouched key in the SAME collection right after `context.save()` without changing meta.
+        var injected = false
+        store.afterCommitSaveForTesting = {
+            guard !injected else { return }
+            injected = true
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directCtx = ModelContext(directContainer)
+            let rows: [SDTransaction] = try directCtx.fetch(FetchDescriptor<SDTransaction>())
+            let row = try #require(rows.first { $0.recordId == untouchedId })
+            row.amountYen = -4_321
+            row.memo = "コミット直後リモート変更"
+            row.updatedAt = Date().addingTimeInterval(180)
+            try directCtx.save()
+        }
+
+        _ = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 300,
+            date: KMDate(rawValue: "2026-10-30"),
+            payeeName: "新規別取引",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "ローカル保存",
+            importedId: "post-save-same-col-test"
+        ))
+        store.afterCommitSaveForTesting = nil
+        #expect(injected)
+
+        // `patchObservedCollection` must have returned `nil` and discarded `cachedStore`,
+        // so the very next read sees the remote mutation immediately.
+        let reloadedTxs: [KMTransaction] = try await store.transactions(matching: .init())
+        let updated = try #require(reloadedTxs.first { $0.id == untouchedId })
+        #expect(updated.amountYen == -4_321)
+        #expect(updated.memo == "コミット直後リモート変更")
+    }
+
+    @Test func mergeSyncRecordsPreservesReconciliationRunCompletedAt() async throws {
+        let sourceDir = try makeTempDir()
+        let targetDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: sourceDir)
+            try? FileManager.default.removeItem(at: targetDir)
+        }
+
+        _ = try await seedLegacyStore(in: sourceDir)
+        _ = try await seedLegacyStore(in: targetDir)
+        guard case .migrated(let sourceStoreId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: sourceDir),
+              case .migrated(let targetStoreId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: targetDir)
+        else {
+            Issue.record("Expected both migrations to succeed")
+            return
+        }
+
+        let sourceStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: sourceDir, storeId: sourceStoreId)
+        let targetStoreDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: targetDir, storeId: targetStoreId)
+
+        let tCreated = Date(timeIntervalSince1970: 1_760_000_000)
+        let tOld = Date(timeIntervalSince1970: 1_760_000_100)
+        let tNew = Date(timeIntervalSince1970: 1_760_000_500)
+        let mergeNow = Date(timeIntervalSince1970: 1_760_009_000)
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let runTargetNewer = "run-target-newer"
+        let runSourceNewer = "run-source-newer"
+
+        func makeRun(id: String, completedAt: Date) -> KMReconciliationRun {
+            KMReconciliationRun(
+                runId: id,
+                createdAt: tCreated,
+                completedAt: completedAt,
+                mode: "auto",
+                analysis: nil,
+                inputFingerprint: "fp-\(id)",
+                ruleVersion: "v1",
+                candidates: [],
+                statementResults: [],
+                receiptResults: []
+            )
+        }
+
+        do {
+            let sourceContainer = try makeDirectSyncContainer(storeDir: sourceStoreDir)
+            let sourceCtx = ModelContext(sourceContainer)
+            let r1 = makeRun(id: runTargetNewer, completedAt: tOld)
+            let r2 = makeRun(id: runSourceNewer, completedAt: tNew)
+            sourceCtx.insert(SDReconciliationRun(recordId: r1.runId, ordinal: 0, createdAt: r1.createdAt, completedAt: r1.completedAt, payloadJSON: try encoder.encode(r1)))
+            sourceCtx.insert(SDReconciliationRun(recordId: r2.runId, ordinal: 1, createdAt: r2.createdAt, completedAt: r2.completedAt, payloadJSON: try encoder.encode(r2)))
+            try sourceCtx.save()
+        }
+
+        do {
+            let targetContainer = try makeDirectSyncContainer(storeDir: targetStoreDir)
+            let targetCtx = ModelContext(targetContainer)
+            let r1 = makeRun(id: runTargetNewer, completedAt: tNew)
+            let r2 = makeRun(id: runSourceNewer, completedAt: tOld)
+            targetCtx.insert(SDReconciliationRun(recordId: r1.runId, ordinal: 0, createdAt: r1.createdAt, completedAt: r1.completedAt, payloadJSON: try encoder.encode(r1)))
+            targetCtx.insert(SDReconciliationRun(recordId: r2.runId, ordinal: 1, createdAt: r2.createdAt, completedAt: r2.completedAt, payloadJSON: try encoder.encode(r2)))
+            try targetCtx.save()
+        }
+
+        try KMSwiftDataStore.mergeSyncRecords(from: sourceStoreDir, into: targetStoreDir, now: mergeNow)
+
+        let verifyContainer = try makeDirectSyncContainer(storeDir: targetStoreDir)
+        let verifyCtx = ModelContext(verifyContainer)
+        let diskRuns: [SDReconciliationRun] = try verifyCtx.fetch(FetchDescriptor<SDReconciliationRun>())
+
+        let row1 = try #require(diskRuns.first { $0.recordId == runTargetNewer })
+        let decoded1 = try decoder.decode(KMReconciliationRun.self, from: row1.payloadJSON)
+        #expect(row1.completedAt == tNew)
+        #expect(decoded1.completedAt == tNew)
+
+        let row2 = try #require(diskRuns.first { $0.recordId == runSourceNewer })
+        let decoded2 = try decoder.decode(KMReconciliationRun.self, from: row2.payloadJSON)
+        #expect(row2.completedAt == tNew)
+        #expect(decoded2.completedAt == tNew)
+    }
+
+    @Test func deviceLocalSettingsChangeDoesNotBumpSyncSettingsOrRollBackRemoteHouseholdSettings() async throws {
+        let dirA = try makeTempDir()
+        let dirB = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        _ = try await seedLegacyStore(in: dirA)
+        _ = try await seedLegacyStore(in: dirB)
+        guard case .migrated(let storeIdA, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dirA),
+              case .migrated(let storeIdB, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dirB)
+        else {
+            Issue.record("Expected both migrations to succeed")
+            return
+        }
+
+        let storeDirA = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dirA, storeId: storeIdA)
+        let storeDirB = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dirB, storeId: storeIdB)
+
+        let tBase = Date(timeIntervalSince1970: 1_760_000_100)
+        let tRemote = Date(timeIntervalSince1970: 1_760_000_500)
+        let encoder = JSONEncoder()
+
+        // Pin Device A's sync settings timestamp to `tBase` (requireSamePaymentSourceForAutoMatch = true)
+        // and Device B's to newer `tRemote` (requireSamePaymentSourceForAutoMatch = false).
+        let revisionBefore: Int
+        do {
+            let containerA = try makeDirectSyncContainer(storeDir: storeDirA)
+            let ctxA = ModelContext(containerA)
+            let metas: [SDHouseholdMeta] = try ctxA.fetch(FetchDescriptor<SDHouseholdMeta>())
+            revisionBefore = try #require(metas.first).revision
+            let singletons: [SDSingletonState] = try ctxA.fetch(FetchDescriptor<SDSingletonState>())
+            let settingsRow = try #require(singletons.first { $0.key == "settings" })
+            var baseSettings = KMAppSettings()
+            baseSettings.requireSamePaymentSourceForAutoMatch = true
+            settingsRow.payloadJSON = try encoder.encode(baseSettings.syncedHouseholdSettings)
+            settingsRow.updatedAt = tBase
+            try ctxA.save()
+        }
+
+        do {
+            let containerB = try makeDirectSyncContainer(storeDir: storeDirB)
+            let ctxB = ModelContext(containerB)
+            let singletons: [SDSingletonState] = try ctxB.fetch(FetchDescriptor<SDSingletonState>())
+            let settingsRow = try #require(singletons.first { $0.key == "settings" })
+            var remoteSettings = KMAppSettings()
+            remoteSettings.requireSamePaymentSourceForAutoMatch = false
+            settingsRow.payloadJSON = try encoder.encode(remoteSettings.syncedHouseholdSettings)
+            settingsRow.updatedAt = tRemote
+            try ctxB.save()
+        }
+
+        // Toggle ONLY device-local settings (`theme`, `receiptMaskingEnabled`) on Device A.
+        let storeA = try KMSwiftDataStore(baseDirectory: dirA, cloudKitPolicy: .disabled)
+        var localSettings = try await storeA.settings()
+        localSettings.theme = .dark
+        localSettings.receiptMaskingEnabled = false
+        try await storeA.saveSettings(localSettings)
+
+        // Device A's `SDHouseholdMeta.revision` and `SDSingletonState("settings").updatedAt` must NOT change.
+        do {
+            let verifyContainerA = try makeDirectSyncContainer(storeDir: storeDirA)
+            let verifyCtxA = ModelContext(verifyContainerA)
+            let metas: [SDHouseholdMeta] = try verifyCtxA.fetch(FetchDescriptor<SDHouseholdMeta>())
+            #expect(try #require(metas.first).revision == revisionBefore)
+            let singletons: [SDSingletonState] = try verifyCtxA.fetch(FetchDescriptor<SDSingletonState>())
+            let settingsRow = try #require(singletons.first { $0.key == "settings" })
+            #expect(settingsRow.updatedAt == tBase)
+        }
+
+        // Merging Device B into Device A must apply Device B's newer household setting
+        // while keeping Device A's device-local theme & receiptMaskingEnabled intact.
+        try KMSwiftDataStore.mergeSyncRecords(from: storeDirB, into: storeDirA, now: Date())
+
+        let storeAFinal = try KMSwiftDataStore(baseDirectory: dirA, cloudKitPolicy: .disabled)
+        let mergedSettings = try await storeAFinal.settings()
+        #expect(mergedSettings.requireSamePaymentSourceForAutoMatch == false)
+        #expect(mergedSettings.theme == .dark)
+        #expect(mergedSettings.receiptMaskingEnabled == false)
     }
 
 }
