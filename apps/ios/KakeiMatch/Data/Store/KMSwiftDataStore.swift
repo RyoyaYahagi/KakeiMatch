@@ -4658,7 +4658,7 @@ private extension KMSwiftDataStore {
         if lFp.contentDigest != rFp.contentDigest {
             return lFp.contentDigest.lexicographicallyPrecedes(rFp.contentDigest)
         }
-        return String(describing: lFp.persistentId) < String(describing: rFp.persistentId)
+        return lFp.stableId.lexicographicallyPrecedes(rFp.stableId)
     }
 
     static func mergeTransactionGroup(
@@ -5490,8 +5490,24 @@ extension KMSwiftDataStore {
         let updatedAtBitPattern: UInt64
     }
 
+    /// Canonical encoder for `PersistentIdentifier` so row identity comparisons remain stable
+    /// across reopened `ModelContainer` instances on the same SQLite store (comparing store UUID,
+    /// entity name, and primary key rather than coordinator-scoped `NSManagedObjectID` pointers).
+    private static let persistentIdEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }()
+
+    private static func stableRowId(_ id: PersistentIdentifier) -> Data {
+        if let encoded = try? persistentIdEncoder.encode(id) {
+            return encoded
+        }
+        return Data(String(describing: id).utf8)
+    }
+
     struct ObservedMetaFingerprint: Hashable {
-        let persistentId: PersistentIdentifier
+        let stableId: Data
         let recordId: String
         let budgetId: String
         let revision: Int
@@ -5502,7 +5518,7 @@ extension KMSwiftDataStore {
     }
 
     struct ObservedRowFingerprint: Hashable {
-        let persistentId: PersistentIdentifier
+        let stableId: Data
         let contentDigest: Data
     }
 
@@ -5631,7 +5647,7 @@ extension KMSwiftDataStore {
 
     private static func fingerprint(meta row: SDHouseholdMeta) -> ObservedMetaFingerprint {
         ObservedMetaFingerprint(
-            persistentId: row.persistentModelID,
+            stableId: Self.stableRowId(row.persistentModelID),
             recordId: row.recordId,
             budgetId: row.budgetId,
             revision: row.revision,
@@ -5654,7 +5670,7 @@ extension KMSwiftDataStore {
         h.update(row.offbudget)
         h.update(row.domainUpdatedAt)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(categoryGroup row: SDCategoryGroup) -> ObservedRowFingerprint {
@@ -5666,7 +5682,7 @@ extension KMSwiftDataStore {
         h.update(row.hidden)
         h.update(row.categoryIdsJSON)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(category row: SDCategory) -> ObservedRowFingerprint {
@@ -5682,7 +5698,7 @@ extension KMSwiftDataStore {
         h.update(row.usageCount)
         h.update(row.domainUpdatedAt)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(payee row: SDPayee) -> ObservedRowFingerprint {
@@ -5692,7 +5708,7 @@ extension KMSwiftDataStore {
         h.update(row.name)
         h.update(row.transferAccountId)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(transaction row: SDTransaction) -> ObservedRowFingerprint {
@@ -5719,7 +5735,7 @@ extension KMSwiftDataStore {
         h.update(row.domainUpdatedAt)
         h.update(row.updatedAt)
         h.update(row.deletedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(receipt row: SDReceipt) -> ObservedRowFingerprint {
@@ -5732,7 +5748,7 @@ extension KMSwiftDataStore {
         h.update(row.actualTransactionId)
         h.update(row.imageBlobId)
         h.update(row.payloadJSON)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(receiptDraft row: SDReceiptDraft) -> ObservedRowFingerprint {
@@ -5742,7 +5758,7 @@ extension KMSwiftDataStore {
         h.update(row.kindRaw)
         h.update(row.updatedAt)
         h.update(row.payloadJSON)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(statementImport row: SDStatementImport) -> ObservedRowFingerprint {
@@ -5753,7 +5769,7 @@ extension KMSwiftDataStore {
         h.update(row.providerRaw)
         h.update(row.updatedAt)
         h.update(row.payloadJSON)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(statementTransaction row: SDStatementTransaction) -> ObservedRowFingerprint {
@@ -5767,7 +5783,7 @@ extension KMSwiftDataStore {
         h.update(row.merchant)
         h.update(row.payloadJSON)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(reconciliationRun row: SDReconciliationRun) -> ObservedRowFingerprint {
@@ -5777,7 +5793,7 @@ extension KMSwiftDataStore {
         h.update(row.createdAt)
         h.update(row.completedAt)
         h.update(row.payloadJSON)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(reconciliationResolution row: SDReconciliationResolution) -> ObservedRowFingerprint {
@@ -5790,7 +5806,7 @@ extension KMSwiftDataStore {
         h.update(row.createdAt)
         h.update(row.updatedAt)
         h.update(row.payloadJSON)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(suspected row: SDSuspectedStatement) -> ObservedRowFingerprint {
@@ -5799,7 +5815,7 @@ extension KMSwiftDataStore {
         h.update(row.ordinal)
         h.update(row.statementId)
         h.update(row.markedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(recurring row: SDRecurringTransaction) -> ObservedRowFingerprint {
@@ -5813,7 +5829,7 @@ extension KMSwiftDataStore {
         h.update(row.accountId)
         h.update(row.payloadJSON)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(payroll row: SDPayrollRecord) -> ObservedRowFingerprint {
@@ -5825,7 +5841,7 @@ extension KMSwiftDataStore {
         h.update(row.createdAt)
         h.update(row.updatedAt)
         h.update(row.payloadJSON)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(rule row: SDCategoryLearningRule) -> ObservedRowFingerprint {
@@ -5837,7 +5853,7 @@ extension KMSwiftDataStore {
         h.update(row.categoryId)
         h.update(row.payloadJSON)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(ruleOverride row: SDCategoryRuleOverride) -> ObservedRowFingerprint {
@@ -5848,7 +5864,7 @@ extension KMSwiftDataStore {
         h.update(row.normalizedName)
         h.update(row.payloadJSON)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(singleton row: SDSingletonState) -> ObservedRowFingerprint {
@@ -5856,7 +5872,7 @@ extension KMSwiftDataStore {
         h.update(row.key)
         h.update(row.payloadJSON)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(artifact row: SDArtifact) -> ObservedRowFingerprint {
@@ -5869,7 +5885,7 @@ extension KMSwiftDataStore {
         h.update(row.createdAt)
         h.update(row.metadataJSON)
         h.update(row.sha256)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(deviceSettings row: SDLocalDeviceSettings) -> ObservedRowFingerprint {
@@ -5878,7 +5894,7 @@ extension KMSwiftDataStore {
         h.update(row.themeRaw)
         h.update(row.receiptMaskingEnabled)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func fingerprint(provenance row: SDProvenance) -> ObservedRowFingerprint {
@@ -5886,7 +5902,7 @@ extension KMSwiftDataStore {
         h.update(row.recordId)
         h.update(row.sha256)
         h.update(row.updatedAt)
-        return ObservedRowFingerprint(persistentId: row.persistentModelID, contentDigest: h.finalize())
+        return ObservedRowFingerprint(stableId: Self.stableRowId(row.persistentModelID), contentDigest: h.finalize())
     }
 
     private static func hasUnobservedCollectionDrift(
