@@ -379,7 +379,10 @@ import Foundation
         replace(audit.transactions)
         let ids = Set(audit.transactions.map(\.id))
         for i in ledgerWriteState.tombstones.indices where ids.contains(ledgerWriteState.tombstones[i].transaction.id) { ledgerWriteState.tombstones[i].tombstone = false }
-        for receipt in audit.receipts { receiptValues[receiptValues.firstIndex { $0.id == receipt.id }!] = receipt }
+        for var receipt in audit.receipts {
+            receipt.updatedAt = max(receipt.updatedAt, timestamp)
+            receiptValues[receiptValues.firstIndex { $0.id == receipt.id }!] = receipt
+        }
         ledgerWriteState.deletions[index].restoredAt = timestamp
     }
 }
