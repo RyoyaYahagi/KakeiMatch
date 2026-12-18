@@ -4087,4 +4087,368 @@ import Testing
         #expect(mergedSettings.receiptMaskingEnabled == false)
     }
 
+    @Test func blocker1aReceiptMergePreservesAISuggestionAndConfirmedSubfields() {
+        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
+        let winner = KMReceipt(
+            id: "r-b1a",
+            createdAt: t2,
+            updatedAt: t2,
+            image: nil,
+            extraction: nil,
+            aiFlowId: " ",
+            itemCategories: [nil],
+            reviewedWarnings: [1],
+            classificationAttempt: nil,
+            aiSuggestion: .init(
+                categoryId: nil,
+                source: .unclassified,
+                probabilities: nil,
+                model: nil,
+                attemptedAt: nil,
+                flowId: nil,
+                categoryRules: nil
+            ),
+            confirmedValue: .init(
+                merchant: "勝者ストア",
+                purchasedDate: KMDate(rawValue: "2026-10-10"),
+                purchasedTime: " ",
+                totalAmountYen: 1200,
+                categoryId: "cat-food",
+                accountId: "acc-cash",
+                excludedFromSpending: nil,
+                memo: "",
+                taxAmountYen: nil,
+                items: [.init(id: "i1", name: "りんご", amountYen: 1200, quantity: nil, unitPriceYen: nil, categoryId: nil, taxRatePercent: nil)],
+                adjustments: [],
+                taxes: []
+            ),
+            registration: .init(status: .applied, actualTransactionId: "tx-1", lastError: nil)
+        )
+        let loser = KMReceipt(
+            id: "r-b1a",
+            createdAt: t1,
+            updatedAt: t1,
+            image: .init(blobId: "blob-1", contentType: "image/jpeg", sizeBytes: 1024),
+            extraction: nil,
+            aiFlowId: "flow-loser",
+            itemCategories: ["cat-food"],
+            reviewedWarnings: [2],
+            classificationAttempt: nil,
+            aiSuggestion: .init(
+                categoryId: "cat-food",
+                source: .jev,
+                probabilities: ["cat-food": 0.9],
+                model: "jev-v1",
+                attemptedAt: t1,
+                flowId: "flow-loser",
+                categoryRules: nil
+            ),
+            confirmedValue: .init(
+                merchant: "敗者ストア",
+                purchasedDate: KMDate(rawValue: "2026-10-10"),
+                purchasedTime: "12:34",
+                totalAmountYen: 999,
+                categoryId: "cat-other",
+                accountId: "acc-bank",
+                excludedFromSpending: true,
+                memo: "大切メモ",
+                taxAmountYen: 96,
+                items: [.init(id: "i1", name: "りんご", amountYen: 999, quantity: 2, unitPriceYen: 600, categoryId: "cat-food", taxRatePercent: 8)],
+                adjustments: [.init(id: "a1", label: "割引", amountYen: -50, targetItemId: "i1")],
+                taxes: [.init(ratePercent: 8, taxableAmountYen: 1112, taxAmountYen: 88)]
+            ),
+            registration: .init(status: .applied, actualTransactionId: nil, lastError: nil)
+        )
+
+        let merged = KMSwiftDataStore.mergeReceiptDomain(winner, loser)
+        #expect(merged.createdAt == t1)
+        #expect(merged.updatedAt == t2)
+        #expect(merged.aiFlowId == "flow-loser")
+        #expect(merged.itemCategories == ["cat-food"])
+        #expect(merged.reviewedWarnings == [1, 2])
+        #expect(merged.aiSuggestion.source == .jev)
+        #expect(merged.aiSuggestion.categoryId == "cat-food")
+        #expect(merged.aiSuggestion.model == "jev-v1")
+        #expect(merged.aiSuggestion.flowId == "flow-loser")
+        #expect(merged.confirmedValue?.merchant == "勝者ストア")
+        #expect(merged.confirmedValue?.totalAmountYen == 1200)
+        #expect(merged.confirmedValue?.purchasedTime == "12:34")
+        #expect(merged.confirmedValue?.excludedFromSpending == true)
+        #expect(merged.confirmedValue?.memo == "大切メモ")
+        #expect(merged.confirmedValue?.taxAmountYen == 96)
+        #expect(merged.confirmedValue?.items?.first?.amountYen == 1200)
+        #expect(merged.confirmedValue?.items?.first?.unitPriceYen == 600)
+        #expect(merged.confirmedValue?.items?.first?.categoryId == "cat-food")
+        #expect(merged.confirmedValue?.items?.first?.taxRatePercent == 8)
+        #expect(merged.confirmedValue?.adjustments?.count == 1)
+        #expect(merged.confirmedValue?.taxes?.count == 1)
+    }
+
+    @Test func blocker1bPayrollMergePreservesAllSevenDeductionsWarningsAndAllowances() {
+        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
+        let winner = KMPayrollRecord(
+            id: "pay-b1b",
+            actualTransactionId: nil,
+            status: .pending,
+            confirmed: .init(
+                documentKind: .paySlip,
+                employerName: "",
+                paymentDate: KMDate(rawValue: "2026-10-25"),
+                payPeriod: " ",
+                payType: .salary,
+                grossPayYen: nil,
+                netPayYen: 250_000,
+                deductions: .init(
+                    incomeTaxYen: nil,
+                    residentTaxYen: nil,
+                    healthInsuranceYen: nil,
+                    pensionYen: nil,
+                    employmentInsuranceYen: nil,
+                    otherYen: nil,
+                    totalYen: nil
+                ),
+                allowances: [.init(name: "通勤手当", amountYen: nil)],
+                warnings: []
+            ),
+            categoryId: "",
+            accountId: "",
+            extractionModel: "",
+            promptVersion: "",
+            createdAt: t2,
+            updatedAt: t2
+        )
+        let loser = KMPayrollRecord(
+            id: "pay-b1b",
+            actualTransactionId: "tx-pay-1",
+            status: .applied,
+            confirmed: .init(
+                documentKind: .paySlip,
+                employerName: "株式会社テスト",
+                paymentDate: KMDate(rawValue: "2026-10-25"),
+                payPeriod: "2026-10",
+                payType: .salary,
+                grossPayYen: 320_000,
+                netPayYen: 250_000,
+                deductions: .init(
+                    incomeTaxYen: 10_000,
+                    residentTaxYen: 15_000,
+                    healthInsuranceYen: 16_000,
+                    pensionYen: 25_000,
+                    employmentInsuranceYen: 2_000,
+                    otherYen: 2_000,
+                    totalYen: 70_000
+                ),
+                allowances: [.init(name: "通勤手当", amountYen: 15_000)],
+                warnings: [.init(field: .deductions, code: .uncertain)]
+            ),
+            categoryId: "cat-income",
+            accountId: "acc-bank",
+            extractionModel: "model-v1",
+            promptVersion: "prompt-v1",
+            createdAt: t1,
+            updatedAt: t1
+        )
+
+        let merged = KMSwiftDataStore.mergePayrollDomain(winner, loser)
+        #expect(merged.status == .applied)
+        #expect(merged.actualTransactionId == "tx-pay-1")
+        #expect(merged.categoryId == "cat-income")
+        #expect(merged.accountId == "acc-bank")
+        #expect(merged.extractionModel == "model-v1")
+        #expect(merged.promptVersion == "prompt-v1")
+        #expect(merged.confirmed.employerName == "株式会社テスト")
+        #expect(merged.confirmed.payPeriod == "2026-10")
+        #expect(merged.confirmed.grossPayYen == 320_000)
+        #expect(merged.confirmed.deductions.incomeTaxYen == 10_000)
+        #expect(merged.confirmed.deductions.residentTaxYen == 15_000)
+        #expect(merged.confirmed.deductions.healthInsuranceYen == 16_000)
+        #expect(merged.confirmed.deductions.pensionYen == 25_000)
+        #expect(merged.confirmed.deductions.employmentInsuranceYen == 2_000)
+        #expect(merged.confirmed.deductions.otherYen == 2_000)
+        #expect(merged.confirmed.deductions.totalYen == 70_000)
+        #expect(merged.confirmed.allowances.first?.amountYen == 15_000)
+        #expect(merged.confirmed.warnings == [.init(field: .deductions, code: .uncertain)])
+    }
+
+    @Test func blocker1cArtifactMergeDuplicatePreservesMetadataAndPayloadPair() {
+        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
+        let payload = Data("receipt-bytes".utf8)
+        let meta = Data("{\"id\":\"art-1\"}".utf8)
+
+        let winner = SDArtifact(
+            recordId: "art-1",
+            ownerKind: "",
+            ownerId: "",
+            contentType: "",
+            createdAt: t1,
+            metadataJSON: Data(),
+            payload: payload,
+            sha256: ""
+        )
+        let loser = SDArtifact(
+            recordId: "art-1",
+            ownerKind: "receipt",
+            ownerId: "r-1",
+            contentType: "image/jpeg",
+            createdAt: t2,
+            metadataJSON: meta,
+            payload: Data(),
+            sha256: ""
+        )
+        KMSwiftDataStore.mergeArtifactDuplicate(winner: winner, loser: loser)
+        #expect(winner.ownerKind == "receipt")
+        #expect(winner.ownerId == "r-1")
+        #expect(winner.contentType == "image/jpeg")
+        #expect(winner.metadataJSON == meta)
+        #expect(winner.payload == payload)
+        #expect(winner.sha256 == KMMigrationVerifier.sha256Hex(payload))
+        #expect(winner.createdAt == t2)
+
+        let emptyWinner = SDArtifact(recordId: "art-2", ownerKind: "receipt", ownerId: "r-2", contentType: "image/png", createdAt: t2, metadataJSON: meta, payload: Data(), sha256: "")
+        let fullLoser = SDArtifact(recordId: "art-2", ownerKind: "", ownerId: "", contentType: "", createdAt: t1, metadataJSON: Data(), payload: payload, sha256: "")
+        KMSwiftDataStore.mergeArtifactDuplicate(winner: emptyWinner, loser: fullLoser)
+        #expect(emptyWinner.payload == payload)
+        #expect(emptyWinner.sha256 == KMMigrationVerifier.sha256Hex(payload))
+    }
+
+    @Test func blocker2ReceiptDeletedNeverResurrectsAndUndoWinsWhenNewer() {
+        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
+        let t3 = Date(timeIntervalSince1970: 1_760_000_300)
+
+        func makeReceipt(status: KMReceipt.RegistrationStatus, updatedAt: Date, txId: String? = "tx-1") -> KMReceipt {
+            KMReceipt(
+                id: "r-b2",
+                createdAt: t1,
+                updatedAt: updatedAt,
+                image: nil,
+                extraction: nil,
+                aiFlowId: nil,
+                itemCategories: nil,
+                reviewedWarnings: nil,
+                classificationAttempt: nil,
+                aiSuggestion: .init(categoryId: nil, source: .unclassified, probabilities: nil, model: nil, attemptedAt: nil, flowId: nil, categoryRules: nil),
+                confirmedValue: nil,
+                registration: .init(status: status, actualTransactionId: txId, lastError: nil)
+            )
+        }
+
+        // Deleted winner (t2) must NOT resurrect to older applied loser (t1).
+        let caseA = KMSwiftDataStore.mergeReceiptDomain(
+            makeReceipt(status: .deleted, updatedAt: t2, txId: nil),
+            makeReceipt(status: .applied, updatedAt: t1, txId: "tx-1")
+        )
+        #expect(caseA.registration.status == .deleted)
+        #expect(caseA.registration.actualTransactionId == "tx-1")
+
+        // Applied winner (t1) must yield to equal-or-newer deleted loser (t2).
+        let caseB = KMSwiftDataStore.mergeReceiptDomain(
+            makeReceipt(status: .applied, updatedAt: t1, txId: "tx-1"),
+            makeReceipt(status: .deleted, updatedAt: t2, txId: nil)
+        )
+        #expect(caseB.registration.status == .deleted)
+        #expect(caseB.registration.actualTransactionId == "tx-1")
+
+        // Restored applied receipt from undoTransactionDeletion (t3 > t2) stays applied.
+        let caseC = KMSwiftDataStore.mergeReceiptDomain(
+            makeReceipt(status: .applied, updatedAt: t3, txId: "tx-1"),
+            makeReceipt(status: .deleted, updatedAt: t2, txId: nil)
+        )
+        #expect(caseC.registration.status == .applied)
+    }
+
+    @Test func blocker4aRefreshObservedSnapshotDetectsUntouchedCollectionDrift() async throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await seedLegacyStore(in: dir)
+        guard case .migrated(let storeId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir) else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        _ = try await store.categories()
+
+        var injected = false
+        store.afterCommitSaveForTesting = {
+            guard !injected else { return }
+            injected = true
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            directContext.insert(
+                SDCategory(
+                    recordId: "cat-ext-4a",
+                    ordinal: 99,
+                    groupId: "grp-exp",
+                    name: "外部追加カテゴリ",
+                    isIncome: false,
+                    hidden: false,
+                    updatedAt: Date()
+                )
+            )
+            try directContext.save()
+        }
+
+        _ = try await store.saveManual(.init(
+            kind: .expense,
+            amountYen: 300,
+            date: KMDate(rawValue: "2026-10-28"),
+            payeeName: "テスト",
+            categoryId: "cat-food",
+            accountId: "acc-cash",
+            memo: "b4a",
+            importedId: "b4a-tx-1"
+        ))
+        store.afterCommitSaveForTesting = nil
+        #expect(injected)
+
+        let cats = try await store.categories()
+        #expect(cats.contains(where: { $0.id == "cat-ext-4a" }))
+    }
+
+    @Test func blocker4bConcurrentExternalCommitBeforeSaveIsNotSwallowed() async throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await seedLegacyStore(in: dir)
+        guard case .migrated(let storeId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir) else {
+            Issue.record("Expected migration to succeed")
+            return
+        }
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: dir, storeId: storeId)
+        let store = try KMSwiftDataStore(baseDirectory: dir, cloudKitPolicy: .disabled)
+        _ = try await store.categories()
+
+        var injected = false
+        store.beforeCommitSaveForTesting = {
+            guard !injected else { return }
+            injected = true
+            let directContainer = try makeDirectSyncContainer(storeDir: storeDir)
+            let directContext = ModelContext(directContainer)
+            directContext.insert(
+                SDCategory(
+                    recordId: "cat-ext-4b",
+                    ordinal: 98,
+                    groupId: "grp-exp",
+                    name: "直前外部追加カテゴリ",
+                    isIncome: false,
+                    hidden: false,
+                    updatedAt: Date()
+                )
+            )
+            try directContext.save()
+        }
+
+        var localSettings = try await store.settings()
+        localSettings.theme = .dark
+        try await store.saveSettings(localSettings)
+        store.beforeCommitSaveForTesting = nil
+        #expect(injected)
+
+        let cats = try await store.categories()
+        #expect(cats.contains(where: { $0.id == "cat-ext-4b" }))
+    }
+
 }

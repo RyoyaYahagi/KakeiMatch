@@ -34,15 +34,26 @@ import SwiftData
             }
         }
 
-        func consumeExternalChange() -> Bool {
-            guard let db, let current = Self.queryDataVersion(db: db) else { return true }
-            let changed = (lastVersion == nil) || (current != lastVersion)
-            lastVersion = current
-            return changed
+        func currentVersion() -> Int64? {
+            guard let db else { return nil }
+            return Self.queryDataVersion(db: db)
+        }
+
+        func hasExternalChange() -> Bool {
+            hasExternalChange(since: lastVersion)
+        }
+
+        func hasExternalChange(since baseline: Int64?) -> Bool {
+            guard let current = currentVersion(), let baseline else { return true }
+            return current != baseline
+        }
+
+        func markSynchronized(to version: Int64?) {
+            lastVersion = version
         }
 
         func acknowledgeOwnCommit() {
-            guard let db, let current = Self.queryDataVersion(db: db) else { return }
+            guard let current = currentVersion() else { return }
             lastVersion = current
         }
 
@@ -66,7 +77,8 @@ import SwiftData
     private(set) var syncCloudKitDecision: KMCloudKitDatabaseDecision
 
     private var activeStoreId: UUID
-    private var container: ModelContainer
+    private var container: ModelContainer?
+    private var cachedDiskReadContainer: (storeId: UUID, syncVersion: Int64, localVersion: Int64, container: ModelContainer)?
     private var syncVersionWatcher: SQLiteDataVersionWatcher?
     private var localVersionWatcher: SQLiteDataVersionWatcher?
     private var cachedStore: KMInMemoryStore?
@@ -175,6 +187,7 @@ import SwiftData
     }
 
     private func installVersionWatchers(for storeDirectory: URL) {
+        cachedDiskReadContainer = nil
         syncVersionWatcher = SQLiteDataVersionWatcher(
             url: storeDirectory.appendingPathComponent(KMSwiftDataSchema.syncStoreFileName)
         )
@@ -183,9 +196,45 @@ import SwiftData
         )
     }
 
-    private func acknowledgeOwnCommit() {
-        syncVersionWatcher?.acknowledgeOwnCommit()
-        localVersionWatcher?.acknowledgeOwnCommit()
+    private func acknowledgeOwnCommit(sync: Bool, local: Bool) {
+        if sync {
+            syncVersionWatcher?.acknowledgeOwnCommit()
+        }
+        if local {
+            localVersionWatcher?.acknowledgeOwnCommit()
+        }
+        if sync || local {
+            cachedDiskReadContainer = nil
+        }
+    }
+
+    private func hasExternalDiskChange() -> Bool {
+        let syncChanged = syncVersionWatcher?.hasExternalChange() ?? true
+        let localChanged = localVersionWatcher?.hasExternalChange() ?? true
+        return syncChanged || localChanged
+    }
+
+    /// Reopens `self.container` with the active `cloudKitPolicy` after releasing the previous
+    /// instance first so two `NSCloudKitMirroringDelegate`s never coexist on the same SQLite file.
+    private func reopenActiveContainer() throws -> ModelContainer {
+        let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(
+            baseDirectory: baseDirectory,
+            storeId: activeStoreId
+        )
+        let preOpenSync = syncVersionWatcher?.currentVersion()
+        let preOpenLocal = localVersionWatcher?.currentVersion()
+        self.cachedDiskReadContainer = nil
+        self.container = nil
+        let refreshed = try Self.makeContainer(
+            storeDirectory: storeDir,
+            role: .householdSync,
+            state: storageState,
+            policy: cloudKitPolicy
+        )
+        self.container = refreshed
+        syncVersionWatcher?.markSynchronized(to: preOpenSync)
+        localVersionWatcher?.markSynchronized(to: preOpenLocal)
+        return refreshed
     }
 
     /// Detects external SQLite commits (from another `ModelContainer`, extension, or process) via
@@ -193,47 +242,56 @@ import SwiftData
     /// - When `syncCloudKitDecision == .none`, reopens `self.container` in place so subsequent reads
     ///   and transactions start with an empty row cache.
     /// - When CloudKit is active, keeps `self.container` intact (preserving `NSCloudKitMirroringDelegate`)
-    ///   and returns a fresh local-read `ModelContainer` for disk-truth verification.
+    ///   and returns a version-keyed `.disabled` `ModelContainer` without consuming `lastVersion`.
     private func containerForDiskRead() throws -> ModelContainer {
-        let syncChanged = syncVersionWatcher?.consumeExternalChange() ?? true
-        let localChanged = localVersionWatcher?.consumeExternalChange() ?? true
-        guard syncChanged || localChanged else {
-            return container
+        if !hasExternalDiskChange(), let active = self.container {
+            return active
+        }
+        if syncCloudKitDecision == .none {
+            return try reopenActiveContainer()
+        }
+        let currentSync = syncVersionWatcher?.currentVersion()
+        let currentLocal = localVersionWatcher?.currentVersion()
+        if let cached = cachedDiskReadContainer,
+           cached.storeId == activeStoreId,
+           let currentSync, let currentLocal,
+           cached.syncVersion == currentSync,
+           cached.localVersion == currentLocal {
+            return cached.container
         }
         let storeDir = KMSwiftDataMigrator.swiftDataStoreDirectory(
             baseDirectory: baseDirectory,
             storeId: activeStoreId
         )
-        if syncCloudKitDecision == .none {
-            let refreshed = try Self.makeContainer(
-                storeDirectory: storeDir,
-                role: .householdSync,
-                state: storageState,
-                policy: cloudKitPolicy
-            )
-            self.container = refreshed
-            acknowledgeOwnCommit()
-            return refreshed
-        }
-        return try Self.makeContainer(
+        let readOnlyContainer = try Self.makeContainer(
             storeDirectory: storeDir,
             role: .householdSync,
             state: storageState,
             policy: .disabled
         )
+        if let currentSync, let currentLocal {
+            cachedDiskReadContainer = (activeStoreId, currentSync, currentLocal, readOnlyContainer)
+        } else {
+            cachedDiskReadContainer = nil
+        }
+        return readOnlyContainer
     }
 
     /// Refreshes `self.container` before a write transaction when an external SQLite commit occurred
-    /// in local-only mode, ensuring `withTransactionContext` reads current on-disk rows rather than
-    /// a stale `NSPersistentStoreCoordinator` row cache.
-    private func refreshContainerForWriteIfNeeded() throws {
-        guard syncCloudKitDecision == .none else { return }
-        _ = try containerForDiskRead()
+    /// (including in CloudKit mode), ensuring `withTransactionContext` reads current on-disk rows
+    /// rather than a stale `NSPersistentStoreCoordinator` row cache (`NSSQLRowCache`).
+    private func refreshContainerForWriteIfNeeded() throws -> ModelContainer {
+        if !hasExternalDiskChange(), let active = self.container {
+            return active
+        }
+        return try reopenActiveContainer()
     }
 
     private static func withTransactionContext<T>(
         in container: ModelContainer,
         beforeSave: (@MainActor () throws -> Void)? = nil,
+        onBeforeSQLiteSave: (@MainActor () -> Void)? = nil,
+        onAfterSQLiteSave: (@MainActor () -> Void)? = nil,
         _ body: (ModelContext) throws -> T
     ) throws -> T {
         let context = ModelContext(container)
@@ -244,7 +302,9 @@ import SwiftData
                 try beforeSave()
             }
             if context.hasChanges {
+                onBeforeSQLiteSave?()
                 try context.save()
+                onAfterSQLiteSave?()
             }
             return result
         } catch {
@@ -2038,6 +2098,7 @@ import SwiftData
                 modelUpdatedAt: \.createdAt,
                 modelFingerprint: Self.fingerprint(artifact:),
                 isPreferred: Self.isPreferredArtifact,
+                mergeDuplicate: Self.mergeArtifactDuplicate,
                 makeModel: { artifact in
                     SDArtifact(
                         recordId: artifact.metadata.id,
@@ -2075,6 +2136,7 @@ import SwiftData
                     modelUpdatedAt: \.createdAt,
                     modelFingerprint: Self.fingerprint(artifact:),
                     isPreferred: Self.isPreferredArtifact,
+                    mergeDuplicate: Self.mergeArtifactDuplicate,
                     makeModel: { artifact in
                         SDArtifact(
                             recordId: artifact.metadata.id,
@@ -2112,6 +2174,7 @@ import SwiftData
                 modelUpdatedAt: \.createdAt,
                 modelFingerprint: Self.fingerprint(artifact:),
                 isPreferred: Self.isPreferredArtifact,
+                mergeDuplicate: Self.mergeArtifactDuplicate,
                 makeModel: { artifact in
                     SDArtifact(
                         recordId: artifact.metadata.id,
@@ -2496,7 +2559,8 @@ import SwiftData
         )
         let artifacts: [KMBackupArtifact] = try artifactGroups.map { group in
             let row = group[0]
-            let metadata = try decoder.decode(KMBackupManifest.Raw.self, from: row.metadataJSON)
+            let metadataData = group.first(where: { !$0.metadataJSON.isEmpty })?.metadataJSON ?? row.metadataJSON
+            let metadata = try decoder.decode(KMBackupManifest.Raw.self, from: metadataData)
             return KMBackupArtifact(metadata: metadata, data: row.payload)
         }
 
@@ -2596,6 +2660,32 @@ import SwiftData
         return (store, readResult.observed)
     }
 
+    private static func verifyHouseholdMetaForCommit(
+        in context: ModelContext,
+        currentRevision: Int,
+        currentRevisionToken: String,
+        observed: ObservedStoreSnapshot
+    ) throws -> [SDHouseholdMeta] {
+        let metas = try context.fetch(FetchDescriptor<SDHouseholdMeta>())
+        guard !metas.isEmpty else {
+            throw KMDataError.invalidData("SwiftDataストアのメタ情報が欠けています。")
+        }
+        let sortedMetas = metas.sorted(by: Self.isPreferredHouseholdMeta)
+        let diskMeta = sortedMetas[0]
+        guard diskMeta.revision == currentRevision else {
+            throw KMDataError.staleRevision
+        }
+        if !currentRevisionToken.isEmpty,
+           !diskMeta.revisionToken.isEmpty,
+           diskMeta.revisionToken != currentRevisionToken {
+            throw KMDataError.staleRevision
+        }
+        guard Set(metas.map(Self.fingerprint(meta:))) == observed.metaRows else {
+            throw KMDataError.staleRevision
+        }
+        return sortedMetas
+    }
+
     private func commitWorkingCopy(
         _ working: KMInMemoryStore,
         base: KMInMemoryStore,
@@ -2653,33 +2743,55 @@ import SwiftData
         var touchedCollections: Set<ObservedCollectionKind> = []
         var expectedDigestsByCollection: [ObservedCollectionKind: [String: Data?]] = [:]
         var expectedMetaContent: ObservedMetaContent? = nil
+        let didWriteSync = delta.hasSyncChanges || hasArtifactChanges || needsDuplicateConsolidation
+        let didWriteLocal = delta.deviceSettings != nil || needsDuplicateConsolidation
+        var syncChangedBeforeSave = false
+        var localChangedBeforeSave = false
 
         do {
-            try refreshContainerForWriteIfNeeded()
-            try Self.withTransactionContext(in: container, beforeSave: beforeCommitSaveForTesting) { context in
+            // In CloudKit mode, preflight Stage 1 against the `.disabled` disk-read container when
+            // an external SQLite commit occurred so stale writes fail fast without tearing down the
+            // active CloudKit container.
+            if syncCloudKitDecision != .none && hasExternalDiskChange() {
+                let preflightContext = Self.makeReadContext(in: try containerForDiskRead())
+                _ = try Self.verifyHouseholdMetaForCommit(
+                    in: preflightContext,
+                    currentRevision: currentRevision,
+                    currentRevisionToken: currentRevisionToken,
+                    observed: observed
+                )
+            }
+
+            let writeContainer = try refreshContainerForWriteIfNeeded()
+            let syncBaseline = syncVersionWatcher?.currentVersion()
+            let localBaseline = localVersionWatcher?.currentVersion()
+            try Self.withTransactionContext(
+                in: writeContainer,
+                beforeSave: beforeCommitSaveForTesting,
+                onBeforeSQLiteSave: {
+                    syncChangedBeforeSave = self.syncVersionWatcher?.hasExternalChange(since: syncBaseline) ?? true
+                    localChangedBeforeSave = self.localVersionWatcher?.hasExternalChange(since: localBaseline) ?? true
+                },
+                onAfterSQLiteSave: {
+                    self.acknowledgeOwnCommit(
+                        sync: didWriteSync && !syncChangedBeforeSave,
+                        local: didWriteLocal && !localChangedBeforeSave
+                    )
+                }
+            ) { context in
                 guard let diskState = try KMStorageState.load(from: baseDirectory),
                       diskState.swiftDataStoreId == activeStoreId else {
                     throw KMDataError.staleProfile
                 }
 
                 // Stage 1: Verify the complete SDHouseholdMeta row set BEFORE merging/deleting losers or mutating records.
-                let metas = try context.fetch(FetchDescriptor<SDHouseholdMeta>())
-                guard !metas.isEmpty else {
-                    throw KMDataError.invalidData("SwiftDataストアのメタ情報が欠けています。")
-                }
-                let sortedMetas = metas.sorted(by: Self.isPreferredHouseholdMeta)
+                let sortedMetas = try Self.verifyHouseholdMetaForCommit(
+                    in: context,
+                    currentRevision: currentRevision,
+                    currentRevisionToken: currentRevisionToken,
+                    observed: observed
+                )
                 let diskMeta = sortedMetas[0]
-                guard diskMeta.revision == currentRevision else {
-                    throw KMDataError.staleRevision
-                }
-                if !currentRevisionToken.isEmpty,
-                   !diskMeta.revisionToken.isEmpty,
-                   diskMeta.revisionToken != currentRevisionToken {
-                    throw KMDataError.staleRevision
-                }
-                guard Set(metas.map(Self.fingerprint(meta:))) == observed.metaRows else {
-                    throw KMDataError.staleRevision
-                }
 
                 let now = Date()
                 // Merge pre-existing duplicate SDHouseholdMeta rows (already reflected in `observed`) before deleting redundant copies.
@@ -2737,7 +2849,6 @@ import SwiftData
             discardCache()
             throw error
         }
-        acknowledgeOwnCommit()
 
         let didUpdateMeta = delta.hasSyncChanges || hasArtifactChanges || needsDuplicateConsolidation
         let committedRevision = didUpdateMeta ? nextRevision : currentRevision
@@ -2746,8 +2857,9 @@ import SwiftData
         working.artifactIds = retainedArtifacts
         working.pendingArtifacts = []
         working.imageValues = [:]
-        if detectedUnrelatedDrift || needsDuplicateConsolidation {
-            // Force a fresh load on the next operation so unrelated remote rows or consolidated duplicates are reflected.
+        if detectedUnrelatedDrift || needsDuplicateConsolidation || syncChangedBeforeSave || localChangedBeforeSave {
+            // Force a fresh load on the next operation so unrelated remote rows, consolidated duplicates,
+            // or concurrent external commits observed right before save are reflected.
             discardCache()
         } else {
             do {
@@ -3672,10 +3784,11 @@ private extension KMSwiftDataStore {
                 modelFingerprint: Self.fingerprint(receipt:),
                 onExpectedDigest: { key, digest in outcome.expectedDigestsByCollection[.receipts, default: [:]][key] = digest },
                 mergeDuplicate: { winner, loser in
-                    let merged = Self.mergeReceiptDomain(
+                    var merged = Self.mergeReceiptDomain(
                         try decoder.decode(KMReceipt.self, from: winner.payloadJSON),
                         try decoder.decode(KMReceipt.self, from: loser.payloadJSON)
                     )
+                    merged.updatedAt = max(merged.updatedAt, winner.updatedAt, loser.updatedAt)
                     try Self.applyReceiptDomain(merged, to: winner, encoder: encoder)
                 },
                 makeModel: { item in
@@ -3974,10 +4087,11 @@ private extension KMSwiftDataStore {
                 modelFingerprint: Self.fingerprint(payroll:),
                 onExpectedDigest: { key, digest in outcome.expectedDigestsByCollection[.payroll, default: [:]][key] = digest },
                 mergeDuplicate: { winner, loser in
-                    let merged = Self.mergePayrollDomain(
+                    var merged = Self.mergePayrollDomain(
                         try decoder.decode(KMPayrollRecord.self, from: winner.payloadJSON),
                         try decoder.decode(KMPayrollRecord.self, from: loser.payloadJSON)
                     )
+                    merged.updatedAt = max(merged.updatedAt, winner.updatedAt, loser.updatedAt)
                     try Self.applyPayrollDomain(merged, to: winner, encoder: encoder)
                 },
                 makeModel: { item in
@@ -4126,6 +4240,7 @@ private extension KMSwiftDataStore {
                 modelFingerprint: Self.fingerprint(artifact:),
                 onExpectedDigest: { key, digest in outcome.expectedDigestsByCollection[.artifacts, default: [:]][key] = digest },
                 isPreferred: Self.isPreferredArtifact,
+                mergeDuplicate: Self.mergeArtifactDuplicate,
                 makeModel: { artifact in
                     SDArtifact(
                         recordId: artifact.metadata.id,
@@ -4348,10 +4463,11 @@ private extension KMSwiftDataStore {
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(receipt:),
             mergeDuplicate: { winner, loser in
-                let merged = Self.mergeReceiptDomain(
+                var merged = Self.mergeReceiptDomain(
                     try decoder.decode(KMReceipt.self, from: winner.payloadJSON),
                     try decoder.decode(KMReceipt.self, from: loser.payloadJSON)
                 )
+                merged.updatedAt = max(merged.updatedAt, winner.updatedAt, loser.updatedAt)
                 try Self.applyReceiptDomain(merged, to: winner, encoder: encoder)
             }
         )
@@ -4482,10 +4598,11 @@ private extension KMSwiftDataStore {
             modelUpdatedAt: \.updatedAt,
             modelFingerprint: Self.fingerprint(payroll:),
             mergeDuplicate: { winner, loser in
-                let merged = Self.mergePayrollDomain(
+                var merged = Self.mergePayrollDomain(
                     try decoder.decode(KMPayrollRecord.self, from: winner.payloadJSON),
                     try decoder.decode(KMPayrollRecord.self, from: loser.payloadJSON)
                 )
+                merged.updatedAt = max(merged.updatedAt, winner.updatedAt, loser.updatedAt)
                 try Self.applyPayrollDomain(merged, to: winner, encoder: encoder)
             }
         )
@@ -4570,7 +4687,8 @@ private extension KMSwiftDataStore {
             modelKey: \.recordId,
             modelUpdatedAt: \.createdAt,
             modelFingerprint: Self.fingerprint(artifact:),
-            isPreferred: Self.isPreferredArtifact
+            isPreferred: Self.isPreferredArtifact,
+            mergeDuplicate: Self.mergeArtifactDuplicate
         )
         _ = try consolidateCollection(
             .deviceSettings,
@@ -4629,6 +4747,35 @@ private extension KMSwiftDataStore {
         if lhs.payload.isEmpty != rhs.payload.isEmpty { return !lhs.payload.isEmpty }
         if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
         return lhs.sha256 > rhs.sha256
+    }
+
+    static func mergeArtifactDuplicate(winner: SDArtifact, loser: SDArtifact) {
+        if winner.recordId.isEmpty && !loser.recordId.isEmpty {
+            winner.recordId = loser.recordId
+        }
+        if winner.ownerKind.isEmpty && !loser.ownerKind.isEmpty {
+            winner.ownerKind = loser.ownerKind
+        }
+        if winner.ownerId.isEmpty && !loser.ownerId.isEmpty {
+            winner.ownerId = loser.ownerId
+        }
+        if winner.contentType.isEmpty && !loser.contentType.isEmpty {
+            winner.contentType = loser.contentType
+        }
+        if winner.metadataJSON.isEmpty && !loser.metadataJSON.isEmpty {
+            winner.metadataJSON = loser.metadataJSON
+        }
+        if winner.payload.isEmpty && !loser.payload.isEmpty {
+            winner.payload = loser.payload
+            winner.sha256 = KMMigrationVerifier.sha256Hex(loser.payload)
+        } else if !winner.payload.isEmpty && winner.sha256.isEmpty {
+            winner.sha256 = KMMigrationVerifier.sha256Hex(winner.payload)
+        } else if winner.payload.isEmpty && loser.payload.isEmpty && winner.sha256.isEmpty && !loser.sha256.isEmpty {
+            winner.sha256 = loser.sha256
+        }
+        if loser.createdAt > winner.createdAt {
+            winner.createdAt = loser.createdAt
+        }
     }
 
     static func isPreferredSingleton(_ lhs: SDSingletonState, _ rhs: SDSingletonState) -> Bool {
@@ -5051,14 +5198,67 @@ private extension KMSwiftDataStore {
         return out
     }
 
+    private static func isBlank(_ value: String?) -> Bool {
+        guard let value else { return true }
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     static func mergeReceiptDomain(_ winner: KMReceipt, _ loser: KMReceipt) -> KMReceipt {
         var out = winner
         out.createdAt = min(out.createdAt, loser.createdAt)
         out.updatedAt = max(out.updatedAt, loser.updatedAt)
-        if out.image == nil { out.image = loser.image }
-        if out.extraction == nil { out.extraction = loser.extraction }
-        if out.aiFlowId == nil { out.aiFlowId = loser.aiFlowId }
-        if out.itemCategories == nil { out.itemCategories = loser.itemCategories }
+
+        if out.image == nil {
+            out.image = loser.image
+        } else if var wImg = out.image, let lImg = loser.image {
+            if isBlank(wImg.blobId) && !isBlank(lImg.blobId) { wImg.blobId = lImg.blobId }
+            if isBlank(wImg.contentType) && !isBlank(lImg.contentType) { wImg.contentType = lImg.contentType }
+            if wImg.sizeBytes <= 0 && lImg.sizeBytes > 0 { wImg.sizeBytes = lImg.sizeBytes }
+            out.image = wImg
+        }
+
+        if out.extraction == nil {
+            out.extraction = loser.extraction
+        } else if var wExt = out.extraction, let lExt = loser.extraction {
+            let winnerWasUnknown = wExt.documentKind == .unknown
+            if winnerWasUnknown && lExt.documentKind != .unknown { wExt.documentKind = lExt.documentKind }
+            if isBlank(wExt.merchant) && !isBlank(lExt.merchant) { wExt.merchant = lExt.merchant }
+            if wExt.purchasedDate == nil { wExt.purchasedDate = lExt.purchasedDate }
+            if isBlank(wExt.purchasedTime) && !isBlank(lExt.purchasedTime) { wExt.purchasedTime = lExt.purchasedTime }
+            if wExt.totalAmountYen == nil { wExt.totalAmountYen = lExt.totalAmountYen }
+            if wExt.taxAmountYen == nil { wExt.taxAmountYen = lExt.taxAmountYen }
+            if wExt.items.isEmpty && !lExt.items.isEmpty { wExt.items = lExt.items }
+            if (wExt.adjustments == nil || wExt.adjustments?.isEmpty == true),
+               let lAdj = lExt.adjustments, !lAdj.isEmpty {
+                wExt.adjustments = lAdj
+            }
+            if (wExt.taxes == nil || wExt.taxes?.isEmpty == true),
+               let lTax = lExt.taxes, !lTax.isEmpty {
+                wExt.taxes = lTax
+            }
+            if winnerWasUnknown && wExt.warnings.isEmpty && !lExt.warnings.isEmpty {
+                wExt.warnings = lExt.warnings
+            }
+            out.extraction = wExt
+        }
+
+        if isBlank(out.aiFlowId) && !isBlank(loser.aiFlowId) {
+            out.aiFlowId = loser.aiFlowId
+        }
+
+        if out.itemCategories == nil || out.itemCategories?.isEmpty == true {
+            if let lCats = loser.itemCategories, !lCats.isEmpty {
+                out.itemCategories = lCats
+            }
+        } else if var wCats = out.itemCategories,
+                  let lCats = loser.itemCategories,
+                  wCats.count == lCats.count {
+            for i in wCats.indices where isBlank(wCats[i]) && !isBlank(lCats[i]) {
+                wCats[i] = lCats[i]
+            }
+            out.itemCategories = wCats
+        }
+
         if let loserWarnings = loser.reviewedWarnings {
             if let existing = out.reviewedWarnings {
                 out.reviewedWarnings = Array(Set(existing).union(loserWarnings)).sorted()
@@ -5066,13 +5266,126 @@ private extension KMSwiftDataStore {
                 out.reviewedWarnings = loserWarnings
             }
         }
-        if out.classificationAttempt == nil { out.classificationAttempt = loser.classificationAttempt }
-        if out.confirmedValue == nil { out.confirmedValue = loser.confirmedValue }
-        if out.registration.actualTransactionId == nil {
-            out.registration.actualTransactionId = loser.registration.actualTransactionId
+
+        if out.classificationAttempt == nil {
+            out.classificationAttempt = loser.classificationAttempt
+        } else if var wAtt = out.classificationAttempt, let lAtt = loser.classificationAttempt {
+            if isBlank(wAtt.flowId) && !isBlank(lAtt.flowId) { wAtt.flowId = lAtt.flowId }
+            if isBlank(wAtt.model) && !isBlank(lAtt.model) { wAtt.model = lAtt.model }
+            if isBlank(wAtt.categoryId) && !isBlank(lAtt.categoryId) { wAtt.categoryId = lAtt.categoryId }
+            if wAtt.itemCategories == nil || wAtt.itemCategories?.isEmpty == true {
+                if let lCats = lAtt.itemCategories, !lCats.isEmpty { wAtt.itemCategories = lCats }
+            } else if var wCats = wAtt.itemCategories,
+                      let lCats = lAtt.itemCategories,
+                      wCats.count == lCats.count {
+                for i in wCats.indices where isBlank(wCats[i]) && !isBlank(lCats[i]) {
+                    wCats[i] = lCats[i]
+                }
+                wAtt.itemCategories = wCats
+            }
+            out.classificationAttempt = wAtt
         }
-        if out.registration.status != .applied && loser.registration.status == .applied {
+
+        let suggestionBase: KMReceipt.AISuggestion
+        let suggestionFallback: KMReceipt.AISuggestion
+        if out.aiSuggestion.source == .unclassified && loser.aiSuggestion.source != .unclassified {
+            suggestionBase = loser.aiSuggestion
+            suggestionFallback = out.aiSuggestion
+        } else {
+            suggestionBase = out.aiSuggestion
+            suggestionFallback = loser.aiSuggestion
+        }
+        var mergedSuggestion = suggestionBase
+        if isBlank(mergedSuggestion.categoryId) && !isBlank(suggestionFallback.categoryId) {
+            mergedSuggestion.categoryId = suggestionFallback.categoryId
+        }
+        if (mergedSuggestion.probabilities == nil || mergedSuggestion.probabilities?.isEmpty == true),
+           let p = suggestionFallback.probabilities, !p.isEmpty {
+            mergedSuggestion.probabilities = p
+        }
+        if isBlank(mergedSuggestion.model) && !isBlank(suggestionFallback.model) {
+            mergedSuggestion.model = suggestionFallback.model
+        }
+        if mergedSuggestion.attemptedAt == nil {
+            mergedSuggestion.attemptedAt = suggestionFallback.attemptedAt
+        }
+        if isBlank(mergedSuggestion.flowId) && !isBlank(suggestionFallback.flowId) {
+            mergedSuggestion.flowId = suggestionFallback.flowId
+        }
+        if (mergedSuggestion.categoryRules == nil || mergedSuggestion.categoryRules?.isEmpty == true),
+           let r = suggestionFallback.categoryRules, !r.isEmpty {
+            mergedSuggestion.categoryRules = r
+        }
+        out.aiSuggestion = mergedSuggestion
+
+        if out.confirmedValue == nil {
+            out.confirmedValue = loser.confirmedValue
+        } else if var wc = out.confirmedValue, let lc = loser.confirmedValue {
+            if isBlank(wc.merchant) && !isBlank(lc.merchant) { wc.merchant = lc.merchant }
+            if isBlank(wc.purchasedTime) && !isBlank(lc.purchasedTime) { wc.purchasedTime = lc.purchasedTime }
+            if isBlank(wc.categoryId) && !isBlank(lc.categoryId) { wc.categoryId = lc.categoryId }
+            if isBlank(wc.accountId) && !isBlank(lc.accountId) { wc.accountId = lc.accountId }
+            if wc.excludedFromSpending == nil { wc.excludedFromSpending = lc.excludedFromSpending }
+            if isBlank(wc.memo) && !isBlank(lc.memo) { wc.memo = lc.memo }
+            if wc.taxAmountYen == nil { wc.taxAmountYen = lc.taxAmountYen }
+
+            if wc.items == nil || wc.items?.isEmpty == true {
+                if let li = lc.items, !li.isEmpty { wc.items = li }
+            } else if var wi = wc.items, let li = lc.items, !wi.isEmpty, !li.isEmpty {
+                var byId: [String: KMReceiptItem] = [:]
+                for item in li where byId[item.id] == nil {
+                    byId[item.id] = item
+                }
+                for i in wi.indices {
+                    guard let fallback = byId[wi[i].id] else { continue }
+                    if isBlank(wi[i].name) && !isBlank(fallback.name) { wi[i].name = fallback.name }
+                    if wi[i].amountYen == nil { wi[i].amountYen = fallback.amountYen }
+                    if wi[i].quantity == nil { wi[i].quantity = fallback.quantity }
+                    if wi[i].unitPriceYen == nil { wi[i].unitPriceYen = fallback.unitPriceYen }
+                    if isBlank(wi[i].categoryId) && !isBlank(fallback.categoryId) { wi[i].categoryId = fallback.categoryId }
+                    if wi[i].taxRatePercent == nil { wi[i].taxRatePercent = fallback.taxRatePercent }
+                }
+                wc.items = wi
+            }
+
+            if wc.adjustments == nil || wc.adjustments?.isEmpty == true {
+                if let la = lc.adjustments, !la.isEmpty { wc.adjustments = la }
+            } else if var wa = wc.adjustments, let la = lc.adjustments, !wa.isEmpty, !la.isEmpty {
+                var byId: [String: KMReceiptAdjustment] = [:]
+                for adj in la where byId[adj.id] == nil {
+                    byId[adj.id] = adj
+                }
+                for i in wa.indices {
+                    guard let fallback = byId[wa[i].id] else { continue }
+                    if isBlank(wa[i].label) && !isBlank(fallback.label) { wa[i].label = fallback.label }
+                    if isBlank(wa[i].targetItemId) && !isBlank(fallback.targetItemId) { wa[i].targetItemId = fallback.targetItemId }
+                }
+                wc.adjustments = wa
+            }
+
+            if (wc.taxes == nil || wc.taxes?.isEmpty == true), let lt = lc.taxes, !lt.isEmpty {
+                wc.taxes = lt
+            }
+            out.confirmedValue = wc
+        }
+
+        let mergedActualTransactionId = isBlank(winner.registration.actualTransactionId)
+            ? (isBlank(loser.registration.actualTransactionId) ? nil : loser.registration.actualTransactionId)
+            : winner.registration.actualTransactionId
+        if !winner.registration.status.isFinalizedRegistration && loser.registration.status.isFinalizedRegistration {
             out.registration = loser.registration
+        } else if winner.registration.status == .applied
+                    && loser.registration.status == .deleted
+                    && loser.updatedAt >= winner.updatedAt {
+            out.registration = loser.registration
+        }
+        if isBlank(out.registration.actualTransactionId) {
+            out.registration.actualTransactionId = mergedActualTransactionId
+        }
+        if out.registration.status == .failed
+            && isBlank(out.registration.lastError)
+            && !isBlank(loser.registration.lastError) {
+            out.registration.lastError = loser.registration.lastError
         }
         return out
     }
@@ -5085,7 +5398,7 @@ private extension KMSwiftDataStore {
         out.updatedAt = max(out.updatedAt, loser.updatedAt)
         if out.value.merchant.isEmpty { out.value.merchant = loser.value.merchant }
         if out.value.purchasedDate.isEmpty { out.value.purchasedDate = loser.value.purchasedDate }
-        if out.value.purchasedTime == nil { out.value.purchasedTime = loser.value.purchasedTime }
+        if isBlank(out.value.purchasedTime) && !isBlank(loser.value.purchasedTime) { out.value.purchasedTime = loser.value.purchasedTime }
         if out.value.totalAmountText.isEmpty { out.value.totalAmountText = loser.value.totalAmountText }
         if out.value.categoryId.isEmpty { out.value.categoryId = loser.value.categoryId }
         if out.value.accountId.isEmpty { out.value.accountId = loser.value.accountId }
@@ -5093,7 +5406,9 @@ private extension KMSwiftDataStore {
         if out.value.adjustments.isEmpty { out.value.adjustments = loser.value.adjustments }
         if out.value.taxAmountText.isEmpty { out.value.taxAmountText = loser.value.taxAmountText }
         if out.value.memo == nil || out.value.memo?.isEmpty == true { out.value.memo = loser.value.memo }
-        if out.value.taxes == nil { out.value.taxes = loser.value.taxes }
+        if (out.value.taxes == nil || out.value.taxes?.isEmpty == true), let lt = loser.value.taxes, !lt.isEmpty {
+            out.value.taxes = lt
+        }
         return out
     }
 
@@ -5103,8 +5418,11 @@ private extension KMSwiftDataStore {
     ) -> KMLocalRecord<KMStatementImport> {
         var out = winner
         out.updatedAt = max(out.updatedAt, loser.updatedAt)
-        if out.value.accountId == nil { out.value.accountId = loser.value.accountId }
-        if out.value.needsReviewRows == nil { out.value.needsReviewRows = loser.value.needsReviewRows }
+        if isBlank(out.value.accountId) && !isBlank(loser.value.accountId) { out.value.accountId = loser.value.accountId }
+        if (out.value.needsReviewRows == nil || out.value.needsReviewRows?.isEmpty == true),
+           let lr = loser.value.needsReviewRows, !lr.isEmpty {
+            out.value.needsReviewRows = lr
+        }
         return out
     }
 
@@ -5175,13 +5493,60 @@ private extension KMSwiftDataStore {
         var out = winner
         out.createdAt = min(out.createdAt, loser.createdAt)
         out.updatedAt = max(out.updatedAt, loser.updatedAt)
-        if out.actualTransactionId == nil { out.actualTransactionId = loser.actualTransactionId }
+        if isBlank(out.actualTransactionId) && !isBlank(loser.actualTransactionId) {
+            out.actualTransactionId = loser.actualTransactionId
+        }
         if out.status != .applied && loser.status == .applied {
             out.status = .applied
         }
-        if out.confirmed.payPeriod == nil { out.confirmed.payPeriod = loser.confirmed.payPeriod }
+        if isBlank(out.categoryId) && !isBlank(loser.categoryId) { out.categoryId = loser.categoryId }
+        if isBlank(out.accountId) && !isBlank(loser.accountId) { out.accountId = loser.accountId }
+        if isBlank(out.extractionModel) && !isBlank(loser.extractionModel) { out.extractionModel = loser.extractionModel }
+        if isBlank(out.promptVersion) && !isBlank(loser.promptVersion) { out.promptVersion = loser.promptVersion }
+        if isBlank(out.confirmed.employerName) && !isBlank(loser.confirmed.employerName) {
+            out.confirmed.employerName = loser.confirmed.employerName
+        }
+        if isBlank(out.confirmed.payPeriod) && !isBlank(loser.confirmed.payPeriod) {
+            out.confirmed.payPeriod = loser.confirmed.payPeriod
+        }
         if out.confirmed.grossPayYen == nil { out.confirmed.grossPayYen = loser.confirmed.grossPayYen }
-        if out.confirmed.allowances.isEmpty { out.confirmed.allowances = loser.confirmed.allowances }
+        if out.confirmed.deductions.incomeTaxYen == nil {
+            out.confirmed.deductions.incomeTaxYen = loser.confirmed.deductions.incomeTaxYen
+        }
+        if out.confirmed.deductions.residentTaxYen == nil {
+            out.confirmed.deductions.residentTaxYen = loser.confirmed.deductions.residentTaxYen
+        }
+        if out.confirmed.deductions.healthInsuranceYen == nil {
+            out.confirmed.deductions.healthInsuranceYen = loser.confirmed.deductions.healthInsuranceYen
+        }
+        if out.confirmed.deductions.pensionYen == nil {
+            out.confirmed.deductions.pensionYen = loser.confirmed.deductions.pensionYen
+        }
+        if out.confirmed.deductions.employmentInsuranceYen == nil {
+            out.confirmed.deductions.employmentInsuranceYen = loser.confirmed.deductions.employmentInsuranceYen
+        }
+        if out.confirmed.deductions.otherYen == nil {
+            out.confirmed.deductions.otherYen = loser.confirmed.deductions.otherYen
+        }
+        if out.confirmed.deductions.totalYen == nil {
+            out.confirmed.deductions.totalYen = loser.confirmed.deductions.totalYen
+        }
+        if out.confirmed.allowances.isEmpty {
+            out.confirmed.allowances = loser.confirmed.allowances
+        } else if !loser.confirmed.allowances.isEmpty {
+            var amountByName: [String: Int] = [:]
+            for allowance in loser.confirmed.allowances {
+                if let amount = allowance.amountYen, amountByName[allowance.name] == nil {
+                    amountByName[allowance.name] = amount
+                }
+            }
+            for i in out.confirmed.allowances.indices where out.confirmed.allowances[i].amountYen == nil {
+                out.confirmed.allowances[i].amountYen = amountByName[out.confirmed.allowances[i].name]
+            }
+        }
+        for warning in loser.confirmed.warnings where !out.confirmed.warnings.contains(warning) {
+            out.confirmed.warnings.append(warning)
+        }
         return out
     }
 
@@ -5190,6 +5555,9 @@ private extension KMSwiftDataStore {
         _ loser: KMCategoryLearningRule
     ) -> KMCategoryLearningRule {
         var out = winner
+        if isBlank(out.normalizedName) && !isBlank(loser.normalizedName) { out.normalizedName = loser.normalizedName }
+        if isBlank(out.categoryId) && !isBlank(loser.categoryId) { out.categoryId = loser.categoryId }
+        if loser.deleted && !out.deleted { out.deleted = true }
         if loser.receipts > out.receipts {
             out.receipts = loser.receipts
             out.matchingReceipts = loser.matchingReceipts
@@ -5204,8 +5572,12 @@ private extension KMSwiftDataStore {
     ) -> KMCategoryRuleOverride {
         var out = winner
         if out.disabled == nil { out.disabled = loser.disabled }
-        if out.deleted == nil { out.deleted = loser.deleted }
-        if out.categoryId == nil { out.categoryId = loser.categoryId }
+        if out.deleted == nil {
+            out.deleted = loser.deleted
+        } else if loser.deleted == true {
+            out.deleted = true
+        }
+        if isBlank(out.categoryId) && !isBlank(loser.categoryId) { out.categoryId = loser.categoryId }
         return out
     }
 
@@ -6170,6 +6542,13 @@ extension KMSwiftDataStore {
                 return nil
             }
             updated.collections[kind] = patched
+        }
+        if try Self.hasUnobservedCollectionDrift(
+            in: context,
+            observed: previous,
+            excluding: touchedCollections
+        ) {
+            return nil
         }
         return updated
     }
