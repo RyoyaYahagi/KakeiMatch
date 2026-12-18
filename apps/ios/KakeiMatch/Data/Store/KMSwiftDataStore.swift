@@ -5826,6 +5826,23 @@ private extension KMSwiftDataStore {
 }
 
 
+#if DEBUG
+// Keep the merge implementation private; these forward the synthetic regression fixtures unchanged.
+extension KMSwiftDataStore {
+    static func mergeReceiptDomainForTesting(_ winner: KMReceipt, _ loser: KMReceipt) -> KMReceipt {
+        mergeReceiptDomain(winner, loser)
+    }
+
+    static func mergePayrollDomainForTesting(_ winner: KMPayrollRecord, _ loser: KMPayrollRecord) -> KMPayrollRecord {
+        mergePayrollDomain(winner, loser)
+    }
+
+    static func mergeArtifactDuplicateForTesting(winner: SDArtifact, loser: SDArtifact) {
+        mergeArtifactDuplicate(winner: winner, loser: loser)
+    }
+}
+#endif
+
 // MARK: - Observed On-Disk Snapshot & Row Fingerprinting
 
 extension KMSwiftDataStore {

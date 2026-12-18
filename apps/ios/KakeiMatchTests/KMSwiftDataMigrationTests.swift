@@ -4161,7 +4161,7 @@ import Testing
             registration: .init(status: .applied, actualTransactionId: nil, lastError: nil)
         )
 
-        let merged = KMSwiftDataStore.mergeReceiptDomain(winner, loser)
+        let merged = KMSwiftDataStore.mergeReceiptDomainForTesting(winner, loser)
         #expect(merged.createdAt == t1)
         #expect(merged.updatedAt == t2)
         #expect(merged.aiFlowId == "flow-loser")
@@ -4251,7 +4251,7 @@ import Testing
             updatedAt: t1
         )
 
-        let merged = KMSwiftDataStore.mergePayrollDomain(winner, loser)
+        let merged = KMSwiftDataStore.mergePayrollDomainForTesting(winner, loser)
         #expect(merged.status == .applied)
         #expect(merged.actualTransactionId == "tx-pay-1")
         #expect(merged.categoryId == "cat-income")
@@ -4298,7 +4298,7 @@ import Testing
             payload: Data(),
             sha256: ""
         )
-        KMSwiftDataStore.mergeArtifactDuplicate(winner: winner, loser: loser)
+        KMSwiftDataStore.mergeArtifactDuplicateForTesting(winner: winner, loser: loser)
         #expect(winner.ownerKind == "receipt")
         #expect(winner.ownerId == "r-1")
         #expect(winner.contentType == "image/jpeg")
@@ -4309,7 +4309,7 @@ import Testing
 
         let emptyWinner = SDArtifact(recordId: "art-2", ownerKind: "receipt", ownerId: "r-2", contentType: "image/png", createdAt: t2, metadataJSON: meta, payload: Data(), sha256: "")
         let fullLoser = SDArtifact(recordId: "art-2", ownerKind: "", ownerId: "", contentType: "", createdAt: t1, metadataJSON: Data(), payload: payload, sha256: "")
-        KMSwiftDataStore.mergeArtifactDuplicate(winner: emptyWinner, loser: fullLoser)
+        KMSwiftDataStore.mergeArtifactDuplicateForTesting(winner: emptyWinner, loser: fullLoser)
         #expect(emptyWinner.payload == payload)
         #expect(emptyWinner.sha256 == KMMigrationVerifier.sha256Hex(payload))
     }
@@ -4337,7 +4337,7 @@ import Testing
         }
 
         // Deleted winner (t2) must NOT resurrect to older applied loser (t1).
-        let caseA = KMSwiftDataStore.mergeReceiptDomain(
+        let caseA = KMSwiftDataStore.mergeReceiptDomainForTesting(
             makeReceipt(status: .deleted, updatedAt: t2, txId: nil),
             makeReceipt(status: .applied, updatedAt: t1, txId: "tx-1")
         )
@@ -4345,7 +4345,7 @@ import Testing
         #expect(caseA.registration.actualTransactionId == "tx-1")
 
         // Applied winner (t1) must yield to equal-or-newer deleted loser (t2).
-        let caseB = KMSwiftDataStore.mergeReceiptDomain(
+        let caseB = KMSwiftDataStore.mergeReceiptDomainForTesting(
             makeReceipt(status: .applied, updatedAt: t1, txId: "tx-1"),
             makeReceipt(status: .deleted, updatedAt: t2, txId: nil)
         )
@@ -4353,7 +4353,7 @@ import Testing
         #expect(caseB.registration.actualTransactionId == "tx-1")
 
         // Restored applied receipt from undoTransactionDeletion (t3 > t2) stays applied.
-        let caseC = KMSwiftDataStore.mergeReceiptDomain(
+        let caseC = KMSwiftDataStore.mergeReceiptDomainForTesting(
             makeReceipt(status: .applied, updatedAt: t3, txId: "tx-1"),
             makeReceipt(status: .deleted, updatedAt: t2, txId: nil)
         )
@@ -4361,7 +4361,7 @@ import Testing
     }
 
     @Test func blocker4aRefreshObservedSnapshotDetectsUntouchedCollectionDrift() async throws {
-        let dir = makeTempDir()
+        let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = try await seedLegacyStore(in: dir)
         guard case .migrated(let storeId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir) else {
@@ -4382,10 +4382,10 @@ import Testing
                 SDCategory(
                     recordId: "cat-ext-4a",
                     ordinal: 99,
-                    groupId: "grp-exp",
                     name: "外部追加カテゴリ",
                     isIncome: false,
                     hidden: false,
+                    groupId: "grp-exp",
                     updatedAt: Date()
                 )
             )
@@ -4410,7 +4410,7 @@ import Testing
     }
 
     @Test func blocker4bConcurrentExternalCommitBeforeSaveIsNotSwallowed() async throws {
-        let dir = makeTempDir()
+        let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = try await seedLegacyStore(in: dir)
         guard case .migrated(let storeId, _, _) = try KMSwiftDataMigrator.migrateIfNeeded(baseDirectory: dir) else {
@@ -4431,10 +4431,10 @@ import Testing
                 SDCategory(
                     recordId: "cat-ext-4b",
                     ordinal: 98,
-                    groupId: "grp-exp",
                     name: "直前外部追加カテゴリ",
                     isIncome: false,
                     hidden: false,
+                    groupId: "grp-exp",
                     updatedAt: Date()
                 )
             )
