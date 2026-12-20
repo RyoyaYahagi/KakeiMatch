@@ -224,6 +224,14 @@ import Testing
         let parentId = try #require(posted.registration.actualTransactionId)
         let parent = try #require(try await repo.transactions.transaction(id: parentId))
         let transfer = try await repo.transactions.saveTransfer(.init(amountYen: 100, date: KMDate("2026-09-30"), sourceAccountId: "cash", destinationAccountId: "bank", memo: "Synthetic", importedId: "synthetic-delete-transfer"), id: nil)
+        // A fixed ISO8601 millisecond instant round-trips through the durable adapter
+        // and still exercises the 9.999-second edge of the undo window.
+        let undoClock = ISO8601DateFormatter()
+        undoClock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let undoAt = try #require(undoClock.date(from: "2026-09-21T14:13:29.999Z"))
+        #expect(abs(undoAt.timeIntervalSince(timestamp) - 9.999) < 0.000_001)
+        var expectedRestored = posted
+        expectedRestored.updatedAt = undoAt
         for row in [manual, parent, transfer] {
             let before = try await repo.accounts.accounts(includeClosed: true)
             let audit = try await repo.transactions.deleteTransaction(id: row.id, expected: nil, at: timestamp)
@@ -236,11 +244,11 @@ import Testing
                 await #expect(throws: (any Error).self) { try await repo.receipts.registerReceipt(id: original.id, at: timestamp) }
             }
             #expect(try await repo.transactions.transactionDeletions().last?.id == audit.id)
-            try await repo.transactions.undoTransactionDeletion(id: audit.id, at: timestamp.addingTimeInterval(9.999))
+            try await repo.transactions.undoTransactionDeletion(id: audit.id, at: undoAt)
             repo = try reopen(repo, durable: durable, directory: dir)
             #expect(try await repo.transactions.transaction(id: row.id) == row)
             #expect(try await repo.accounts.accounts(includeClosed: true) == before)
-            if row.id == parent.id { #expect(try await repo.receipts.receipt(id: original.id) == posted) }
+            if row.id == parent.id { #expect(try await repo.receipts.receipt(id: original.id) == expectedRestored) }
         }
     }
     @Test(arguments: [false, true]) func deletionRejectsStaleSnapshotExpiryAndOccupiedImportedID(durable: Bool) async throws {
@@ -272,17 +280,23 @@ import Testing
         await #expect(throws: (any Error).self) { try await repo.transactions.deleteTransaction(id: postedTransactionId, expected: nil, at: timestamp) }
         #expect(try await repo.transactions.transactionDeletions().isEmpty)
         #expect(try await repo.receipts.receipt(id: posted.id)?.registration.status == .applied)
+        #expect(try await repo.receipts.receipt(id: posted.id) == posted)
         #expect(try database(store).load().ledgerWriteState.tombstones.isEmpty)
         try db.sql.execute("DROP TRIGGER fail_write")
         let audit = try await repo.transactions.deleteTransaction(id: postedTransactionId, expected: nil, at: timestamp)
+        let deletedReceipt = try #require(try await repo.receipts.receipt(id: posted.id))
         try db.sql.execute("CREATE TRIGGER fail_write BEFORE INSERT ON objects WHEN NEW.collection='ledger-writes' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END")
         await #expect(throws: (any Error).self) { try await repo.transactions.undoTransactionDeletion(id: audit.id, at: timestamp.addingTimeInterval(1)) }
         #expect(try await repo.transactions.transaction(id: postedTransactionId) == nil)
         #expect(try await repo.receipts.receipt(id: posted.id)?.registration.status == .deleted)
+        #expect(try await repo.receipts.receipt(id: posted.id) == deletedReceipt)
         #expect(try await repo.transactions.transactionDeletions().last?.restoredAt == nil)
         try db.sql.execute("DROP TRIGGER fail_write")
-        try await repo.transactions.undoTransactionDeletion(id: audit.id, at: timestamp.addingTimeInterval(2))
-        #expect(try await repo.receipts.receipt(id: posted.id) == posted)
+        let undoAt = timestamp.addingTimeInterval(2)
+        var expectedRestored = posted
+        expectedRestored.updatedAt = undoAt
+        try await repo.transactions.undoTransactionDeletion(id: audit.id, at: undoAt)
+        #expect(try await repo.receipts.receipt(id: posted.id) == expectedRestored)
     }
     @Test func v2MigrationAndNativeBackupRetainTombstonesAndUndo() async throws {
         let dir = try directory(); defer { try? FileManager.default.removeItem(at: dir) }

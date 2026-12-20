@@ -4,14 +4,24 @@ import Foundation
 /// Original portable records and artifacts are retained losslessly, independently of projections.
 @MainActor final class KMStoreDatabase {
     let sql: KMSQLite
+    let isReadOnly: Bool
     /// Revision read by the latest `load()`; `save` compares it unless the caller passes one.
     private(set) var loadedRevision: Int?
     /// Number of `BEGIN IMMEDIATE` migration transactions entered on init; a test pins already-migrated opens skip it.
     private(set) var statementProviderMigrationTransactionCountForTesting = 0
-    init(url: URL) throws {
-        sql = try KMSQLite(url: url)
+    init(url: URL, readOnly: Bool = false) throws {
+        self.isReadOnly = readOnly
+        sql = try KMSQLite(url: url, readOnly: readOnly)
         let version = try sql.rows("PRAGMA user_version").first?.int("user_version") ?? -1
         guard (0...4).contains(version) else { throw KMDataError.unsupported("このアプリより新しい端末DBです。データを削除せずアプリを更新してください。") }
+        if readOnly {
+            // Read-only opens must never mutate the legacy SQLite file (PRAGMA journal_mode, schema migration, etc.).
+            _ = try sql.rows("SELECT collection,id,ordinal,json FROM objects LIMIT 0")
+            _ = try sql.rows("SELECT id,metadata,payload FROM artifacts LIMIT 0")
+            _ = try sql.rows("SELECT id,payload FROM provenance LIMIT 0")
+            _ = try revision()
+            return
+        }
         // Only configure writable journaling after the future-version guard has passed.
         try sql.execute("PRAGMA journal_mode=DELETE"); try sql.execute("PRAGMA synchronous=FULL")
         if version == 0 {
@@ -105,7 +115,10 @@ import Foundation
     func revision() throws -> Int {
         guard let value = try sql.rows("SELECT revision FROM control WHERE id=1").first?.int("revision"), value >= 0 else { throw KMDataError.invalidData("端末DBの世代番号が不正です。") }; return value
     }
-    func load() throws -> KMInMemoryStore { try sql.transaction { try loadSnapshot() } }
+    func load() throws -> KMInMemoryStore {
+        if isReadOnly { return try loadSnapshot() }
+        return try sql.transaction { try loadSnapshot() }
+    }
     private func loadSnapshot() throws -> KMInMemoryStore {
         // Read all collections at one revision; compare again inside the eventual write transaction.
         loadedRevision = try revision()

@@ -26,7 +26,7 @@ extension KMAppSettings {
     /// `false` is preserved across reloads. Missing setting keys also fall back to `true`.
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        theme = try container.decode(KMThemePreference.self, forKey: .theme)
+        theme = try container.decodeIfPresent(KMThemePreference.self, forKey: .theme) ?? .system
         lastExportAt = try container.decodeIfPresent(Date.self, forKey: .lastExportAt)
         let migrated = try container.decodeIfPresent(Bool.self, forKey: .requireSamePaymentSourceForAutoMatchDefaultMigrated) ?? false
         if migrated {
@@ -37,5 +37,23 @@ extension KMAppSettings {
         requireSamePaymentSourceForAutoMatchDefaultMigrated = true
         statementProviderDefaultMigrated = try container.decodeIfPresent(Bool.self, forKey: .statementProviderDefaultMigrated) ?? false
         receiptMaskingEnabled = try container.decodeIfPresent(Bool.self, forKey: .receiptMaskingEnabled) ?? true
+    }
+
+    /// Household-synced projection of `KMAppSettings` with device-local fields
+    /// (`theme`, `receiptMaskingEnabled`) pinned to canonical defaults so that
+    /// `SDSingletonState("settings")` never carries or diffs device-local state.
+    var syncedHouseholdSettings: KMAppSettings {
+        var copy = self
+        copy.theme = .system
+        copy.receiptMaskingEnabled = true
+        return copy
+    }
+
+    func hasSyncedHouseholdChanges(comparedTo other: KMAppSettings) -> Bool {
+        syncedHouseholdSettings != other.syncedHouseholdSettings
+    }
+
+    func hasDeviceLocalChanges(comparedTo other: KMAppSettings) -> Bool {
+        theme != other.theme || receiptMaskingEnabled != other.receiptMaskingEnabled
     }
 }

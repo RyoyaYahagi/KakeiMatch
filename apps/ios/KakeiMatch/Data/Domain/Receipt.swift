@@ -100,6 +100,10 @@ struct KMReceipt: Codable, Equatable, Sendable, Identifiable {
 
     enum RegistrationStatus: String, Codable, Equatable, Sendable {
         case pending, processing, applied, failed, deleted
+
+        var isFinalizedRegistration: Bool {
+            self == .applied || self == .deleted
+        }
     }
 
     struct Image: Codable, Equatable, Sendable {

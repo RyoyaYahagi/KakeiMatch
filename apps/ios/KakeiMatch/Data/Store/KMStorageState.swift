@@ -7,7 +7,7 @@ enum KMStorageBackend: String, Codable, Equatable, Sendable {
 }
 
 /// Gate state controlling whether CloudKit private database sync is eligible to activate.
-/// Remains `.disabled` until full 4-layer migration verification passes and atomic switch completes.
+/// Remains `.disabled` after migration until explicit user opt-in and non-destructive merge enablement.
 enum KMCloudKitGateState: String, Codable, Equatable, Sendable {
     case disabled
     case eligible
@@ -22,6 +22,7 @@ struct KMStorageState: Codable, Equatable, Sendable {
     var schemaVersion: Int = KMStorageState.currentSchemaVersion
     var activeBackend: KMStorageBackend = .sqlite
     var legacyProfileId: UUID? = nil
+    var legacyPreviousProfileId: UUID? = nil
     var swiftDataStoreId: UUID? = nil
     var previousSwiftDataStoreId: UUID? = nil
     var verificationPassed: Bool = false
@@ -33,11 +34,17 @@ struct KMStorageState: Codable, Equatable, Sendable {
         activeBackend == .swiftData && verificationPassed && swiftDataStoreId != nil
     }
 
+    /// True whenever storage-state.json indicates the household has already moved to SwiftData.
+    var expectsSwiftDataStore: Bool {
+        activeBackend == .swiftData || migratedAt != nil
+    }
+
     static func initial(legacyProfileId: UUID? = nil, now: Date = Date()) -> KMStorageState {
         KMStorageState(
             schemaVersion: currentSchemaVersion,
             activeBackend: .sqlite,
             legacyProfileId: legacyProfileId,
+            legacyPreviousProfileId: nil,
             swiftDataStoreId: nil,
             previousSwiftDataStoreId: nil,
             verificationPassed: false,
@@ -49,25 +56,64 @@ struct KMStorageState: Codable, Equatable, Sendable {
 
     /// Pure state transition executed ONLY after 4-layer verification passes and the staged store
     /// has been moved to its final `swiftdata/<storeUUID>/` directory.
-    func transitioningToSwiftData(storeId: UUID, legacyProfileId: UUID, verifiedAt: Date) -> KMStorageState {
+    /// Does NOT auto-enable CloudKit eligibility; keeps `cloudKitGate` as `.disabled` until explicit opt-in.
+    func transitioningToSwiftData(
+        storeId: UUID,
+        legacyProfileId: UUID,
+        previousStoreId: UUID? = nil,
+        legacyPreviousProfileId: UUID? = nil,
+        verifiedAt: Date
+    ) -> KMStorageState {
         var next = self
         next.schemaVersion = Self.currentSchemaVersion
         next.activeBackend = .swiftData
         next.legacyProfileId = legacyProfileId
-        next.previousSwiftDataStoreId = self.swiftDataStoreId
+        next.legacyPreviousProfileId = legacyPreviousProfileId ?? self.legacyPreviousProfileId
+        next.previousSwiftDataStoreId = previousStoreId ?? self.swiftDataStoreId
         next.swiftDataStoreId = storeId
         next.verificationPassed = true
-        next.cloudKitGate = .eligible
+        next.cloudKitGate = .disabled
         next.migratedAt = verifiedAt
         next.updatedAt = verifiedAt
         return next
     }
 
+    /// Explicit opt-in transition executed ONLY after verified SwiftData migration and non-destructive merge preflight.
+    /// Returns `self` unchanged if SwiftData migration verification has not passed.
+    func enablingCloudKitSync(at timestamp: Date = Date()) -> KMStorageState {
+        guard isMigratedToSwiftData else { return self }
+        var next = self
+        next.cloudKitGate = .eligible
+        next.updatedAt = timestamp
+        return next
+    }
+
+    /// Explicit opt-out transition returning the CloudKit gate to `.disabled`.
+    func disablingCloudKitSync(at timestamp: Date = Date()) -> KMStorageState {
+        var next = self
+        next.cloudKitGate = .disabled
+        next.updatedAt = timestamp
+        return next
+    }
+
     /// Switches active SwiftData store ID (for backup restore or undo) while preserving verification state.
-    func switchingSwiftDataStore(to newStoreId: UUID, at timestamp: Date = Date()) -> KMStorageState {
+    /// Resets `.eligible` back to `.disabled` by default so a restored snapshot does not silently attach to CloudKit.
+    func switchingSwiftDataStore(
+        to newStoreId: UUID,
+        at timestamp: Date = Date(),
+        resetCloudKitGate: Bool = true,
+        swapLegacyProfileIds: Bool = false
+    ) -> KMStorageState {
         var next = self
         next.previousSwiftDataStoreId = self.swiftDataStoreId
         next.swiftDataStoreId = newStoreId
+        if swapLegacyProfileIds {
+            next.legacyProfileId = self.legacyPreviousProfileId
+            next.legacyPreviousProfileId = self.legacyProfileId
+        }
+        if resetCloudKitGate && next.cloudKitGate == .eligible {
+            next.cloudKitGate = .disabled
+        }
         next.updatedAt = timestamp
         return next
     }
@@ -103,6 +149,8 @@ enum KMMigrationStatus: String, Codable, Equatable, Sendable {
 enum KMMigrationFailureCode: String, Codable, Equatable, Sendable {
     case activePointerMissing = "active_pointer_missing"
     case legacyFileMissing = "legacy_file_missing"
+    case migratedStoreMissing = "migrated_store_missing"
+    case sourceChangedDuringMigration = "source_changed_during_migration"
     case backupCopyFailed = "backup_copy_failed"
     case backupDigestMismatch = "backup_digest_mismatch"
     case sqliteSnapshotFailed = "sqlite_snapshot_failed"

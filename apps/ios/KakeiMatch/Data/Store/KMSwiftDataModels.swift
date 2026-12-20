@@ -33,6 +33,7 @@ enum KMSwiftDataSchema {
 
     static var syncSchema: Schema { Schema(syncModels) }
     static var localSchema: Schema { Schema(localModels) }
+    static var combinedSchema: Schema { Schema(syncModels + localModels) }
 
     static let syncStoreFileName = "household-sync.store"
     static let localStoreFileName = "household-local.store"
@@ -86,6 +87,7 @@ extension KMCloudKitGate {
     var recordId: String = "meta"
     var budgetId: String = ""
     var revision: Int = 0
+    var revisionToken: String = ""
     var schemaVersion: Int = 4
     var legacyProfileId: String? = nil
     var updatedAt: Date = Date()
@@ -94,6 +96,7 @@ extension KMCloudKitGate {
         recordId: String = "meta",
         budgetId: String = "",
         revision: Int = 0,
+        revisionToken: String = "",
         schemaVersion: Int = 4,
         legacyProfileId: String? = nil,
         updatedAt: Date = Date()
@@ -101,6 +104,7 @@ extension KMCloudKitGate {
         self.recordId = recordId
         self.budgetId = budgetId
         self.revision = revision
+        self.revisionToken = revisionToken
         self.schemaVersion = schemaVersion
         self.legacyProfileId = legacyProfileId
         self.updatedAt = updatedAt
@@ -116,6 +120,7 @@ extension KMCloudKitGate {
     var balanceYen: Int = 0
     var statementProviderRaw: String? = nil
     var offbudget: Bool? = nil
+    var domainUpdatedAt: Date? = nil
     var updatedAt: Date = Date()
 
     init(
@@ -127,6 +132,7 @@ extension KMCloudKitGate {
         balanceYen: Int = 0,
         statementProviderRaw: String? = nil,
         offbudget: Bool? = nil,
+        domainUpdatedAt: Date? = nil,
         updatedAt: Date = Date()
     ) {
         self.recordId = recordId
@@ -137,6 +143,7 @@ extension KMCloudKitGate {
         self.balanceYen = balanceYen
         self.statementProviderRaw = statementProviderRaw
         self.offbudget = offbudget
+        self.domainUpdatedAt = domainUpdatedAt
         self.updatedAt = updatedAt
     }
 }
@@ -179,6 +186,7 @@ extension KMCloudKitGate {
     var groupId: String? = nil
     var toneRaw: String? = nil
     var usageCount: Int = 0
+    var domainUpdatedAt: Date? = nil
     var updatedAt: Date = Date()
 
     init(
@@ -191,6 +199,7 @@ extension KMCloudKitGate {
         groupId: String? = nil,
         toneRaw: String? = nil,
         usageCount: Int = 0,
+        domainUpdatedAt: Date? = nil,
         updatedAt: Date = Date()
     ) {
         self.recordId = recordId
@@ -202,6 +211,7 @@ extension KMCloudKitGate {
         self.groupId = groupId
         self.toneRaw = toneRaw
         self.usageCount = usageCount
+        self.domainUpdatedAt = domainUpdatedAt
         self.updatedAt = updatedAt
     }
 }
@@ -248,6 +258,7 @@ extension KMCloudKitGate {
     var splitsJSON: Data? = nil
     var reconciled: Bool? = nil
     var payeeId: String? = nil
+    var domainUpdatedAt: Date? = nil
     var updatedAt: Date = Date()
     var deletedAt: Date? = nil
 
@@ -271,6 +282,7 @@ extension KMCloudKitGate {
         splitsJSON: Data? = nil,
         reconciled: Bool? = nil,
         payeeId: String? = nil,
+        domainUpdatedAt: Date? = nil,
         updatedAt: Date = Date(),
         deletedAt: Date? = nil
     ) {
@@ -293,6 +305,7 @@ extension KMCloudKitGate {
         self.splitsJSON = splitsJSON
         self.reconciled = reconciled
         self.payeeId = payeeId
+        self.domainUpdatedAt = domainUpdatedAt
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
     }
