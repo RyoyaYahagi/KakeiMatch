@@ -64,6 +64,9 @@ final class KMRecordsModel {
 
     var pending: [KMReceipt] { receipts.filter { $0.registration.status != .applied && $0.registration.status != .deleted } }
     var changed: Bool { draft != originalDraft }
+    /// 詳細で編集した内容が保存されていないか。`changed` だけでは足りない: 詳細を閉じると `draft` は nil に戻る一方
+    /// `originalDraft` は残るので、一覧に戻った後も `changed` は true のままになる。
+    var hasUnsavedEdit: Bool { page == .detail && selected != nil && changed }
     var canEdit: Bool { selectedReceipt != nil || selected?.isSplit != true }
     var now: Date {
         guard let repositories, repositories.fixtureName != nil else { return Date() }
@@ -255,6 +258,13 @@ final class KMRecordsModel {
             await open(row)
             message = "変更を保存しました。"
         } catch { self.error = error.localizedDescription; busy = false }
+    }
+
+    /// 「変更を保存して戻る」用。保存に失敗した（金額が不正・読み戻せない等）ときは false を返し、
+    /// 呼び出し側は画面を離れずに `error` の表示へ利用者を残す。
+    func saveEdits() async -> Bool {
+        await save()
+        return error == nil && !hasUnsavedEdit
     }
 
     func setExcluded(_ excluded: Bool) async {

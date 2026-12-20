@@ -27,6 +27,10 @@ struct AppShell: View {
     @State private var aiConsent = KMNativeAIConsent.shared
     @State private var aiUsage = KMNativeAuthModel()
     @State private var relayCoordinator = KMRelayApprovalCoordinator.shared
+    @State private var unsavedWork = KMUnsavedWork()
+    @State private var leaveBlocker: KMLeaveBlocker?
+    @State private var pendingLeave: (@MainActor () -> Void)?
+    @State private var showsLeaveAlert = false
 
     var body: some View {
         ZStack {
@@ -46,7 +50,7 @@ struct AppShell: View {
                                 .padding(.horizontal, KMSpacing.space4)
                         }
                         HStack {
-                            Button("キャンセル") { self.entry = nil; entryInitialValues = nil; showsChooser = true }
+                            Button("キャンセル") { cancelEntry() }
                                 .buttonStyle(KMButtonStyle(role: .text))
                                 .accessibilityIdentifier("entry.cancel")
                             Spacer()
@@ -74,7 +78,7 @@ struct AppShell: View {
                                 }
                                 if let entry {
                                     HStack {
-                                        Button("キャンセル") { self.entry = nil; entryInitialValues = nil; showsChooser = true }
+                                        Button("キャンセル") { cancelEntry() }
                                             .buttonStyle(KMButtonStyle(role: .text))
                                             .accessibilityIdentifier("entry.cancel")
                                         Spacer()
@@ -149,16 +153,8 @@ struct AppShell: View {
                     }
                 }
                 KMBottomNavigation(selection: Binding(get: { tab }, set: { destination in
-                    if destination != .settings {
-                        settingsAccountsRoute = false
-                        settingsBackupRoute = false
-                        settingsRecurringRoute = false
-                    }
-                    if destination != .records { recordsSearchInitialDraft = nil }
-                    deletionNotice.clearTransientStatus()
-                    tab = destination
-                    entry = nil; entryInitialValues = nil // Reselecting the current tab also leaves an entry, like PWA.
-                    moneyForwardRoute = false
+                    // 記録タブを選び直すだけなら詳細は残るので、編集中の確認は要らない（入力画面は離れるので要る）。
+                    requestLeave(staysOnRecords: destination == .records) { selectTab(destination) }
                 }), reviewCount: reviewCount, add: { showsChooser = true })
             }
         }
@@ -184,7 +180,21 @@ struct AppShell: View {
         }
         .font(KMTypography.text)
         .tint(KMColor.primary)
+        .environment(\.unsavedWork, unsavedWork)
         .preferredColorScheme(selectedColorScheme)
+        .alert(leaveBlocker?.title ?? "", isPresented: $showsLeaveAlert) {
+            switch leaveBlocker {
+            case .recordEdit:
+                Button("変更を保存") { resolveLeave(.save) }
+                Button("保存せずに戻る", role: .destructive) { resolveLeave(.discard) }
+                Button("編集を続ける", role: .cancel) { resolveLeave(.stay) }
+            case .entryDraft, .none:
+                Button("破棄する", role: .destructive) { resolveLeave(.discard) }
+                Button("入力に戻る", role: .cancel) { resolveLeave(.stay) }
+            }
+        } message: {
+            Text(leaveBlocker?.message ?? "")
+        }
         .alert("AIへの送信について", isPresented: $aiConsent.isPresented) {
             Button("同意して続ける") { aiConsent.accept() }
             Button("同意しない", role: .cancel) { aiConsent.decline() }
@@ -193,23 +203,28 @@ struct AppShell: View {
         }
         // A transparent native modal host traps accessibility focus without changing
         // the PWA-shaped sheet or removing the underlying page from the screen.
-        .fullScreenCover(isPresented: $showsChooser) {
+        // 確認が要るときは先に選択シートを閉じ、閉じ終わってから確認を出す（シートの上には出せない）。
+        .fullScreenCover(isPresented: $showsChooser, onDismiss: { presentPendingLeaveAlert() }) {
             KMBottomSheet(title: "何を記録しますか？", isPresented: $showsChooser) {
                 RecordChooserView(choose: { destination in
-                    settingsRecurringRoute = false
-                    tab = .records
-                    entryInitialValues = nil
-                    entry = destination
-                    showsChooser = false
+                    requestLeave {
+                        settingsRecurringRoute = false
+                        tab = .records
+                        entryInitialValues = nil
+                        entry = destination
+                        showsChooser = false
+                    }
                 }, openRecurring: {
-                    budgetRouteMonth = nil
-                    settingsAccountsRoute = false
-                    settingsBackupRoute = false
-                    settingsRecurringRoute = true
-                    entry = nil
-                    entryInitialValues = nil
-                    tab = .settings
-                    showsChooser = false
+                    requestLeave {
+                        budgetRouteMonth = nil
+                        settingsAccountsRoute = false
+                        settingsBackupRoute = false
+                        settingsRecurringRoute = true
+                        entry = nil
+                        entryInitialValues = nil
+                        tab = .settings
+                        showsChooser = false
+                    }
                 }, aiQuota: aiUsage.usage.flatMap {
                     KMNativeAuthPresentation.chooserQuota(plan: $0.plan.rawValue, period: $0.period.rawValue, remaining: $0.remaining)
                 })
@@ -313,13 +328,60 @@ struct AppShell: View {
 
     @MainActor private func undoDeletion() async {
         guard await deletionNotice.undo() else { return }
-        // PWA's undo handler returns to the records page after restoring.
+        recordsRefreshToken += 1
+        // PWA's undo handler returns to the records page after restoring. 入力画面に未登録の入力があるときは
+        // その画面を閉じない（元に戻した記録は、次に記録一覧を開いたときに載っている）。
+        guard !unsavedWork.hasUnsavedEntry(entry) else { return }
         entry = nil
         settingsAccountsRoute = false
         settingsBackupRoute = false
         recordsSearchInitialDraft = nil
-        recordsRefreshToken += 1
         tab = .records
+    }
+
+    private enum LeaveChoice { case save, discard, stay }
+
+    /// 画面を離れる操作の入口。未保存の作業があれば確認を出し、利用者が選ぶまで `leave` を実行しない。
+    /// 破棄する・保存して続ける・戻る、のどれでも `pendingLeave` は一度きりで消す。
+    @MainActor private func requestLeave(staysOnRecords: Bool = false, _ leave: @escaping @MainActor () -> Void) {
+        let blocker = unsavedWork.blocker(entry: entry,
+            recordsVisible: entry == nil && tab == .records && !staysOnRecords)
+        guard let blocker else { leave(); return }
+        leaveBlocker = blocker
+        pendingLeave = leave
+        if showsChooser { showsChooser = false } else { showsLeaveAlert = true }
+    }
+
+    @MainActor private func presentPendingLeaveAlert() {
+        if pendingLeave != nil { showsLeaveAlert = true }
+    }
+
+    @MainActor private func resolveLeave(_ choice: LeaveChoice) {
+        let leave = pendingLeave
+        pendingLeave = nil
+        switch choice {
+        case .stay: break
+        case .discard: leave?()
+        // 保存に失敗したら離れない。失敗の理由は記録画面側に出ている。
+        case .save: Task { if await unsavedWork.saveRecordEdit() { leave?() } }
+        }
+    }
+
+    @MainActor private func cancelEntry() {
+        requestLeave { entry = nil; entryInitialValues = nil; showsChooser = true }
+    }
+
+    @MainActor private func selectTab(_ destination: KMTab) {
+        if destination != .settings {
+            settingsAccountsRoute = false
+            settingsBackupRoute = false
+            settingsRecurringRoute = false
+        }
+        if destination != .records { recordsSearchInitialDraft = nil }
+        deletionNotice.clearTransientStatus()
+        tab = destination
+        entry = nil; entryInitialValues = nil // Reselecting the current tab also leaves an entry, like PWA.
+        moneyForwardRoute = false
     }
 
     private static func diagnosticTarget(for tab: KMTab)
@@ -425,9 +487,9 @@ struct AppShell: View {
             } else {
                 ManualEntryView()
             }
-        case .income: IncomeView(onPayroll: { entry = .payroll })
+        case .income: IncomeView(onPayroll: { requestLeave { entry = .payroll } })
         case .transfer: TransferView()
-        case .payroll: PayrollView(onCancel: { entry = .income }, onSaved: { entry = nil; tab = .records })
+        case .payroll: PayrollView(onCancel: { requestLeave { entry = .income } }, onSaved: { entry = nil; tab = .records })
         }
     }
 }
