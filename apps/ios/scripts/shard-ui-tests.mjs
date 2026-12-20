@@ -20,6 +20,7 @@ export const durations = {
   'BudgetFlowTests/testBudgetInitialLightScreenshot': 9,
   'BudgetFlowTests/testBudgetValidationErrorKeepsFormAndAllowsRetry': 30, // no measurement yet: default
   'BudgetFlowTests/testHomeOpensBudgetSavesAndReflectsUpdatedTotal': 19,
+  'DestructiveConfirmationFlowTests/testBudgetResetAsksBeforeClearingAndCancelKeepsBudget': 30, // no measurement yet: default
   'DynamicTypeLayoutTests/testAccessibilityXLHomeRecordsEntryAndSettingsStayInsideScreen': 53,
   'DynamicTypeLayoutTests/testAccessibilityXLReceiptAndReconciliationStayInsideScreen': 39,
   'DynamicTypeLayoutTests/testAccessibilityXXXLDiagnosticTextScalesAndStaysInsideScreen': 45,
@@ -87,6 +88,7 @@ export const durations = {
   'RecurringFlowTests/testCatchUpDialogLightScreenshot': 33,
   'RecurringFlowTests/testCatchUpHistoryDarkScreenshot': 38,
   'RecurringFlowTests/testCatchUpHistoryLightScreenshot': 35,
+  'RecurringFlowTests/testCatchUpUndoAsksWithCountAndTotalAndCancelKeepsRecords': 30, // no measurement yet: default
   'RecurringFlowTests/testCreateRecurringScheduleFromSettings': 32,
   'RecurringFlowTests/testRecurringInitialDarkScreenshot': 8,
   'RecurringFlowTests/testRecurringInitialLightScreenshot': 9,

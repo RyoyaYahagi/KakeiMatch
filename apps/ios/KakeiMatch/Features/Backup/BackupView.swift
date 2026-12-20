@@ -41,6 +41,7 @@ struct KMBackupView: View {
     @State private var pendingImport: KMBackupPendingImport?
     @State private var showsRestoreConfirm = false
     @State private var showsPreviousConfirm = false
+    @State private var showsOlderConfirm = false
     @State private var importError: String?
     @State private var shareItem: KMBackupShareItem?
 
@@ -98,7 +99,19 @@ struct KMBackupView: View {
                     Text(KMBackupPresentation.previousConfirm)
                 }
 
+            // 同じビューに alert を重ねると片方しか出ない版があるため、「さらに前」の確認は別のビューに付ける。
             storageSection
+                .alert("確認", isPresented: $showsOlderConfirm) {
+                    Button("キャンセル", role: .cancel) {}
+                    Button("戻す") {
+                        Task {
+                            let restored = await model.restoreOlder(repositories)
+                            if restored { onDataRestored() }
+                        }
+                    }
+                } message: {
+                    Text(KMBackupPresentation.olderConfirm)
+                }
             moneyForwardEntry
             Spacer(minLength: 0)
         }
@@ -123,7 +136,8 @@ struct KMBackupView: View {
                 }
             }
         } message: { item in
-            Text("\(KMBackupPresentation.restoreConfirm)\n\(item.displayName)")
+            // 変更前のデータが既にあるときは、復元でそれが「さらに前」へ移ることを確認文で伝える。
+            Text("\(KMBackupPresentation.restoreConfirm(hasPreviousProfile: model.canRestorePrevious))\n\(item.displayName)")
         }
     }
 
@@ -187,8 +201,22 @@ struct KMBackupView: View {
                 .disabled(model.isWorking)
                 .accessibilityIdentifier("backup.restorePrevious")
             }
+            if model.canRestoreOlder {
+                Button {
+                    showsOlderConfirm = true
+                } label: {
+                    HStack(spacing: KMSpacing.space1) {
+                        KMIcon(name: "repeat", size: 18)
+                        Text(KMBackupPresentation.olderButton)
+                    }
+                    .frame(minHeight: KMLayout.minimumHit)
+                }
+                .buttonStyle(KMButtonStyle(role: .secondary))
+                .disabled(model.isWorking)
+                .accessibilityIdentifier("backup.restoreOlder")
+            }
             if let status = model.previousStatus {
-                statusText(status, isFailure: status != KMBackupPresentation.previousRestored, id: "backup.previousStatus")
+                statusText(status, isFailure: status != KMBackupPresentation.previousRestored && status != KMBackupPresentation.olderRestored, id: "backup.previousStatus")
             }
 
             VStack(spacing: 0) {

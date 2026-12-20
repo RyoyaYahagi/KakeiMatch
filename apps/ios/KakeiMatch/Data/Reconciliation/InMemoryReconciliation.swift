@@ -109,6 +109,15 @@ import Foundation
         try state.rejectPair(runId: runId, statementId: statementId, receiptId: receiptId)
         try await storeReconciliation(state, at: Date())
     }
+    func undoRejectCandidate(statementId: String, receiptId: String) async throws {
+        var state = currentReconciliation()
+        try state.unrejectPair(statementId: statementId, receiptId: receiptId)
+        try await storeReconciliation(state, at: Date())
+    }
+    func undoIgnoreStatement(id: String, at timestamp: Date) async throws {
+        var state = currentReconciliation(); try state.undoIgnore(id, at: timestamp)
+        try await storeReconciliation(state, at: timestamp)
+    }
     func ignoreStatement(runId: String, statementId: String, at timestamp: Date) async throws -> KMReconciliationResolution {
         var state = currentReconciliation()
         let value = try state.ignore(runId: runId, statementId: statementId, at: timestamp)

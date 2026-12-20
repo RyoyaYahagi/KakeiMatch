@@ -197,9 +197,27 @@ final class RecurringFlowTests: XCTestCase {
         let undo = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "この回を一括で取り消す")).firstMatch
         if !undo.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(undo.waitForExistence(timeout: 5)); undo.tap()
+        let confirmUndo = app.buttons["取り消す"]
+        XCTAssertTrue(confirmUndo.waitForExistence(timeout: 5)); confirmUndo.tap()
         XCTAssertTrue(app.staticTexts["一括取り消し済みです。"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "2026-10-14 · ¥1,200 · 削除済み")).firstMatch.exists)
 
+        app.terminate()
+    }
+
+    @MainActor func testCatchUpUndoAsksWithCountAndTotalAndCancelKeepsRecords() {
+        continueAfterFailure = false
+        let app = openHistory("light", name: "合成過去分の定期")
+        let undo = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "この回を一括で取り消す")).firstMatch
+        if !undo.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(undo.waitForExistence(timeout: 5)); undo.tap()
+
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "1件（合計¥1,200）を削除します")).firstMatch.waitForExistence(timeout: 5),
+            "確認なしに実行してはいけない。件数と合計を示す")
+        let cancel = app.buttons["キャンセル"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5)); cancel.tap()
+        XCTAssertFalse(app.staticTexts["一括取り消し済みです。"].exists, "キャンセルでは取り消さない")
+        XCTAssertTrue(undo.waitForExistence(timeout: 5), "キャンセル後も取り消し導線が残る")
         app.terminate()
     }
 

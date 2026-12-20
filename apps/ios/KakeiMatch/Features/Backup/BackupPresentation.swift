@@ -8,12 +8,14 @@ enum KMBackupPresentation {
     static let exportButton = "バックアップを書き出す"
     static let restoreButton = "復元する"
     static let previousButton = "変更前のデータに戻す"
+    static let olderButton = "さらに前のデータに戻す"
     static let aboutSummary = "バックアップについて"
     static let noExport = "まだバックアップを書き出していません。"
     static let processing = "処理しています。この画面を閉じずにお待ちください。"
     static let exported = "バックアップを生成しました。Filesなどへの保存を確認してください。"
     static let restored = "バックアップを復元しました。"
     static let previousRestored = "変更前のデータに戻しました。"
+    static let olderRestored = "さらに前のデータに戻しました。"
     static let storeUnavailable = "端末の保存領域を開けませんでした。アプリを開き直してください。"
 
     /// Empty-state copy and the exact PWA format: toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }).
@@ -30,6 +32,14 @@ enum KMBackupPresentation {
 
     static let restoreConfirm = "バックアップを新しい保存先へ復元し、成功後に切り替えますか？元の家計データは端末に残ります。"
     static let previousConfirm = "変更前のデータに戻しますか？現在のデータも端末に残ります。"
+    static let olderConfirm = "さらに前のデータに戻しますか？現在のデータも端末に残り、「変更前のデータに戻す」で戻せます。"
+
+    /// 変更前のデータが既にあるとき、復元でそれが押し出されることを先に伝える。
+    /// 「元の家計データは端末に残ります」だけでは、2回目の復元で最初のデータも残るかが読み取れない。
+    static func restoreConfirm(hasPreviousProfile: Bool) -> String {
+        guard hasPreviousProfile else { return restoreConfirm }
+        return "バックアップを新しい保存先へ復元し、成功後に切り替えますか？今のデータは「変更前のデータ」として、今の「変更前のデータ」は「さらに前のデータ」として端末に残り、どれも戻せます。"
+    }
 
     /// 復元後に実際に読み戻した件数だけを出す。定期の自動登録は手入力・取り込みと分けて数える。
     static func restoreSummary(transactionCount: Int, scheduledCount: Int, receiptCount: Int) -> String {

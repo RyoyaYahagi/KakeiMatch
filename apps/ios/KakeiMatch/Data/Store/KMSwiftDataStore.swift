@@ -998,6 +998,8 @@ import SwiftData
     func registerStatement(runId: String, statementId: String, categoryId: String?, destinationAccountId: String?, excludedFromSpending: Bool?, sourceAccountId: String?, newAccountId: String, at timestamp: Date) async throws -> KMReconciliationResolution { try await access(true) { try await $0.registerStatement(runId: runId, statementId: statementId, categoryId: categoryId, destinationAccountId: destinationAccountId, excludedFromSpending: excludedFromSpending, sourceAccountId: sourceAccountId, newAccountId: newAccountId, at: timestamp) } }
     func retryResolution(id: String, at timestamp: Date) async throws { try await access(true) { try await $0.retryResolution(id: id, at: timestamp) } }
     func undoSameExpense(id: String, at timestamp: Date) async throws { try await access(true) { try await $0.undoSameExpense(id: id, at: timestamp) } }
+    func undoRejectCandidate(statementId: String, receiptId: String) async throws { try await access(true) { try await $0.undoRejectCandidate(statementId: statementId, receiptId: receiptId) } }
+    func undoIgnoreStatement(id: String, at timestamp: Date) async throws { try await access(true) { try await $0.undoIgnoreStatement(id: id, at: timestamp) } }
     func resolutions() async throws -> [KMReconciliationResolution] { try await access { try await $0.resolutions() } }
     func saveResolution(_ resolution: KMReconciliationResolution) async throws { try await access(true) { try await $0.saveResolution(resolution) } }
     func suspectedStatements() async throws -> [KMSuspectedStatement] { try await access { try await $0.suspectedStatements() } }

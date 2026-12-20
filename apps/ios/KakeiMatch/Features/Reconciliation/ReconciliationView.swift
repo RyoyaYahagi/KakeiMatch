@@ -43,6 +43,7 @@ struct ReconciliationView: View {
                         }
                     }
                 }
+                undoToast
                 if let error = model.errorMessage {
                     KMBanner(status: .danger, title: "照合情報を確認してください", detail: error,
                              actionTitle: "もう一度読み込む", action: { Task { await model.load(repositories) } })
@@ -85,6 +86,12 @@ struct ReconciliationView: View {
             .disabled(model.isBusy)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain).accessibilityIdentifier("reconciliation.screen")
+            // 判断した行は一覧から消えるので、画面の途中にいても案内が見える位置まで戻す。
+            .onChange(of: model.undoNotice?.id) { _, id in
+                guard id != nil, let message = model.undoNotice?.message else { return }
+                scroll.scrollTo("reconciliation-undo", anchor: .top)
+                AccessibilityNotification.Announcement(message).post()
+            }
         }
         .task { await model.load(repositories) }
         .onChange(of: model.run?.runId) { _, _ in
@@ -106,6 +113,16 @@ struct ReconciliationView: View {
         }
     }
     private var rule: some View { Rectangle().fill(KMColor.border).frame(height: 1) }
+
+    @ViewBuilder private var undoToast: some View {
+        if let notice = model.undoNotice {
+            KMToast(message: notice.message, actionTitle: notice.action == nil ? nil : "元に戻す", isBusy: model.isBusy) {
+                if let action = notice.action { perform(action) }
+            }
+            .id("reconciliation-undo")
+            .accessibilityIdentifier("reconciliation.undoToast")
+        }
+    }
 
     private var rerunButton: some View {
         Button { Task { await model.rerun(repositories) } } label: {
@@ -458,8 +475,18 @@ struct ReconciliationView: View {
                 if ignoredExpanded {
                     historyRows(.ignored, ignoredGroups(statements)) { decision in
                         if let statement = statements[decision.statementId] {
-                            VStack(spacing: 0) {
-                                rule; ReconciliationSummaryRow(statement: statement, note: "登録しない", status: nil)
+                            VStack(alignment: .leading, spacing: 0) {
+                                rule
+                                rowButton(statement: statement, note: "登録しない", status: nil, identifier: "reconciliation.ignoredItem.\(statement.id)")
+                                if expandedRows.contains(statement.id) {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("この明細は家計簿に登録していません。取り消すと、要確認・記録なしの一覧に戻ります。")
+                                            .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                                        Button("判断を取り消して確認に戻す") { perform(.undoIgnore(decision.id)) }
+                                            .buttonStyle(KMButtonStyle(role: .secondary))
+                                            .accessibilityIdentifier("reconciliation.undoIgnore.\(statement.id)")
+                                    }.padding(.bottom, 16)
+                                }
                             }
                         }
                     }

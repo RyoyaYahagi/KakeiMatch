@@ -61,6 +61,14 @@ enum KMRecurringPresentation {
         return remaining == generation.occurrences.count ? "この回を一括で取り消す" : "残りを一括で取り消す"
     }
 
+    /// 取り消しで消える対象は「まだ作成済みのまま」の回だけ。件数と合計をここで出し、確認ダイアログで本人が規模を判断できるようにする。
+    static func undoConfirmationMessage(_ generation: KMRecurringGeneration) -> String {
+        let active = activeOccurrences(generation)
+        guard let first = active.first?.date, let last = active.last?.date else { return "" }
+        let total = Decimal(generation.input.amountYen) * Decimal(active.count)
+        return "\(first.rawValue)〜\(last.rawValue)の\(grouped(active.count))件（合計\(yen(total))）を削除します。編集済みの取引は残ります。"
+    }
+
     static func occurrenceStatus(_ status: KMRecurringGeneration.Status) -> String? {
         switch status {
         case .created: nil

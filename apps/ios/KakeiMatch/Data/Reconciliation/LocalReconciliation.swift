@@ -224,6 +224,23 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
         guard !rejections.contains(where: { $0.runId == runId && $0.statementId == statementId && $0.receiptId == receiptId }) else { throw KMReconciliationError("decision_conflict") }
         rejections.append(.init(runId: runId, statementId: statementId, receiptId: receiptId))
     }
+    /// 「別の支出」の取り消し。却下を外すと、次の照合で同じ候補がもう一度出る。
+    /// 却下は照合実行（runId）をまたいで効くので、判断時の runId ではなく組だけで探す。
+    mutating func unrejectPair(statementId: String, receiptId: String) throws {
+        guard rejections.contains(where: { $0.statementId == statementId && $0.receiptId == receiptId }) else { throw KMReconciliationError("undo_unavailable") }
+        // 別の判断が付いた明細の却下は戻さない。判断が優先され、却下だけ外れても何も起きないため。
+        try requireUndecided(statementId)
+        rejections.removeAll { $0.statementId == statementId && $0.receiptId == receiptId }
+    }
+    /// 「登録しない」の取り消し。判断を外して確認に戻す。家計簿には何も書いていない判断なので、台帳は触らない。
+    /// 戻した明細は自動一致に回さず、必ず人の確認に出す（undoSameExpense と同じ扱い）。
+    mutating func undoIgnore(_ id: String, at timestamp: Date) throws {
+        guard let index = resolutions.firstIndex(where: { $0.id == id }),
+              resolutions[index].resolution == .ignored, resolutions[index].status == .applied else { throw KMReconciliationError("undo_unavailable") }
+        let value = resolutions[index]
+        manualStatementIds.insert(value.statementId)
+        undoHistory.append(.init(resolution: value, undoneAt: timestamp)); resolutions.remove(at: index)
+    }
     @discardableResult mutating func ignore(runId: String, statementId: String, at timestamp: Date) throws -> KMReconciliationResolution {
         let run = try requireLatest(runId); try requireUndecided(statementId)
         guard run.statementResults.contains(where: { $0.statementTransactionId == statementId && $0.status != .matched }),
