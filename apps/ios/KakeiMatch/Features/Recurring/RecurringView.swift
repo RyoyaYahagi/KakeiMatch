@@ -20,6 +20,8 @@ struct KMRecurringView: View {
     @State private var excludedFromSpending = false
     @State private var confirmsDelete = false
     @State private var confirmsCatchUpDelete = false
+    @State private var confirmsUndo = false
+    @State private var pendingUndoGeneration: KMRecurringGeneration?
     @State private var selectingCatchUp = false
     @State private var catchUpSelections: [String: Set<KMDate>] = [:]
     @State private var pendingDeleteGeneration: KMRecurringGeneration?
@@ -37,7 +39,7 @@ struct KMRecurringView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("recurring.screen")
-        return catchUpDeleteDialog(deleteScheduleDialog(content))
+        return undoGenerationDialog(catchUpDeleteDialog(deleteScheduleDialog(content)))
             .fullScreenCover(isPresented: catchUpPromptPresentation) {
                 if let plan = model.catchUpPrompt { catchUpPromptDialog(plan) }
             }
@@ -186,6 +188,20 @@ struct KMRecurringView: View {
             await model.chooseCatchUp(currentMonthOnly: currentMonthOnly, repositories: repositories)
             selectingCatchUp = false
             if model.saved { page = .list }
+        }
+    }
+
+    private func undoGenerationDialog<Content: View>(_ content: Content) -> some View {
+        content.confirmationDialog("この回を取り消しますか？", isPresented: $confirmsUndo, titleVisibility: .visible) {
+            Button("取り消す", role: .destructive) {
+                guard let selected, let generation = pendingUndoGeneration else { return }
+                Task { await model.undoGeneration(id: generation.id, scheduleId: selected.id, repositories: repositories) }
+            }.accessibilityIdentifier("recurring.catchUp.confirmUndo")
+            Button("キャンセル", role: .cancel) {}.accessibilityIdentifier("recurring.catchUp.cancelUndo")
+        } message: {
+            if let generation = pendingUndoGeneration {
+                Text(KMRecurringPresentation.undoConfirmationMessage(generation))
+            }
         }
     }
 
@@ -406,7 +422,8 @@ struct KMRecurringView: View {
             }
             if let undoLabel = KMRecurringPresentation.undoLabel(generation) {
                 Button(undoLabel) {
-                    Task { await model.undoGeneration(id: generation.id, scheduleId: schedule.id, repositories: repositories) }
+                    pendingUndoGeneration = generation
+                    confirmsUndo = true
                 }
                 .buttonStyle(KMButtonStyle(role: .secondary)).frame(maxWidth: .infinity, minHeight: 44)
                 .disabled(model.isSaving).accessibilityIdentifier("recurring.catchUp.undo.\(generation.id)")

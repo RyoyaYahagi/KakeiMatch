@@ -1,5 +1,9 @@
 import Foundation
 
+/// 予算画面の編集対象。KMBudgetModel は UI 層で simulator なしの core ビルドに入らないため、
+/// core 側の Presentation が参照できるようここに置き、KMBudgetModel.Mode は別名で公開する。
+enum KMBudgetMode: Equatable { case `default`, monthly }
+
 enum KMBudgetPresentation {
     static func groupedYenInput(_ input: String) -> String {
         guard !input.isEmpty, input.utf8.allSatisfy({ (48...57).contains($0) }) else { return input }
@@ -18,6 +22,28 @@ enum KMBudgetPresentation {
         let amount = Int(number)
         guard KMMonthlyBudgetSettings.validAmount(amount) else { throw KMDataError.invalidData("\(label)は0円以上の整数で入力してください。") }
         return amount
+    }
+
+    struct ResetConfirmation: Equatable {
+        let title: String
+        let message: String
+        let confirmLabel: String
+    }
+
+    /// 戻す操作が消す範囲を明示する。基本予算の削除は月ごとの個別設定に、月ごとの戻しは基本予算に及ばない（clearingDefaultPlan / resettingMonthlyPlan の実挙動）。
+    static func resetConfirmation(mode: KMBudgetMode, month: KMYearMonth) -> ResetConfirmation {
+        switch mode {
+        case .default:
+            ResetConfirmation(
+                title: "予算を未設定に戻しますか？",
+                message: "毎月の基本予算（全体とカテゴリ別）を削除します。月ごとに変更した予算は残ります。",
+                confirmLabel: "未設定に戻す")
+        case .monthly:
+            ResetConfirmation(
+                title: "基本予算に戻しますか？",
+                message: "\(monthLabel(month))だけ変更した予算（全体とカテゴリ別）を削除し、毎月の基本予算に戻します。",
+                confirmLabel: "基本予算に戻す")
+        }
     }
 
     static func monthLabel(_ month: KMYearMonth) -> String { "\(month.year)年\(month.month)月" }

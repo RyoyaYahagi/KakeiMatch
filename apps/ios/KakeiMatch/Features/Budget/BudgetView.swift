@@ -5,6 +5,7 @@ struct KMBudgetView: View {
     @State private var model: KMBudgetModel
     @State private var total = ""
     @State private var breakdown = false
+    @State private var confirmsReset = false
     @State private var allocations: [String: String] = [:]
     @FocusState private var focusedBudgetField: String?
     private let onBack: () -> Void
@@ -124,8 +125,11 @@ struct KMBudgetView: View {
                 .disabled(model.isSaving).accessibilityIdentifier(model.mode == .default ? "budget.save.default" : "budget.save.monthly")
 
                 if (model.mode == .default && model.defaultPlan?.totalYen != nil) || (model.mode == .monthly && model.settings?.hasExplicitMonthlyPlan(yearMonth: model.month) == true) {
-                    Button(model.mode == .default ? "予算を未設定に戻す" : "基本予算に戻す") { Task { await model.reset(repositories: repositories) } }
-                        .font(KMTypography.body(14)).foregroundStyle(KMColor.primary).frame(maxWidth: .infinity, minHeight: 44)
+                    // 保存ボタンの直下だと保存のつもりで押し損ねるため、間隔を空けて danger 色にし、実行は確認アラートを経由させる。
+                    Button(model.mode == .default ? "予算を未設定に戻す" : "基本予算に戻す") { confirmsReset = true }
+                        .font(KMTypography.body(14, weight: .medium)).foregroundStyle(KMColor.danger).frame(maxWidth: .infinity, minHeight: 44)
+                        .disabled(model.isSaving)
+                        .padding(.top, KMSpacing.space6)
                         .accessibilityIdentifier(model.mode == .default ? "budget.reset.default" : "budget.reset.monthly")
                 }
             } else if let error = model.error {
@@ -134,6 +138,11 @@ struct KMBudgetView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain).accessibilityIdentifier("budget.screen")
+        .alert(resetConfirmation.title, isPresented: $confirmsReset) {
+            // キャンセルを cancel ロールにして既定（太字）側へ置き、うっかり確定しないようにする。
+            Button("キャンセル", role: .cancel) {}
+            Button(resetConfirmation.confirmLabel, role: .destructive) { Task { await model.reset(repositories: repositories) } }
+        } message: { Text(resetConfirmation.message) }
         .task {
             await model.load(repositories)
             guard let summary = model.summary else { return }
@@ -211,6 +220,10 @@ struct KMBudgetView: View {
         .padding(.horizontal, KMSpacing.space2).frame(minHeight: 44)
         .background(KMColor.bg, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(KMColor.border, lineWidth: 1))
+    }
+
+    private var resetConfirmation: KMBudgetPresentation.ResetConfirmation {
+        KMBudgetPresentation.resetConfirmation(mode: model.mode, month: model.month)
     }
 
     private func allocationBinding(_ id: String) -> Binding<String> {
