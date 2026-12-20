@@ -1,5 +1,9 @@
 import Foundation
 
+/// 予算画面の編集対象。KMBudgetModel は UI 層で simulator なしの core ビルドに入らないため、
+/// core 側の Presentation が参照できるようここに置き、KMBudgetModel.Mode は別名で公開する。
+enum KMBudgetMode: Equatable { case `default`, monthly }
+
 enum KMBudgetPresentation {
     static func groupedYenInput(_ input: String) -> String {
         guard !input.isEmpty, input.utf8.allSatisfy({ (48...57).contains($0) }) else { return input }
@@ -27,7 +31,7 @@ enum KMBudgetPresentation {
     }
 
     /// 戻す操作が消す範囲を明示する。基本予算の削除は月ごとの個別設定に、月ごとの戻しは基本予算に及ばない（clearingDefaultPlan / resettingMonthlyPlan の実挙動）。
-    static func resetConfirmation(mode: KMBudgetModel.Mode, month: KMYearMonth) -> ResetConfirmation {
+    static func resetConfirmation(mode: KMBudgetMode, month: KMYearMonth) -> ResetConfirmation {
         switch mode {
         case .default:
             ResetConfirmation(

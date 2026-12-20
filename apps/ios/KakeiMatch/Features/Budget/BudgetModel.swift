@@ -12,7 +12,7 @@ final class KMBudgetModel {
     var mode: Mode
     var error: String?
     var saved = false
-    enum Mode: Equatable { case `default`, monthly }
+    typealias Mode = KMBudgetMode
 
     init(month: KMYearMonth, mode: Mode) { self.month = month; self.mode = mode }
 
