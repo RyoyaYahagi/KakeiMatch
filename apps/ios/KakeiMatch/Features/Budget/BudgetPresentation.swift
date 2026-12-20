@@ -20,6 +20,28 @@ enum KMBudgetPresentation {
         return amount
     }
 
+    struct ResetConfirmation: Equatable {
+        let title: String
+        let message: String
+        let confirmLabel: String
+    }
+
+    /// 戻す操作が消す範囲を明示する。基本予算の削除は月ごとの個別設定に、月ごとの戻しは基本予算に及ばない（clearingDefaultPlan / resettingMonthlyPlan の実挙動）。
+    static func resetConfirmation(mode: KMBudgetModel.Mode, month: KMYearMonth) -> ResetConfirmation {
+        switch mode {
+        case .default:
+            ResetConfirmation(
+                title: "予算を未設定に戻しますか？",
+                message: "毎月の基本予算（全体とカテゴリ別）を削除します。月ごとに変更した予算は残ります。",
+                confirmLabel: "未設定に戻す")
+        case .monthly:
+            ResetConfirmation(
+                title: "基本予算に戻しますか？",
+                message: "\(monthLabel(month))だけ変更した予算（全体とカテゴリ別）を削除し、毎月の基本予算に戻します。",
+                confirmLabel: "基本予算に戻す")
+        }
+    }
+
     static func monthLabel(_ month: KMYearMonth) -> String { "\(month.year)年\(month.month)月" }
 
     static func amountLine(budget: Int, spent: Int, remaining: Int, usageRatio: Decimal?) -> String {
