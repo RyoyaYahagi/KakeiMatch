@@ -3,6 +3,30 @@ import Testing
 @testable import KakeiMatchCore
 
 struct HomeAggregationTests {
+    @Test func incomeBreakdownKeepsMonthSplitsAndUnclassifiedWithoutOtherKindsOrOffbudget() throws {
+        let month = KMYearMonth(rawValue: "2026-10")
+        let date = try KMDate("2026-10-14")
+        let previous = try KMDate("2026-09-30")
+        let values: [KMTransaction] = [
+            .init(id: "salary", date: date, amountYen: 1_000, kind: .income, accountId: "cash", categoryId: "salary"),
+            .init(id: "mixed", date: date, amountYen: 200, kind: .income, accountId: "cash", isSplit: true,
+                  splits: [.init(id: "other", categoryId: "other", amountYen: 150),
+                           .init(id: "unclassified", categoryId: nil, amountYen: 50)]),
+            .init(id: "transfer", date: date, amountYen: 2_000, kind: .transfer, accountId: "cash"),
+            .init(id: "offbudget", date: date, amountYen: 3_000, kind: .income, accountId: "hidden"),
+            .init(id: "previous", date: previous, amountYen: 4_000, kind: .income, accountId: "cash"),
+            .init(id: "expense", date: date, amountYen: -5_000, kind: .expense, accountId: "cash")
+        ]
+        let categories: [KMCategory] = [.init(id: "salary", name: "給与", isIncome: true),
+                                        .init(id: "other", name: "その他", isIncome: true)]
+        let rows = try KMHomeIncomeCategory.make(transactions: values, categories: categories,
+            offbudgetAccountIDs: ["hidden"], month: month)
+        #expect(rows.map(\.categoryID) == ["salary", "other", nil])
+        #expect(rows.map(\.name) == ["給与", "その他", "未分類"])
+        #expect(rows.map(\.amountYen) == [1_000, 150, 50])
+        #expect(rows.map(\.amountYen).reduce(0, +) == 1_200)
+    }
+
     @Test func oneSnapshotProducesAttentionCategoriesAndDayScale() {
         let month = KMYearMonth(rawValue: "2026-10")
         let summary = KMMonthlySummary(yearMonth: month, incomeYen: 0, expenseYen: 1_000, balanceYen: -1_000,

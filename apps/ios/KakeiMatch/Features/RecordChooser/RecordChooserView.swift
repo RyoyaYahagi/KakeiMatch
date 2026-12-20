@@ -27,92 +27,75 @@ enum KMEntryDestination: String, CaseIterable {
     }
 }
 
-/// Entry destinations share the current household repositories.
+/// Capture is the primary entry, manual spending the second, and the photo picker is an outlined-free text action.
 struct RecordChooserView: View {
     let choose: (KMEntryDestination) -> Void
-    let openRecurring: () -> Void
-    /// nil while the remaining count is unknown; nothing is shown then.
+    /// A quiet warning only when at most one AI read remains. Manual entry never needs AI.
     var aiQuota: KMNativeAuthPresentation.ChooserQuota? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        VStack(spacing: KMSpacing.space3) {
-            Button { choose(.receipt) } label: {
-                HStack(spacing: KMSpacing.space4) {
-                    KMIcon(name: "camera", size: 28)
-                        .foregroundStyle(KMColor.onPrimary)
-                        .frame(width: 52, height: 52)
-                        .background(KMColor.primary, in: RoundedRectangle(cornerRadius: KMRadius.md))
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(KMEntryDestination.receipt.title).font(KMTypography.body(18, weight: .bold))
-                            .foregroundStyle(KMColor.text)
-                        Text(KMEntryDestination.receipt.hint).font(KMTypography.note)
-                            .foregroundStyle(KMColor.muted)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    KMIcon(name: "chevronRight").foregroundStyle(KMColor.muted)
+        VStack(alignment: .leading, spacing: KMSpacing.space2) {
+            entry(.receipt, hint: "品目まで読み取れます", primary: true)
+            entry(.expense, hint: "レシートがないとき")
+            Button { choose(.photo) } label: {
+                HStack(spacing: KMSpacing.space2) {
+                    KMIcon(name: "image", size: 20)
+                    Text("保存した写真から選ぶ")
                 }
-                .padding(KMSpacing.space4).frame(minHeight: 84)
-                .background(KMColor.surface, in: RoundedRectangle(cornerRadius: KMRadius.lg))
-                .overlay(RoundedRectangle(cornerRadius: KMRadius.lg).stroke(KMColor.border, lineWidth: 1))
+                .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("レシートを撮る")
-            .accessibilityIdentifier("chooser.receipt")
+            .buttonStyle(KMButtonStyle(role: .text))
+            .accessibilityIdentifier("chooser.photo")
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: KMSpacing.space2) { income; transfer }
+            } else {
+                HStack(spacing: KMSpacing.space2) { income; transfer }
+            }
             if let aiQuota {
-                VStack(alignment: .leading, spacing: KMSpacing.space1) {
-                    Text(aiQuota.remainingText)
-                        .font(KMTypography.body(14, weight: .bold)).foregroundStyle(KMColor.text)
-                        .accessibilityIdentifier("chooser.aiRemaining")
-                    if let notice = aiQuota.limitNotice {
-                        Text(notice)
-                            .font(KMTypography.note).foregroundStyle(KMColor.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("chooser.aiLimitNotice")
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: KMSpacing.space2), GridItem(.flexible())], spacing: KMSpacing.space2) {
-                ForEach(KMEntryDestination.allCases.filter { $0 != .receipt && $0 != .payroll }, id: \.self) { destination in
-                    Button { choose(destination) } label: {
-                        HStack(spacing: KMSpacing.space3) {
-                            KMIcon(name: destination.icon, size: 22).foregroundStyle(KMColor.primary)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(destination.title).font(KMTypography.body(16, weight: .bold)).foregroundStyle(KMColor.text)
-                                Text(destination.hint).font(KMTypography.body(12)).foregroundStyle(KMColor.muted)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.horizontal, KMSpacing.space3)
-                        .padding(.vertical, KMSpacing.space2)
-                        .frame(maxWidth: .infinity, minHeight: 64)
-                        .background(KMColor.surface, in: RoundedRectangle(cornerRadius: KMRadius.lg))
-                        .overlay(RoundedRectangle(cornerRadius: KMRadius.lg).stroke(KMColor.border, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(destination.title)
-                    .accessibilityIdentifier("chooser." + destination.rawValue)
+                Text(aiQuota.remainingText)
+                    .font(KMTypography.note)
+                    .foregroundStyle(KMColor.muted)
+                    .accessibilityIdentifier("chooser.aiRemaining")
+                if let notice = aiQuota.limitNotice {
+                    Text(notice)
+                        .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("chooser.aiLimitNotice")
                 }
             }
-            // A plain row below the five entries: they keep their order, and receipt capture stays the primary action.
-            Button(action: openRecurring) {
-                HStack(spacing: KMSpacing.space3) {
-                    KMIcon(name: "repeat", size: 22).foregroundStyle(KMColor.primary)
-                    Text("定期登録").font(KMTypography.body(16, weight: .bold)).foregroundStyle(KMColor.text)
-                    Text("毎月の家賃など").font(KMTypography.body(12)).foregroundStyle(KMColor.muted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    KMIcon(name: "chevronRight").foregroundStyle(KMColor.muted)
-                }
-                .padding(.horizontal, KMSpacing.space3)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .background(KMColor.surface, in: RoundedRectangle(cornerRadius: KMRadius.lg))
-                .overlay(RoundedRectangle(cornerRadius: KMRadius.lg).stroke(KMColor.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("定期登録")
-            .accessibilityIdentifier("chooser.recurring")
-            Text("写真と入力内容はこの端末に保存します。読み取りは「AIで読み取る」を選んだ時だけ行います。")
-                .font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var income: some View { entry(.income, hint: KMEntryDestination.income.hint, compact: true) }
+    private var transfer: some View { entry(.transfer, hint: KMEntryDestination.transfer.hint, compact: true) }
+
+    private func entry(_ destination: KMEntryDestination, hint: String, primary: Bool = false, compact: Bool = false) -> some View {
+        Button { choose(destination) } label: {
+            HStack(spacing: primary ? KMSpacing.space4 : KMSpacing.space2) {
+                KMIcon(name: destination.icon, size: primary ? 28 : 20)
+                    .foregroundStyle(primary ? KMColor.onPrimary : KMColor.primary)
+                    .frame(width: primary ? 52 : 24, height: primary ? 52 : 24)
+                    .background(primary ? KMColor.primary : Color.clear, in: RoundedRectangle(cornerRadius: KMRadius.md))
+                VStack(alignment: .leading, spacing: KMSpacing.space1) {
+                    Text(destination.title)
+                        .font(KMTypography.body(primary ? 18 : 16, weight: .bold))
+                        .foregroundStyle(KMColor.text)
+                    Text(hint).font(KMTypography.note).foregroundStyle(KMColor.muted)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !compact { KMIcon(name: "chevronRight").foregroundStyle(KMColor.muted) }
+            }
+            .padding(primary ? KMSpacing.space4 : KMSpacing.space3)
+            .frame(maxWidth: .infinity, minHeight: primary ? 84 : compact ? 56 : 64)
+            .background(KMColor.surface, in: RoundedRectangle(cornerRadius: KMRadius.lg))
+            .overlay { RoundedRectangle(cornerRadius: KMRadius.lg).stroke(KMColor.border, lineWidth: 1).allowsHitTesting(false) }
+            .contentShape(RoundedRectangle(cornerRadius: KMRadius.lg))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(destination.title)
+        .accessibilityIdentifier("chooser." + destination.rawValue)
     }
 }

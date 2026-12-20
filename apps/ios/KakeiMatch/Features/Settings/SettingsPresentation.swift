@@ -21,6 +21,9 @@ struct KMSettingsRow: Identifiable, Equatable {
         case receiptMasking
         case appInfo
         case copySupportId
+        case advanced
+        case photoPrivacy
+        case moneyForward
     }
 
     let id: String
@@ -28,6 +31,7 @@ struct KMSettingsRow: Identifiable, Equatable {
     var value: String? = nil
     var isDestructive = false
     var destination: Destination = .unimplemented
+    var detail: String? = nil
 }
 
 struct KMSettingsSection: Identifiable, Equatable {
@@ -124,6 +128,44 @@ enum KMSettingsPresentation {
                       ))
     }
 #endif
+
+    /// iOS family redesign. The older section builder remains the source of dynamic row
+    /// values and gives the dedicated reading screen its unchanged privacy and usage controls.
+    static func familySections(from baseline: [KMSettingsSection], advanced: Bool) -> [KMSettingsSection] {
+        let all = baseline.flatMap(\.rows)
+        func rows(_ destinations: [KMSettingsRow.Destination]) -> [KMSettingsRow] {
+            destinations.compactMap { destination in all.first { $0.destination == destination } }
+        }
+
+        if !advanced {
+            let accounts = KMSettingsRow(id: "settings.accounts", title: "支払元（カード・口座）",
+                destination: .accounts, detail: "口座の残高もここで見ます")
+            let budget = KMSettingsRow(id: "settings.budget", title: "予算", destination: .budget)
+            let recurring = KMSettingsRow(id: "settings.recurring", title: "定期登録",
+                destination: .recurring, detail: "毎月の家賃など")
+            let info = KMSettingsRow(id: "settings.appInfo", title: "バージョン・お問い合わせ", destination: .appInfo)
+            return [
+                .init(title: "いつもの設定", rows: [budget, recurring] + rows([.categories]) + [accounts]),
+                .init(title: "データを守る", rows: rows([.backup])),
+                .init(title: "アプリ", rows: rows([.theme]) + [info]),
+                .init(title: "", rows: [.init(id: "settings.advanced", title: "詳しい設定（家族の管理用）", destination: .advanced)]),
+            ]
+        }
+
+        let reading = KMSettingsRow(id: "settings.photoPrivacy", title: "写真の読み取り",
+            destination: .photoPrivacy, detail: "使った回数・レシートの個人情報を隠す")
+        let migration = KMSettingsRow(id: "settings.moneyforward", title: "マネーフォワードから移行", destination: .moneyForward)
+        let common = [reading] + rows([.reconciliationAutoMatch, .categoryRules]) + [migration] + rows([.copySupportId])
+#if KM_PERSONAL
+        let result = [KMSettingsSection(title: "", rows: common + rows([.relay, .museExport]))]
+        if let analytics = baseline.first(where: { $0.rows.contains { $0.destination == .reconciliationAnalytics } }) {
+            return result + [analytics]
+        }
+        return result
+#else
+        return [KMSettingsSection(title: "", rows: common)]
+#endif
+    }
 
     private static func buildSections(theme: KMThemePreference, aiUsageValue: String?,
                                       reconciliationAutoMatchValue: String,

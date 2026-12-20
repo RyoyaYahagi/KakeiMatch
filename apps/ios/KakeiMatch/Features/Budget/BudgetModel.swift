@@ -9,6 +9,7 @@ final class KMBudgetModel {
     private(set) var month: KMYearMonth
     private(set) var isLoading = true
     private(set) var isSaving = false
+    @ObservationIgnored private var loadToken = UUID()
     var mode: Mode
     var error: String?
     var saved = false
@@ -17,15 +18,28 @@ final class KMBudgetModel {
     init(month: KMYearMonth, mode: Mode) { self.month = month; self.mode = mode }
 
     func load(_ repositories: KMRepositories?) async {
-        guard let repositories else { error = "予算を読み込めませんでした。アプリを開き直してください。"; isLoading = false; return }
+        let token = UUID()
+        loadToken = token
+        let requestedMonth = month
+        isLoading = true
+        defer { if loadToken == token { isLoading = false } }
+        guard let repositories else { error = "予算を読み込めませんでした。アプリを開き直してください。"; return }
         do {
-            settings = try await repositories.budgets.budgetSettings()
-            summary = try await repositories.budgets.budgetSummary(month: month)
-            defaultPlan = try KMMonthlyBudgetService.defaultPlan(settings: settings!)
+            let loadedSettings = try await repositories.budgets.budgetSettings()
+            let loadedSummary = try await repositories.budgets.budgetSummary(month: requestedMonth)
+            let loadedPlan = try KMMonthlyBudgetService.defaultPlan(settings: loadedSettings)
+            guard loadToken == token, requestedMonth == month, !Task.isCancelled else { return }
+            settings = loadedSettings
+            summary = loadedSummary
+            defaultPlan = loadedPlan
             error = nil
-        } catch { self.error = "予算を読み込めませんでした。\(error.localizedDescription)" }
-        isLoading = false
+        } catch {
+            guard loadToken == token, !Task.isCancelled else { return }
+            self.error = "予算を読み込めませんでした。\(error.localizedDescription)"
+        }
     }
+
+    func alignInitialMonth(_ value: KMYearMonth) { month = value }
 
     func selectMode(_ mode: Mode, repositories: KMRepositories?) async {
         self.mode = mode; saved = false; error = nil
@@ -38,7 +52,9 @@ final class KMBudgetModel {
     }
 
     func save(total: String, breakdown: Bool, allocations: [String: String], repositories: KMRepositories?) async {
-        guard let repositories, let settings, let summary else { error = "予算を保存できませんでした。アプリを開き直してください。"; return }
+        guard !isSaving, !isLoading, let repositories, let settings, let summary, summary.yearMonth == month else {
+            error = "予算を保存できませんでした。画面を開き直してもう一度お試しください。"; return
+        }
         isSaving = true; error = nil; saved = false
         do {
             let totalYen = try KMBudgetPresentation.parseYen(total, label: "全体予算")
@@ -66,7 +82,7 @@ final class KMBudgetModel {
     }
 
     func reset(repositories: KMRepositories?) async {
-        guard let repositories, let settings, let summary else { return }
+        guard !isSaving, !isLoading, let repositories, let settings, let summary, summary.yearMonth == month else { return }
         isSaving = true; error = nil; saved = false
         do {
             let updated: KMMonthlyBudgetSettings

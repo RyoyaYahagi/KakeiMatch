@@ -234,3 +234,47 @@ enum KMHomeCategoryRecordsBuilder {
         return KMHomeCategoryRecords(rows: sorted, totalYen: totalYen)
     }
 }
+
+
+/// The read-only income drilldown groups all income for the selected month, not only the
+/// home preview. Off-budget and transfers follow the home total's rules.
+struct KMHomeIncomeCategory: Equatable, Identifiable, Sendable {
+    var id: String { categoryID.map { "category:" + $0 } ?? "uncategorized" }
+    let categoryID: String?
+    let name: String
+    let amountYen: Int
+
+    static func make(
+        transactions: [KMTransaction], categories: [KMCategory],
+        offbudgetAccountIDs: Set<String>, month: KMYearMonth
+    ) throws -> [Self] {
+        let names = Dictionary(categories.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var amounts: [String?: Int] = [:]
+        func add(_ amount: Int, categoryID: String?) throws {
+            amounts[categoryID] = try KMYen.add(amounts[categoryID] ?? 0, amount)
+        }
+        for tx in transactions where tx.kind == .income && tx.amountYen > 0
+            && tx.date.yearMonth == month && !offbudgetAccountIDs.contains(tx.accountId) {
+            if let splits = tx.splits, !splits.isEmpty {
+                let total = try splits.reduce(0) { try KMYen.add($0, $1.amountYen) }
+                guard total == tx.amountYen else {
+                    throw KMDataError.invalidData("分割された収入の合計が一致しません。")
+                }
+                for part in splits {
+                    try add(part.amountYen, categoryID: part.categoryId)
+                }
+            } else {
+                guard tx.isSplit != true else { throw KMDataError.invalidData("分割された収入の品目がありません。") }
+                try add(tx.amountYen, categoryID: tx.categoryId)
+            }
+        }
+        return amounts.compactMap { id, amount in
+            guard amount != 0 else { return nil }
+            return Self(categoryID: id, name: id.map { names[$0] ?? "カテゴリ名不明" } ?? "未分類", amountYen: amount)
+        }.sorted {
+            if $0.amountYen != $1.amountYen { return $0.amountYen > $1.amountYen }
+            if $0.name != $1.name { return $0.name.localizedCompare($1.name) == .orderedAscending }
+            return $0.id < $1.id
+        }
+    }
+}

@@ -4,7 +4,9 @@ import UserNotifications
 
 @main
 struct KakeiMatchApp: App {
+#if KM_PERSONAL
     @UIApplicationDelegateAdaptor(KMRelayAppDelegate.self) private var relayAppDelegate
+#endif
     private let repositories: Result<KMRepositories, Error>
 
     init() { repositories = Result { try KMFixtureLoader.launch() } }
@@ -81,6 +83,7 @@ private struct KMRootView: View {
     var body: some View {
         AppShell()
             .environment(\.repositories, repositories)
+#if KM_PERSONAL
             .onOpenURL { url in
                 Task {
                     await KMRelayApprovalCoordinator.shared.handleDeepLink(url, repositories: repositories)
@@ -92,5 +95,6 @@ private struct KMRootView: View {
                     await KMRelayApprovalCoordinator.shared.handleDeepLink(url, repositories: repositories)
                 }
             }
+#endif
     }
 }

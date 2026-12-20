@@ -172,10 +172,14 @@ final class AddButtonHitAreaTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.otherElements["home.screen"].waitForExistence(timeout: 10))
         app.buttons["settings-tab"].tap()
-        XCTAssertTrue(app.buttons["settings.backup"].waitForExistence(timeout: 10))
-        app.buttons["settings.backup"].tap()
-        XCTAssertTrue(app.buttons["settings.moneyforward"].waitForExistence(timeout: 10))
-        app.buttons["settings.moneyforward"].tap()
+        let advanced = app.buttons["settings.advanced"]
+        for _ in 0..<6 where !advanced.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(advanced.isHittable)
+        advanced.tap()
+        let migration = app.buttons["settings.moneyforward"]
+        for _ in 0..<6 where !migration.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(migration.isHittable)
+        migration.tap()
         XCTAssertTrue(app.staticTexts["moneyforward.title"].waitForExistence(timeout: 10))
         capture(app, "add-hit-area-moneyforward")
         assertTopTileTap(app)

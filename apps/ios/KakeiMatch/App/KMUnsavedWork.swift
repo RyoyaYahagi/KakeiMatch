@@ -6,11 +6,13 @@ enum KMLeaveBlocker: Equatable {
     case entryDraft
     /// 記録詳細で編集した内容が保存されていない。
     case recordEdit
+    case budgetDraft
 
     var title: String {
         switch self {
         case .entryDraft: "入力した内容は消えます。破棄しますか？"
         case .recordEdit: "変更が保存されていません"
+        case .budgetDraft: "予算の入力を破棄しますか？"
         }
     }
 
@@ -18,6 +20,7 @@ enum KMLeaveBlocker: Equatable {
         switch self {
         case .entryDraft: "まだ登録していません。破棄すると元に戻せません。"
         case .recordEdit: "保存せずに戻ると、編集した内容は消えます。"
+        case .budgetDraft: "入力を破棄しても、保存済みの予算は変わりません。"
         }
     }
 }
@@ -36,6 +39,7 @@ final class KMUnsavedWork {
         let save: @MainActor () async -> Bool
     }
     private var recordEdit: RecordEditHooks?
+    private var budgetEdit: (id: UUID, isDirty: @MainActor () -> Bool)?
 
     /// 入力画面が現れるたびに、その画面のモデルを指す判定で上書きする。
     /// 画面ごと（destination ごと）に持つので、判定を登録しない画面（レシート）に前の画面の判定が混ざらない。
@@ -47,6 +51,14 @@ final class KMUnsavedWork {
         recordEdit = RecordEditHooks(isDirty: isDirty, save: save)
     }
 
+    func registerBudgetEdit(id: UUID, isDirty: @escaping @MainActor () -> Bool) {
+        budgetEdit = (id, isDirty)
+    }
+
+    func unregisterBudgetEdit(id: UUID) {
+        if budgetEdit?.id == id { budgetEdit = nil }
+    }
+
     func hasUnsavedEntry(_ entry: KMEntryDestination?) -> Bool {
         guard let entry else { return false }
         return entryChecks[entry]?() == true
@@ -54,9 +66,10 @@ final class KMUnsavedWork {
 
     /// `entry` は現在開いている入力画面。`recordsVisible` は記録タブの詳細が実際に画面にあって、
     /// かつこの操作でそこから離れるとき。どちらも呼び出し側が現在の画面状態から決める。
-    func blocker(entry: KMEntryDestination?, recordsVisible: Bool) -> KMLeaveBlocker? {
+    func blocker(entry: KMEntryDestination?, recordsVisible: Bool, settingsVisible: Bool = false) -> KMLeaveBlocker? {
         if hasUnsavedEntry(entry) { return .entryDraft }
         if recordsVisible, recordEdit?.isDirty() == true { return .recordEdit }
+        if settingsVisible, budgetEdit?.isDirty() == true { return .budgetDraft }
         return nil
     }
 

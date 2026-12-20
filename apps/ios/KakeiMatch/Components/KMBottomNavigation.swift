@@ -11,7 +11,7 @@ struct KMBottomNavigationBoundsKey: PreferenceKey {
 enum KMTab: String, CaseIterable {
     case home, records, reconciliation, settings
     var label: String {
-        switch self { case .home: "ホーム"; case .records: "記録"; case .reconciliation: "照合"; case .settings: "設定" }
+        switch self { case .home: "ホーム"; case .records: "記録"; case .reconciliation: "確認"; case .settings: "設定" }
     }
     var icon: String { rawValue }
     /// The PWA uses DOM ids, not data-testid, on these buttons.
@@ -99,7 +99,7 @@ struct KMBottomNavigation: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(tab == .reconciliation && reviewCount > 0 ? "照合（確認が必要 \(reviewCount)件）" : tab.label)
+        .accessibilityLabel(tab == .reconciliation && reviewCount > 0 ? "確認（確認が必要 \(reviewCount)件）" : tab.label)
         .accessibilityAddTraits(selection == tab ? .isSelected : [])
         .accessibilityIdentifier(tab.identifier)
     }

@@ -23,18 +23,29 @@ final class ReconciliationFlowTests: XCTestCase {
         }
         button.tap()
     }
+    @MainActor private func openOperations(_ app: XCUIApplication) {
+        tap("reconciliation.operations", app: app)
+        XCTAssertTrue(app.descendants(matching: .any)["reconciliation.operations.screen"].waitForExistence(timeout: 5))
+    }
+    @MainActor private func returnFromOperations(_ app: XCUIApplication) {
+        bringIntoView(app.buttons["reconciliation.subpageBack"], app: app)
+        tap("reconciliation.subpageBack", app: app)
+    }
     @MainActor func testManualMatchHistoryAndConfirmedUndo() {
         continueAfterFailure = false
         let app = launch("light")
         XCTAssertTrue(app.buttons["review-statement-fixture-statement-0"].waitForExistence(timeout: 10))
+        openOperations(app)
         XCTAssertTrue(app.buttons["reconciliation.count.要確認"].label.contains("1件"))
         XCTAssertTrue(app.buttons["reconciliation.count.記録なし"].label.contains("2件"))
         XCTAssertTrue(app.buttons["reconciliation.count.一致"].label.contains("4件"))
+        returnFromOperations(app)
         capture(app, "needs-review-light")
         tap("review-statement-fixture-statement-0", app: app)
         XCTAssertTrue(app.staticTexts["金額が¥20違います"].exists || app.staticTexts["△ 金額が¥20違います"].exists)
         capture(app, "comparison-light")
         tap("reconciliation.confirmMatch.fixture-statement-0.actual:fixture-transaction-000", app: app)
+        openOperations(app)
         XCTAssertTrue(app.buttons["reconciliation.count.一致"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["reconciliation.count.一致"].label, "一致 5件")
         tap("reconciliation-matched", app: app)
@@ -46,6 +57,7 @@ final class ReconciliationFlowTests: XCTestCase {
         app.alerts.buttons["一致を取り消す"].tap()
         // Return to the top without depending on the scroll position retained by the shell.
         app.buttons["home-tab"].tap(); app.buttons["reconciliation-tab"].tap()
+        openOperations(app)
         XCTAssertTrue(app.buttons["reconciliation.count.要確認"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["reconciliation.count.要確認"].label, "要確認 1件")
         XCTAssertEqual(app.buttons["reconciliation.count.一致"].label, "一致 4件")
@@ -64,17 +76,20 @@ final class ReconciliationFlowTests: XCTestCase {
 
     @MainActor private func checkReferenceStatesAndEmptyImporter(appearance: String) {
         let app = launch(appearance)
+        if appearance == "dark" { capture(app, "needs-review-dark") }
+        openOperations(app)
         XCTAssertTrue(app.buttons["reconciliation.runAgain"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["reconciliation-matched"].waitForExistence(timeout: 10))
-        if appearance == "dark" { capture(app, "needs-review-dark") }
         tap("reconciliation-matched", app: app)
         capture(app, "matched-" + appearance)
         app.terminate()
         let empty = launch(appearance, fixture: "empty")
-        XCTAssertTrue(empty.staticTexts["明細を取り込んでから照合してください。"].waitForExistence(timeout: 5))
+        XCTAssertTrue(empty.staticTexts["reconciliation.empty"].waitForExistence(timeout: 5))
         XCTAssertFalse(empty.buttons["reconciliation.runAgain"].exists)
-        XCTAssertTrue(empty.buttons["statement-file"].waitForExistence(timeout: 10))
+        XCTAssertTrue(empty.buttons["reconciliation.importCsvButton"].isHittable)
         capture(empty, "empty-" + appearance)
+        tap("reconciliation.importCsvButton", app: empty)
+        XCTAssertTrue(empty.buttons["statement-file"].waitForExistence(timeout: 10))
         tap("reconciliation.importButton", app: empty)
         XCTAssertTrue(empty.staticTexts["CSVファイルを選択してください。"].waitForExistence(timeout: 5))
         tap("statement-provider", app: empty)
@@ -87,18 +102,24 @@ final class ReconciliationFlowTests: XCTestCase {
     @MainActor func testCountsNavigateToHistoryAndPending() {
         continueAfterFailure = false
         let app = launch("light")
+        openOperations(app)
         XCTAssertTrue(app.buttons["reconciliation.count.一致"].waitForExistence(timeout: 10))
         let history = app.buttons["reconciliation-matched"]
         let initialHistoryY = history.frame.minY
         app.buttons["reconciliation.count.一致"].tap()
         XCTAssertEqual(history.value as? String, "展開中")
-        // Short pages stop at the maximum scroll offset, just like scrollIntoView in PWA.
-        XCTAssertLessThan(history.frame.minY, initialHistoryY - 100)
+        // 「一致」を押したとき、既に見えているか、見えていない場合は実際にそこへ送られる。
+        XCTAssertTrue(history.isHittable)
+        if initialHistoryY > app.windows.firstMatch.frame.maxY {
+            XCTAssertLessThan(history.frame.minY, initialHistoryY - 100)
+        }
         for _ in 0..<3 { app.swipeDown() }
         let pending = app.buttons["review-statement-fixture-statement-0"]
-        let initialPendingY = pending.frame.minY
-        app.buttons["reconciliation.count.要確認"].tap()
-        XCTAssertLessThan(pending.frame.minY, initialPendingY - 100)
+        XCTAssertFalse(pending.exists, "明細のサブページへ受け箱の行を重複表示しない")
+        tap("reconciliation.count.要確認", app: app)
+        XCTAssertTrue(pending.waitForExistence(timeout: 5))
+        XCTAssertTrue(pending.isHittable, "要確認の件数から受け箱の該当行に戻る")
+        XCTAssertFalse(app.descendants(matching: .any)["reconciliation.operations.screen"].exists)
         app.terminate()
     }
     @MainActor func testSuspectedRequiresConfirmationAndCanBeCleared() {
@@ -108,10 +129,12 @@ final class ReconciliationFlowTests: XCTestCase {
         tap("reconciliation.unmatched.no.fixture-statement-2", app: app)
         XCTAssertTrue(app.alerts["不正利用？"].waitForExistence(timeout: 5))
         app.alerts.buttons["不正利用？"].tap()
+        openOperations(app)
         tap("reconciliation-suspected", app: app)
         tap("review-statement-fixture-statement-2", app: app)
         tap("自分の利用だった", app: app)
         app.buttons["home-tab"].tap(); app.buttons["reconciliation-tab"].tap()
+        openOperations(app)
         XCTAssertTrue(app.buttons["reconciliation.count.不正利用？"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["reconciliation.count.不正利用？"].label, "不正利用？ 0件")
         XCTAssertEqual(app.buttons["reconciliation.count.記録なし"].label, "記録なし 2件")
@@ -140,6 +163,7 @@ final class ReconciliationFlowTests: XCTestCase {
         tap("entry.categorySheet", app: app)
         tap("entry.category.fixture-category-0", app: app)
         tap("entry.saveButton", app: app)
+        openOperations(app)
         XCTAssertTrue(app.buttons["reconciliation.count.一致"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.buttons["reconciliation.count.一致"].label, "一致 5件")
         XCTAssertEqual(app.buttons["reconciliation.count.記録なし"].label, "記録なし 1件")
@@ -180,6 +204,7 @@ final class ReconciliationFlowTests: XCTestCase {
     @MainActor func testHistoryDefaultsToMonthAndOpensOnlyTheFirstGroup() {
         continueAfterFailure = false
         let app = launch("light", fixture: "reconciliation-history", extraArguments: defaultGrouping)
+        openOperations(app)
         let control = app.segmentedControls["reconciliation.history.grouping"]
         XCTAssertTrue(control.waitForExistence(timeout: 10))
         XCTAssertTrue(control.buttons["月ごと"].isSelected, "既定は月ごと")
@@ -205,6 +230,7 @@ final class ReconciliationFlowTests: XCTestCase {
     @MainActor func testHistoryGroupingSwitchResetsTheOpenGroups() {
         continueAfterFailure = false
         let app = launch("light", fixture: "reconciliation-history")
+        openOperations(app)
         chooseGrouping("月ごと", app: app)  // 前の実行で保存された選択に左右されない
         tap("reconciliation-matched", app: app)
         XCTAssertEqual(groupHeader(app, "matched", "month.2026-10").value as? String, "展開中")
@@ -231,6 +257,9 @@ final class ReconciliationFlowTests: XCTestCase {
     @MainActor func testImportSummaryIsGoneFromTheReconciliationScreen() {
         continueAfterFailure = false
         let app = launch("light")
+        XCTAssertTrue(app.buttons["reconciliation.operations"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["reconciliation.importCsvButton"].exists, "件数ありの受け箱に取り込みフォームを重ねない")
+        openOperations(app)
         // The screen has loaded: the fixture has seven statements from one import, which used to produce the block.
         XCTAssertTrue(app.buttons["reconciliation.count.一致"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["reconciliation.importCsvButton"].exists)
@@ -247,6 +276,7 @@ final class ReconciliationFlowTests: XCTestCase {
     @MainActor func testMatchedCountTileOpensTheFirstGroup() {
         continueAfterFailure = false
         let app = launch("light", fixture: "reconciliation-history", extraArguments: defaultGrouping)
+        openOperations(app)
         XCTAssertTrue(app.buttons["reconciliation.count.一致"].waitForExistence(timeout: 10))
         app.buttons["reconciliation.count.一致"].tap()
         XCTAssertEqual(app.buttons["reconciliation-matched"].value as? String, "展開中")
@@ -258,6 +288,8 @@ final class ReconciliationFlowTests: XCTestCase {
     @MainActor func testAnalyticsSectionIsAbsentFromReconciliationTab() {
         continueAfterFailure = false
         let app = launch("light")
+        XCTAssertFalse(app.descendants(matching: .any)["reconciliation.analytics"].exists)
+        openOperations(app)
         XCTAssertTrue(app.buttons["reconciliation.runAgain"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.descendants(matching: .any)["reconciliation.analytics"].exists)
         app.terminate()

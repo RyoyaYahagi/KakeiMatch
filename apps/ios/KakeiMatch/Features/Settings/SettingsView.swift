@@ -3,6 +3,8 @@ import UIKit
 
 private enum KMSettingsPage: Equatable {
     case root
+    case advanced
+    case photoPrivacy
     case theme
     case budget
     case recurring
@@ -30,12 +32,14 @@ struct SettingsView: View {
     var onBackupBack: () -> Void = {}
     var onRecurringBack: () -> Void = {}
     var onOpenMoneyForward: () -> Void = {}
+    var onOpenBudgetCategory: ((KMYearMonth, String) -> Void)? = nil
     var onDataRestored: () -> Void = {}
     @Environment(\.repositories) private var repositories
     @State private var model = KMSettingsModel()
     @State private var auth = KMNativeAuthModel()
     @State private var page = KMSettingsPage.root
     @State private var supportIdCopied = false
+    @State private var confirmsDisablingMasking = false
 #if KM_PERSONAL
     @AppStorage(KMReconciliationAnalysisRecording.defaultsKey) private var recordsReconciliationAnalysis = true
 #endif
@@ -45,6 +49,7 @@ struct SettingsView: View {
          onBackupBack: @escaping () -> Void = {},
          onRecurringBack: @escaping () -> Void = {},
          onOpenMoneyForward: @escaping () -> Void = {},
+         onOpenBudgetCategory: ((KMYearMonth, String) -> Void)? = nil,
          onDataRestored: @escaping () -> Void = {}) {
         self.initialBudgetMonth = initialBudgetMonth
         self.initialAccounts = initialAccounts
@@ -55,6 +60,7 @@ struct SettingsView: View {
         self.onBackupBack = onBackupBack
         self.onRecurringBack = onRecurringBack
         self.onOpenMoneyForward = onOpenMoneyForward
+        self.onOpenBudgetCategory = onOpenBudgetCategory
         self.onDataRestored = onDataRestored
         let initialPage: KMSettingsPage = initialAccounts ? .accounts
             : initialBackup ? .backup
@@ -67,24 +73,32 @@ struct SettingsView: View {
         Group {
             switch page {
             case .root: settingsRoot
+            case .advanced: advancedSettings
+            case .photoPrivacy: photoPrivacySettings
             case .theme: themePage
             case .reconciliationAutoMatch: reconciliationAutoMatchPage
             case .appInfo: KMAppInformationView(onBack: { page = .root })
-            case .budget: KMBudgetView(initialMonth: initialBudgetMonth, onBack: { page = .root; onBudgetBack() })
+            case .budget: KMBudgetView(initialMonth: initialBudgetMonth,
+                onBack: { page = .root; onBudgetBack() }, onOpenCategorySearch: onOpenBudgetCategory)
             case .recurring: KMRecurringView(onBack: { page = .root; onRecurringBack() })
-            case .categoryRules: KMMasterManagementView(initialPage: .rules, onBack: { page = .root })
+            case .categoryRules: KMMasterManagementView(initialPage: .rules, onBack: { page = .advanced })
             case .categories: KMMasterManagementView(initialPage: .categories, onBack: { page = .root })
             case .accounts: KMMasterManagementView(initialPage: .accounts, onBack: { page = .root; onAccountsBack() })
             case .backup: KMBackupView(onBack: { page = .root; onBackupBack() }, onDataRestored: {
                 Task { await model.load(repositories) }
                 onDataRestored()
-            }, onOpenMoneyForward: onOpenMoneyForward)
-            case .relay: KMRelayHubView(onBack: { page = .root })
+            })
+            case .relay:
 #if KM_PERSONAL
-            case .museExport: KMMuseExportView(now: museExportNow, onBack: { page = .root })
-            case .reconciliationAnalytics: KMReconciliationAnalyticsView(onBack: { page = .root })
+                KMRelayHubView(onBack: { page = .advanced })
+#else
+                EmptyView()
 #endif
-            case .ai: KMNativeAuthView(model: auth, onBack: { page = .root })
+#if KM_PERSONAL
+            case .museExport: KMMuseExportView(now: museExportNow, onBack: { page = .advanced })
+            case .reconciliationAnalytics: KMReconciliationAnalyticsView(onBack: { page = .advanced })
+#endif
+            case .ai: KMNativeAuthView(model: auth, onBack: { page = .photoPrivacy })
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -93,7 +107,7 @@ struct SettingsView: View {
             await auth.refresh()
         }
         .onChange(of: page) { _, value in
-            guard value == .root else { return }
+            guard value == .root || value == .advanced || value == .photoPrivacy else { return }
             supportIdCopied = false
             Task { await auth.refresh() }
         }
@@ -112,50 +126,101 @@ struct SettingsView: View {
     }
 #endif
 
+    private var baselineSections: [KMSettingsSection] {
+        let autoMatch = KMSettingsPresentation.reconciliationAutoMatchValue(
+            requireSamePaymentSource: model.settings.requireSamePaymentSourceForAutoMatch)
+#if KM_PERSONAL
+        let relayStatus: String = {
+            if !KMRelayConfigurationStore.shared.isPaired { return "未設定" }
+            if KMRelayPermissionStore.shared.killSwitchEnabled { return "一時停止" }
+            return KMRelayPermissionStore.shared.consentEnabled ? "有効" : "未同意"
+        }()
+        return KMSettingsPresentation.sections(theme: model.settings.theme, aiUsageValue: auth.settingsRowValue,
+            reconciliationAutoMatchValue: autoMatch, supportId: auth.supportId, relayStatusValue: relayStatus,
+            reconciliationAnalyticsRecording: recordsReconciliationAnalysis)
+#else
+        return KMSettingsPresentation.sections(theme: model.settings.theme, aiUsageValue: auth.settingsRowValue,
+            reconciliationAutoMatchValue: autoMatch, supportId: auth.supportId)
+#endif
+    }
+
     private var settingsRoot: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("設定")
                 .font(KMTypography.body(22, weight: .black))
                 .foregroundStyle(KMColor.text)
-                .padding(.top, KMSpacing.space2)
-                .padding(.bottom, KMSpacing.space2)
+                .padding(.vertical, KMSpacing.space2)
                 .accessibilityAddTraits(.isHeader)
+            settingsSections(KMSettingsPresentation.familySections(from: baselineSections, advanced: false))
+            Text(KMSettingsPresentation.settingsFooter)
+                .font(KMTypography.note)
+                .foregroundStyle(KMColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, KMSpacing.space1)
+                .padding(.vertical, KMSpacing.space4)
+                .accessibilityIdentifier("settings.footer")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.screen")
+    }
 
-            let relayStatus: String = {
-                if !KMRelayConfigurationStore.shared.isPaired { return "未設定" }
-                if KMRelayPermissionStore.shared.killSwitchEnabled { return "一時停止" }
-                return KMRelayPermissionStore.shared.consentEnabled ? "有効" : "未同意"
-            }()
-#if KM_PERSONAL
-            let sections = KMSettingsPresentation.sections(
-                theme: model.settings.theme,
-                aiUsageValue: auth.settingsRowValue,
-                reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(
-                    requireSamePaymentSource: model.settings.requireSamePaymentSourceForAutoMatch),
-                supportId: auth.supportId,
-                relayStatusValue: relayStatus,
-                reconciliationAnalyticsRecording: recordsReconciliationAnalysis
-            )
-#else
-            let sections = KMSettingsPresentation.sections(
-                theme: model.settings.theme,
-                aiUsageValue: auth.settingsRowValue,
-                reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(
-                    requireSamePaymentSource: model.settings.requireSamePaymentSourceForAutoMatch),
-                supportId: auth.supportId,
-                relayStatusValue: relayStatus
-            )
-#endif
+    private var advancedSettings: some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space2) {
+            familySettingsBack("詳しい設定", to: .root)
+            Text("家族が管理するときに使います。ふだんは開かなくて大丈夫です。")
+                .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            settingsSections(KMSettingsPresentation.familySections(from: baselineSections, advanced: true))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.advanced.screen")
+    }
+
+    private var photoPrivacySettings: some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space2) {
+            familySettingsBack("写真の読み取り", to: .advanced)
+            settingsSections(baselineSections.filter { $0.title == "写真の読み取り" }.map {
+                KMSettingsSection(title: "", rows: $0.rows, footer: $0.footer)
+            })
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.photoPrivacy.screen")
+        .alert("レシートのマスキングをオフにしますか？", isPresented: $confirmsDisablingMasking) {
+            Button("オフにする", role: .destructive) { Task { await model.setReceiptMaskingEnabled(false) } }
+            Button("キャンセル", role: .cancel) {}
+        } message: { Text(KMSettingsPresentation.receiptMaskingFooter) }
+    }
+
+    private func familySettingsBack(_ title: String, to destination: KMSettingsPage) -> some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space2) {
+            Button { page = destination } label: {
+                HStack(spacing: KMSpacing.space1) {
+                    KMIcon(name: "chevronLeft", size: 18)
+                    Text(destination == .root ? "設定へ戻る" : "詳しい設定へ戻る")
+                }
+            }
+            .buttonStyle(KMButtonStyle(role: .text))
+            .accessibilityIdentifier("settings.back")
+            Text(title).font(KMTypography.body(22, weight: .black))
+                .foregroundStyle(KMColor.text).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier(destination == .root ? "settings.advanced.title" : "settings.photoPrivacy.title")
+        }
+    }
+
+    private func settingsSections(_ sections: [KMSettingsSection]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(sections) { section in
-                Text(section.title)
-                    .font(KMTypography.body(13, weight: .bold))
-                    .foregroundStyle(KMColor.muted)
-                    .padding(.horizontal, KMSpacing.space1)
-                    .padding(.top, KMSpacing.space5)
-                    .padding(.bottom, KMSpacing.space2)
-                    .accessibilityAddTraits(.isHeader)
+                if !section.title.isEmpty {
+                    Text(section.title)
+                        .font(KMTypography.body(13, weight: .bold))
+                        .foregroundStyle(KMColor.muted)
+                        .padding(.horizontal, KMSpacing.space1)
+                        .padding(.top, KMSpacing.space5)
+                        .padding(.bottom, KMSpacing.space2)
+                        .accessibilityAddTraits(.isHeader)
+                }
 
-                if section.title == "データ",
+                if section.rows.contains(where: { $0.destination == .backup }),
                    KMSettingsPresentation.shouldRemindBackup(lastExportAt: model.settings.lastExportAt, now: Date()) {
                     Text(KMSettingsPresentation.backupReminder)
                         .font(KMTypography.body(14))
@@ -197,16 +262,7 @@ struct SettingsView: View {
                 }
             }
 
-            Text(KMSettingsPresentation.settingsFooter)
-                .font(KMTypography.note)
-                .foregroundStyle(KMColor.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, KMSpacing.space1)
-                .padding(.vertical, KMSpacing.space4)
-                .accessibilityIdentifier("settings.footer")
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings.screen")
     }
 
     @ViewBuilder
@@ -214,7 +270,10 @@ struct SettingsView: View {
         if row.destination == .receiptMasking {
             Toggle(isOn: Binding(
                 get: { model.settings.receiptMaskingEnabled },
-                set: { enabled in Task { await model.setReceiptMaskingEnabled(enabled) } }
+                set: { enabled in
+                    if enabled { Task { await model.setReceiptMaskingEnabled(true) } }
+                    else if model.settings.receiptMaskingEnabled { confirmsDisablingMasking = true }
+                }
             )) {
                 Text(row.title)
                     .font(KMTypography.text)
@@ -263,13 +322,21 @@ struct SettingsView: View {
             case .categories: page = .categories
             case .accounts: page = .accounts
             case .backup: page = .backup
-            case .relay: page = .relay
+            case .relay:
+#if KM_PERSONAL
+                page = .relay
+#else
+                break
+#endif
 #if KM_PERSONAL
             case .museExport: page = .museExport
             case .reconciliationAnalyticsRecording: break
             case .reconciliationAnalytics: page = .reconciliationAnalytics
 #endif
             case .ai: page = .ai
+            case .advanced: page = .advanced
+            case .photoPrivacy: page = .photoPrivacy
+            case .moneyForward: onOpenMoneyForward()
             case .receiptMasking: break
             case .appInfo: page = .appInfo
             case .copySupportId:
@@ -283,11 +350,17 @@ struct SettingsView: View {
             if row.destination == .copySupportId, let value = row.value {
                 VStack(alignment: .leading, spacing: KMSpacing.space1) {
                     HStack(spacing: KMSpacing.space2) {
-                        Text(row.title)
-                            .font(KMTypography.text)
-                            .foregroundStyle(KMColor.text)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: KMSpacing.space1) {
+                            Text(row.title)
+                                .font(KMTypography.text)
+                                .foregroundStyle(KMColor.text)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let detail = row.detail {
+                                Text(detail).font(KMTypography.note).foregroundStyle(KMColor.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                         Spacer(minLength: KMSpacing.space2)
                         Text(supportIdCopied ? "コピーしました" : "コピー")
                             .font(KMTypography.body(14, weight: .medium))
@@ -335,7 +408,7 @@ struct SettingsView: View {
 
     private var themePage: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
-            backButton
+            settingsBackButton(to: .root)
             Text("外観")
                 .font(KMTypography.heading)
                 .foregroundStyle(KMColor.text)
@@ -383,7 +456,7 @@ struct SettingsView: View {
 
     private var reconciliationAutoMatchPage: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
-            backButton
+            settingsBackButton(to: .advanced)
             Text("照合の自動一致")
                 .font(KMTypography.heading)
                 .foregroundStyle(KMColor.text)
@@ -415,16 +488,16 @@ struct SettingsView: View {
         }
     }
 
-    private var backButton: some View {
-        Button { page = .root } label: {
+    private func settingsBackButton(to destination: KMSettingsPage) -> some View {
+        Button { page = destination } label: {
             HStack(spacing: 2) {
                 KMIcon(name: "chevronLeft", size: 20)
-                Text("設定")
+                Text(destination == .root ? "設定" : "詳しい設定")
             }
             .frame(minHeight: KMLayout.minimumHit)
         }
         .buttonStyle(KMButtonStyle(role: .text))
-        .accessibilityLabel("設定へ戻る")
+        .accessibilityLabel(destination == .root ? "設定へ戻る" : "詳しい設定へ戻る")
         .accessibilityIdentifier("settings.back")
     }
 }

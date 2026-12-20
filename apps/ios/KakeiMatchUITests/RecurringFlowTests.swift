@@ -26,7 +26,7 @@ final class RecurringFlowTests: XCTestCase {
         return app
     }
 
-    /// The add sheet offers the same recurring list as Settings, without changing the receipt-first order.
+    /// The approved sheet removes recurring, but Settings still reaches the same recurring list.
     @MainActor func testRecurringIsReachableFromAddSheet() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -35,12 +35,18 @@ final class RecurringFlowTests: XCTestCase {
         app.launch()
         app.buttons["add-record"].tap()
         let receipt = app.buttons["chooser.receipt"]
-        let recurring = app.buttons["chooser.recurring"]
+        let manual = app.buttons["chooser.expense"]
+        let photo = app.buttons["chooser.photo"]
         XCTAssertTrue(receipt.waitForExistence(timeout: 5))
-        XCTAssertTrue(recurring.exists)
-        XCTAssertLessThan(receipt.frame.minY, recurring.frame.minY)
-        XCTAssertGreaterThan(receipt.frame.height, recurring.frame.height)
-        recurring.tap()
+        XCTAssertTrue(manual.exists)
+        XCTAssertTrue(photo.exists)
+        XCTAssertFalse(app.buttons["chooser.recurring"].exists)
+        XCTAssertLessThan(receipt.frame.minY, manual.frame.minY)
+        XCTAssertLessThan(manual.frame.minY, photo.frame.minY)
+        XCTAssertGreaterThan(receipt.frame.height, manual.frame.height)
+        app.buttons["record-sheet.close"].tap()
+        app.buttons["settings-tab"].tap()
+        app.buttons["settings.recurring"].tap()
         XCTAssertTrue(app.staticTexts["recurring.title"].waitForExistence(timeout: 10))
         app.terminate()
     }

@@ -23,8 +23,16 @@ final class DynamicTypeLayoutTests: XCTestCase {
 
         app.buttons["receipt-tab"].tap()
         XCTAssertTrue(app.otherElements["records.screen"].waitForExistence(timeout: 10))
-        assertTappable(app.buttons["records.filter.all"], screen: screen)
-        assertTappable(app.buttons["records.accounts"], screen: screen)
+        XCTAssertFalse(app.buttons["records.accounts"].exists)
+        assertTappable(app.buttons["records.search"], screen: screen)
+        app.buttons["records.search"].tap()
+        let filter = app.buttons["records.filter.all"]
+        for _ in 0..<5 where !filter.isHittable { app.swipeUp(velocity: .slow) }
+        assertTappable(filter, screen: screen)
+        let searchBack = app.buttons["records.searchBack"]
+        for _ in 0..<5 where !searchBack.isHittable { app.swipeDown(velocity: .slow) }
+        assertTappable(searchBack, screen: screen)
+        searchBack.tap()
         app.swipeUp()
         let visibleRecords = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "records.row."))
             .allElementsBoundByIndex.prefix(6).filter {
@@ -51,6 +59,10 @@ final class DynamicTypeLayoutTests: XCTestCase {
         // The export page stacks each period label above its year and month pickers at
         // accessibility sizes, so the longest labels must still stay inside the screen.
         // The data section sits above 外観, which the previous step scrolled to.
+        let advanced = app.buttons["settings.advanced"]
+        for _ in 0..<8 where !advanced.isHittable { app.swipeUp(velocity: .slow) }
+        assertHittable(advanced, screen: screen)
+        advanced.tap()
         let museExport = app.buttons["settings.museExport"]
         for _ in 0..<5 where !museExport.isHittable { app.swipeDown(velocity: .slow) }
         assertTappable(museExport, screen: screen)
@@ -101,14 +113,17 @@ final class DynamicTypeLayoutTests: XCTestCase {
         reconciliation.buttons["reconciliation-tab"].tap()
         XCTAssertTrue(reconciliation.otherElements["reconciliation.screen"].waitForExistence(timeout: 10))
         let reconciliationScreen = reconciliation.windows.firstMatch
-        assertHittable(reconciliation.buttons["reconciliation.runAgain"], screen: reconciliationScreen)
-        // At Accessibility XL the CSV importer starts just above the tab bar, so a full-speed
-        // swipe carries it to the very top edge of the scroll view. There the button is clipped
-        // under the status bar and its hit point is no longer tappable, which made this check
-        // depend on the runner's scroll inertia rather than on the layout. Scroll at .slow so
-        // the content moves by the drag distance only and the button stays inside the screen.
-        reconciliation.swipeUp(velocity: .slow)
-        assertHittable(reconciliation.buttons["reconciliation.importCsvButton"], screen: reconciliationScreen)
+        let operations = reconciliation.buttons["reconciliation.operations"]
+        for _ in 0..<8 where !operations.isHittable { reconciliation.swipeUp(velocity: .slow) }
+        XCTAssertFalse(reconciliation.buttons["reconciliation.runAgain"].exists)
+        assertHittable(operations, screen: reconciliationScreen)
+        operations.tap()
+        let runAgain = reconciliation.buttons["reconciliation.runAgain"]
+        for _ in 0..<8 where !runAgain.isHittable { reconciliation.swipeUp(velocity: .slow) }
+        assertHittable(runAgain, screen: reconciliationScreen)
+        let importer = reconciliation.buttons["reconciliation.importCsvButton"]
+        for _ in 0..<8 where !importer.isHittable { reconciliation.swipeDown(velocity: .slow) }
+        assertHittable(importer, screen: reconciliationScreen)
         assertTappable(reconciliation.buttons["reconciliation-tab"], screen: reconciliationScreen)
         screenshot(reconciliation, named: "dynamic-type-xl-reconciliation")
     }

@@ -18,11 +18,13 @@ final class MoneyForwardFlowTests: XCTestCase {
             app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = appearance
             app.launch()
             app.buttons["settings-tab"].tap()
-            let backup = app.buttons["settings.backup"]
-            XCTAssertTrue(backup.waitForExistence(timeout: 10))
-            backup.tap()
+            let advanced = app.buttons["settings.advanced"]
+            for _ in 0..<6 where !advanced.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(advanced.isHittable)
+            advanced.tap()
             let entry = app.buttons["settings.moneyforward"]
-            XCTAssertTrue(entry.waitForExistence(timeout: 10))
+            for _ in 0..<6 where !entry.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(entry.isHittable)
             entry.tap()
             XCTAssertTrue(app.staticTexts["moneyforward.title"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.buttons["moneyforward.preview"].waitForExistence(timeout: 10))
@@ -48,11 +50,13 @@ final class MoneyForwardFlowTests: XCTestCase {
             app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = appearance
             app.launch()
             app.buttons["settings-tab"].tap()
-            let backup = app.buttons["settings.backup"]
-            XCTAssertTrue(backup.waitForExistence(timeout: 10))
-            backup.tap()
+            let advanced = app.buttons["settings.advanced"]
+            for _ in 0..<6 where !advanced.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(advanced.isHittable)
+            advanced.tap()
             let entry = app.buttons["settings.moneyforward"]
-            XCTAssertTrue(entry.waitForExistence(timeout: 10))
+            for _ in 0..<6 where !entry.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(entry.isHittable)
             entry.tap()
             XCTAssertTrue(app.descendants(matching: .any)["moneyforward.guestStart"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.staticTexts["確認しています"].exists)

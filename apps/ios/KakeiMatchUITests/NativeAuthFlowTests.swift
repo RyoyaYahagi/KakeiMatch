@@ -10,8 +10,20 @@ final class NativeAuthFlowTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["settings-tab"].waitForExistence(timeout: 10))
         app.buttons["settings-tab"].tap()
-        XCTAssertTrue(app.buttons["settings.aiUsage"].waitForExistence(timeout: 5))
+        let advanced = app.buttons["settings.advanced"]
+        for _ in 0..<5 where !advanced.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(advanced.isHittable)
+        advanced.tap()
+        XCTAssertTrue(app.staticTexts["settings.advanced.title"].waitForExistence(timeout: 5))
         return app
+    }
+
+    @MainActor private func openPhotoSettings(_ app: XCUIApplication) {
+        let photo = app.buttons["settings.photoPrivacy"]
+        for _ in 0..<6 where !photo.isHittable { app.swipeDown(velocity: .slow) }
+        XCTAssertTrue(photo.isHittable)
+        photo.tap()
+        XCTAssertTrue(app.buttons["settings.aiUsage"].waitForExistence(timeout: 5))
     }
 
     /// The usage screen fills its labels after a refresh, so wait for the
@@ -45,6 +57,7 @@ final class NativeAuthFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["settings.contact"].exists)
         XCTAssertFalse(app.buttons["settings.supportId"].exists)
 
+        openPhotoSettings(app)
         app.buttons["settings.aiUsage"].tap()
         XCTAssertTrue(app.staticTexts["settings-page-ai-title"].waitForExistence(timeout: 5))
         waitForLabel(app.staticTexts["usage-summary"], contains: "AI機能を利用できません")
@@ -65,6 +78,7 @@ final class NativeAuthFlowTests: XCTestCase {
         let guestApp = launch("light", authState: "guest")
         XCTAssertFalse(guestApp.buttons["settings.contact"].exists)
         XCTAssertFalse(guestApp.buttons["settings.supportId"].exists)
+        openPhotoSettings(guestApp)
         let guestRow = guestApp.buttons["settings.aiUsage"]
         waitForLabel(guestRow, contains: "今日 2/3回")
         guestRow.tap()
@@ -84,6 +98,7 @@ final class NativeAuthFlowTests: XCTestCase {
         supportRow.tap()
         waitForLabel(supportRow, contains: "コピーしました")
 
+        openPhotoSettings(dailyApp)
         let usageRow = dailyApp.buttons["settings.aiUsage"]
         for _ in 0..<4 where !usageRow.isHittable { dailyApp.swipeDown() }
         XCTAssertTrue(usageRow.waitForExistence(timeout: 5))
@@ -97,6 +112,7 @@ final class NativeAuthFlowTests: XCTestCase {
     @MainActor func testGuestUsageScreenshotInDark() {
         continueAfterFailure = false
         let app = launch("dark", authState: "guest")
+        openPhotoSettings(app)
         app.buttons["settings.aiUsage"].tap()
         XCTAssertTrue(app.staticTexts["settings-page-ai-title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["usage-summary"].waitForExistence(timeout: 5))

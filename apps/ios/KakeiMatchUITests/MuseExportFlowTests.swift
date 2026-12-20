@@ -10,6 +10,10 @@ final class MuseExportFlowTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["settings-tab"].waitForExistence(timeout: 10))
         app.buttons["settings-tab"].tap()
+        let advanced = app.buttons["settings.advanced"]
+        for _ in 0..<5 where !advanced.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(advanced.isHittable)
+        advanced.tap()
         let entry = app.buttons["settings.museExport"]
         for _ in 0..<4 where !entry.isHittable { app.swipeUp() }
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
@@ -56,6 +60,8 @@ final class MuseExportFlowTests: XCTestCase {
         XCTAssertTrue(share.label.contains("保存・共有"), share.label)
         capture(app, name: "muse-export-light")
 
+        app.buttons["settings.back"].tap()
+        XCTAssertTrue(app.staticTexts["settings.advanced.title"].waitForExistence(timeout: 5))
         app.buttons["settings.back"].tap()
         XCTAssertTrue(app.buttons["settings.backup"].waitForExistence(timeout: 5))
         app.terminate()

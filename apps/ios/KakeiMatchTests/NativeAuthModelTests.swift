@@ -5,6 +5,16 @@ import Testing
 @MainActor
 @Suite
 struct NativeAuthModelTests {
+    @Test func familyChooserOnlyShowsVerifiedLowQuotaAndKeepsManualRecoveryAtZero() {
+        let quota = KMNativeAuthPresentation.familyChooserQuota
+        #expect(quota("free", "day", nil) == nil)
+        #expect(quota("free", "day", 2) == nil)
+        #expect(quota("guest", "day", 1)?.remainingText.contains("あと1回") == true)
+        #expect(quota("guest", "day", 1)?.limitNotice == nil)
+        #expect(quota("guest", "day", 0)?.limitNotice?.contains("手入力は無料で続けられます") == true)
+        #expect(quota("pro", "month", 0)?.limitNotice?.contains("Plusは月額") == false)
+    }
+
     @Test func signedOutWithoutGuestShowsFreeDailyUseAndNoSupportId() async {
         let model = KMNativeAuthModel(service: KMFakeNativeAuthService(initial: .signedOut))
         await model.refresh()
