@@ -113,9 +113,15 @@ struct ReconciliationReviewBody: View {
                 Button("不正利用？", action: suspect).buttonStyle(KMButtonStyle(role: .secondary))
                     .accessibilityIdentifier("reconciliation.suspect.\(row.id)")
             }
-            Button("登録しない") { perform(.ignore(row.id)) }
-                .buttonStyle(KMButtonStyle(role: .text)).frame(maxWidth: .infinity)
-                .accessibilityIdentifier("reconciliation.ignore.\(row.id)")
+            // 「登録しない」は他の操作と同じ並びに置かない。主要な操作の指が滑って押す位置から、線と余白で離す。
+            VStack(spacing: 4) {
+                Rectangle().fill(KMColor.border).frame(height: 1).padding(.top, 16).padding(.bottom, 12)
+                Button("登録しない") { perform(.ignore(row.id)) }
+                    .buttonStyle(KMButtonStyle(role: .text)).frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("reconciliation.ignore.\(row.id)")
+                Text("押した直後の「元に戻す」か、下の「登録しないと判断した明細」から取り消せます。")
+                    .font(KMTypography.note).foregroundStyle(KMColor.muted).frame(maxWidth: .infinity, alignment: .leading)
+            }
         }.padding(.bottom, 16).foregroundStyle(KMColor.text)
             .onAppear {
                 if category.isEmpty {

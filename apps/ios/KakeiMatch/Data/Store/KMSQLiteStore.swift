@@ -11,7 +11,11 @@ import Foundation
 /// replaced is rolled back rather than written to the superseded database. A profile switch or a
 /// revision committed by another connection discards the cached snapshot before the next read.
 @MainActor final class KMSQLiteStore: KMHouseholdBackupStore {
-    struct ProfilePointer: Codable { var current: UUID; var previous: UUID? }
+    /// `older` keeps every household that a restore pushed out of `previous`, newest first.
+    /// A single `previous` slot made the second restore orphan the household from before the first one
+    /// on disk with no way back in the UI. Optional so pointers written by older builds still decode,
+    /// and so older builds can still read a pointer written by this one (they ignore the extra key).
+    struct ProfilePointer: Codable { var current: UUID; var previous: UUID?; var older: [UUID]? = nil }
     let directory: URL
     private let queue = KMSerialQueue()
     private var pointerURL: URL { directory.appendingPathComponent("active.json") }
@@ -52,6 +56,13 @@ import Foundation
     var onWriteCommitted: (@MainActor () -> Void)?
     func profile() throws -> ProfilePointer { try KMJSON.decoder().decode(ProfilePointer.self, from: Data(contentsOf: pointerURL)) }
     var hasPreviousProfile: Bool { (try? profile().previous) != nil }
+    var hasOlderProfile: Bool { !((try? profile())?.older ?? []).isEmpty }
+    /// Generations a restore must not let fall off the pointer: the old `previous` and everything already behind it.
+    /// Nothing is deleted here, so a household stays on disk and reachable until the user removes it deliberately.
+    private static func olderAfterRestore(from old: ProfilePointer) -> [UUID]? {
+        let kept: [UUID] = (old.previous.map { [$0] } ?? []) + (old.older ?? [])
+        return kept.isEmpty ? nil : kept
+    }
     private func profileDirectory(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString, isDirectory: true) }
     private func publish(_ pointer: ProfilePointer) throws {
         try KMJSON.encoder().encode(pointer).write(to: pointerURL, options: .atomic)
@@ -155,7 +166,7 @@ import Foundation
                 for artifact in backup.artifacts {
                     guard try db.original(artifact.metadata.id) == artifact.data else { throw KMDataError.invalidData("復元した原本の読み戻しに失敗しました。") }
                 }
-                try publish(ProfilePointer(current: id, previous: old.current))
+                try publish(ProfilePointer(current: id, previous: old.current, older: Self.olderAfterRestore(from: old)))
             } catch { try cleanup(target, after: error) }
         }
     }
@@ -222,7 +233,7 @@ import Foundation
             let reopened = try KMStoreDatabase(url: databaseURL)
             let verified = try reopened.load()
             guard try fingerprint(imported) == fingerprint(verified) else { throw KMDataError.invalidData("復元した記録の読み戻しに失敗しました。") }
-            try publish(ProfilePointer(current: id, previous: old.current))
+            try publish(ProfilePointer(current: id, previous: old.current, older: Self.olderAfterRestore(from: old)))
         } catch { try cleanup(target, after: error) }
     }
     private static func decodeArtifactPath(_ component: String) -> String? {
@@ -244,18 +255,37 @@ import Foundation
             defer { discardCache() }
             let value = try profile()
             guard let previous = value.previous else { throw KMDataError.notFound("変更前の家計簿がありません。") }
-            let path = profileDirectory(previous).appendingPathComponent("household.sqlite")
-            guard FileManager.default.fileExists(atPath: path.path) else { throw KMDataError.notFound("変更前の家計簿が見つかりません。") }
-            let previousDB = try KMStoreDatabase(url: path), previousStore = try previousDB.load()
-            let device = try database(profileId: value.current).load().settingsValue
-            if previousStore.settingsValue.theme != device.theme
-                || previousStore.settingsValue.receiptMaskingEnabled != device.receiptMaskingEnabled {
-                previousStore.settingsValue.theme = device.theme
-                previousStore.settingsValue.receiptMaskingEnabled = device.receiptMaskingEnabled
-                try previousDB.save(previousStore)
-            }
-            try publish(ProfilePointer(current: previous, previous: value.current))
+            try switchProfile(to: previous, from: value,
+                              next: ProfilePointer(current: previous, previous: value.current, older: value.older))
         }
+    }
+    /// Brings back the newest household that is older than `previous`. The households rotate instead of being
+    /// dropped: the one being left becomes `previous` and the old `previous` joins the front of `older`,
+    /// so repeating this (or `returnToPreviousProfile`) visits every retained household without deleting any.
+    func returnToOlderProfile() async throws {
+        try await serialized {
+            defer { discardCache() }
+            let value = try profile()
+            guard let target = value.older?.first else { throw KMDataError.notFound("さらに前の家計簿がありません。") }
+            let rest: [UUID] = (value.previous.map { [$0] } ?? []) + Array((value.older ?? []).dropFirst())
+            try switchProfile(to: target, from: value,
+                              next: ProfilePointer(current: target, previous: value.current, older: rest.isEmpty ? nil : rest))
+        }
+    }
+    /// Moves the pointer to an existing household. Device-local appearance and masking settings follow the user,
+    /// not the household, so they are copied onto the household being switched to before it is published.
+    private func switchProfile(to target: UUID, from value: ProfilePointer, next: ProfilePointer) throws {
+        let path = profileDirectory(target).appendingPathComponent("household.sqlite")
+        guard FileManager.default.fileExists(atPath: path.path) else { throw KMDataError.notFound("変更前の家計簿が見つかりません。") }
+        let targetDB = try KMStoreDatabase(url: path), targetStore = try targetDB.load()
+        let device = try database(profileId: value.current).load().settingsValue
+        if targetStore.settingsValue.theme != device.theme
+            || targetStore.settingsValue.receiptMaskingEnabled != device.receiptMaskingEnabled {
+            targetStore.settingsValue.theme = device.theme
+            targetStore.settingsValue.receiptMaskingEnabled = device.receiptMaskingEnabled
+            try targetDB.save(targetStore)
+        }
+        try publish(next)
     }
     /// CSVs and images are accessible by portable blob ID, never by an archive-supplied filesystem path.
     func originalArtifact(id: String) throws -> Data? { try activeDatabase().original(id) }
@@ -439,6 +469,8 @@ import Foundation
     func registerStatement(runId: String, statementId: String, categoryId: String?, destinationAccountId: String?, excludedFromSpending: Bool?, sourceAccountId: String?, newAccountId: String, at timestamp: Date) async throws -> KMReconciliationResolution { try await access(true) { try await $0.registerStatement(runId: runId, statementId: statementId, categoryId: categoryId, destinationAccountId: destinationAccountId, excludedFromSpending: excludedFromSpending, sourceAccountId: sourceAccountId, newAccountId: newAccountId, at: timestamp) } }
     func retryResolution(id: String, at timestamp: Date) async throws { try await access(true) { try await $0.retryResolution(id: id, at: timestamp) } }
     func undoSameExpense(id: String, at timestamp: Date) async throws { try await access(true) { try await $0.undoSameExpense(id: id, at: timestamp) } }
+    func undoRejectCandidate(statementId: String, receiptId: String) async throws { try await access(true) { try await $0.undoRejectCandidate(statementId: statementId, receiptId: receiptId) } }
+    func undoIgnoreStatement(id: String, at timestamp: Date) async throws { try await access(true) { try await $0.undoIgnoreStatement(id: id, at: timestamp) } }
     func resolutions() async throws -> [KMReconciliationResolution] { try await access { try await $0.resolutions() } }
     func saveResolution(_ resolution: KMReconciliationResolution) async throws { try await access(true) { try await $0.saveResolution(resolution) } }
     func suspectedStatements() async throws -> [KMSuspectedStatement] { try await access { try await $0.suspectedStatements() } }

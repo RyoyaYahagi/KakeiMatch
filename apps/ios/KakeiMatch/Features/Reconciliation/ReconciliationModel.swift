@@ -25,6 +25,15 @@ import Observation
         var provider: KMStatementProvider
     }
     var accountLinkPrompt: AccountLinkPrompt?
+    /// 「別の支出」「登録しない」を押した直後に出す、取り消しの案内。次の判断が成功するまで残す。
+    /// 時間で消さない：消えた後は履歴の行からしか戻せず、見逃した人には取り消せないのと同じになるため。
+    struct UndoNotice: Identifiable {
+        let id = UUID()
+        var message: String
+        /// nil は取り消しが終わった知らせ。ボタンは出さない。
+        var action: Action?
+    }
+    private(set) var undoNotice: UndoNotice?
     var dismissedLinkPromptImportIds: Set<String> = []
     private(set) var reconciledImportImpact: KMReconciledImportImpact?
     private(set) var isReconciledNoticeDismissed = false
@@ -140,6 +149,8 @@ import Observation
         case ignore(String)
         case register(statement: String, category: String?, destination: String?, excluded: Bool, account: String?)
         case suspect(String), clearSuspected(String), retry(KMReconciliationResolution), undo(String)
+        /// 「別の支出」と「登録しない」の取り消し。ignore の取り消しは判断の id で指す。
+        case undoReject(statement: String, receipt: String), undoIgnore(String)
     }
 
     func load(_ repositories: KMRepositories?) async {
@@ -222,12 +233,23 @@ import Observation
         defer { isBusy = false }
         do {
             let repo = repositories.reconciliation, at = now(repositories)
+            // 書き込みに成功したときだけ undoNotice を置き換える。失敗した取り消しの案内は残し、もう一度押せるようにする。
+            var notice: UndoNotice?
             switch action {
             case let .confirm(statement, receipt):
                 _ = try await repo.confirmSameExpense(runId: run.runId, statementId: statement, receiptId: receipt, at: at)
             case let .reject(statement, receipt):
                 try await repo.rejectCandidate(runId: run.runId, statementId: statement, receiptId: receipt)
-            case .ignore(let id): _ = try await repo.ignoreStatement(runId: run.runId, statementId: id, at: at)
+                notice = UndoNotice(message: "「別の支出」にしました。", action: .undoReject(statement: statement, receipt: receipt))
+            case .ignore(let id):
+                let decision = try await repo.ignoreStatement(runId: run.runId, statementId: id, at: at)
+                notice = UndoNotice(message: "登録しないことにしました。", action: .undoIgnore(decision.id))
+            case let .undoReject(statement, receipt):
+                try await repo.undoRejectCandidate(statementId: statement, receiptId: receipt)
+                notice = UndoNotice(message: "「別の支出」を取り消しました。候補をもう一度確認できます。", action: nil)
+            case .undoIgnore(let id):
+                try await repo.undoIgnoreStatement(id: id, at: at)
+                notice = UndoNotice(message: "判断を取り消しました。確認に戻しました。", action: nil)
             case let .register(statement, category, destination, excluded, account):
                 guard destination != nil || category?.isEmpty == false else { throw KMDataError.invalidData("カテゴリを選択してください。") }
                 guard account != nil || registrationChoices(for: statement).count < 2 else { throw KMDataError.invalidData("支払元を選択してください。") }
@@ -241,6 +263,8 @@ import Observation
                 else { try await repo.retryResolution(id: resolution.id, at: at) }
             case .undo(let id): try await repo.undoSameExpense(id: id, at: at)
             }
+            // 書き込みが済んだ時点で案内を置く。この後の再照合や読み直しが失敗しても、保存した判断は取り消せるようにする。
+            undoNotice = notice
             // Decisions invalidate the prepared input; always rerun before offering another decision.
             KMContactDiagnosticRecorder.shared.recordAction(.reconciliationRunStarted, screen: .reconciliation)
             _ = try await repo.runReconciliation(id: UUID().uuidString, at: at)

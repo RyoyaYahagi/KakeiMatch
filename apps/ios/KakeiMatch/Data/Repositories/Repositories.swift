@@ -126,7 +126,11 @@ extension ReceiptRepository {
     func runReconciliation(id: String, at timestamp: Date) async throws -> KMReconciliationRun
     func confirmSameExpense(runId: String, statementId: String, receiptId: String, at timestamp: Date) async throws -> KMReconciliationResolution
     func rejectCandidate(runId: String, statementId: String, receiptId: String) async throws
+    /// Reverses `rejectCandidate`; the pair is a candidate again from the next run.
+    func undoRejectCandidate(statementId: String, receiptId: String) async throws
     func ignoreStatement(runId: String, statementId: String, at timestamp: Date) async throws -> KMReconciliationResolution
+    /// Reverses `ignoreStatement` by id: the decision is removed and the statement returns to review.
+    func undoIgnoreStatement(id: String, at timestamp: Date) async throws
     func registerStatement(runId: String, statementId: String, categoryId: String?, destinationAccountId: String?, excludedFromSpending: Bool?, sourceAccountId: String?, newAccountId: String, at timestamp: Date) async throws -> KMReconciliationResolution
     func retryResolution(id: String, at timestamp: Date) async throws
     func undoSameExpense(id: String, at timestamp: Date) async throws

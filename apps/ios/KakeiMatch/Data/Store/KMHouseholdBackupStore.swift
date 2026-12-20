@@ -18,9 +18,21 @@ import Foundation
     SettingsRepository
 {
     var hasPreviousProfile: Bool { get }
+    /// A household older than the previous one is still retained and can be brought back.
+    var hasOlderProfile: Bool { get }
     func exportNativeBackup() async throws -> URL
     func importBackup(from url: URL) async throws
     func returnToPreviousProfile() async throws
+    func returnToOlderProfile() async throws
     func originalArtifact(id: String) throws -> Data?
     func detectReconciledImportImpact() async -> KMReconciledImportImpact?
+}
+
+/// Only `KMSQLiteStore` retains more than one earlier household. The SwiftData store is a legacy path with a single
+/// previous slot, so it reports nothing older instead of pretending to restore it.
+extension KMHouseholdBackupStore {
+    var hasOlderProfile: Bool { false }
+    func returnToOlderProfile() async throws {
+        throw KMDataError.notFound("さらに前の家計簿がありません。")
+    }
 }
