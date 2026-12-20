@@ -7,6 +7,7 @@ struct RecordsView: View {
     var onOpenAccounts: () -> Void = {}
     var onDeleted: (KMTransactionDeletion) -> Void = { _ in }
     @Environment(\.repositories) private var repositories
+    @Environment(\.unsavedWork) private var unsavedWork
     @State private var model: KMRecordsModel
     @State private var pendingToDelete: KMReceipt?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -49,6 +50,11 @@ struct RecordsView: View {
         .task {
             await model.configure(repositories)
             if initialSearch != nil { onConsumeInitialSearch() }
+        }
+        // タブ切替や「＋」でこの画面ごと消えるとき、AppShellが編集中かを聞いて確認を出す。
+        .onAppear {
+            let records = model
+            unsavedWork?.registerRecordEdit(isDirty: { records.hasUnsavedEdit }, save: { await records.saveEdits() })
         }
         .onChange(of: refreshToken) { _, _ in Task { await model.reload() } }
         .fullScreenCover(isPresented: Binding(get: { model.page == .pending }, set: { if !$0 { Task { await model.showList() } } })) {

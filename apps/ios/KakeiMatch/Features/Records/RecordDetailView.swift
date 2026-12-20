@@ -5,6 +5,7 @@ struct KMRecordDetailView: View {
     var onDeleted: (KMTransactionDeletion) -> Void = { _ in }
     @Environment(\.repositories) private var repositories
     @State private var confirmsDeletion = false
+    @State private var confirmsLeaving = false
     @State private var showsItems = false
     @State private var showsImage = false
     @State private var showsPayrollBreakdown = false
@@ -17,7 +18,7 @@ struct KMRecordDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Button { focus = nil; Task { await model.backFromDetail() } } label: {
+                Button { leave() } label: {
                     HStack(spacing: 2) {
                         KMIcon(name: "chevronLeft", size: 20)
                         Text(model.searchOrigin ? "検索結果へ戻る" : "記録一覧へ戻る")
@@ -120,6 +121,14 @@ struct KMRecordDetailView: View {
             }
             Button("キャンセル", role: .cancel) { }
         }
+        .alert(KMLeaveBlocker.recordEdit.title, isPresented: $confirmsLeaving) {
+            // 保存に失敗したときは戻らない。エラーは記録画面の上部に出るので、編集内容もそこに残る。
+            Button("変更を保存") { Task { if await model.saveEdits() { await model.backFromDetail() } } }
+            Button("保存せずに戻る", role: .destructive) { Task { await model.backFromDetail() } }
+            Button("編集を続ける", role: .cancel) { }
+        } message: {
+            Text(KMLeaveBlocker.recordEdit.message)
+        }
         .fullScreenCover(isPresented: $editsReceipt) {
             if let receipt = model.selectedReceipt, let row = model.selected {
                 VStack(spacing: 0) {
@@ -147,6 +156,12 @@ struct KMRecordDetailView: View {
                 .background(KMColor.bg)
             }
         }
+    }
+
+    /// 編集中の内容があるまま戻ると消えるので、確認を挟む。内容が同じなら確認なしで戻る。
+    private func leave() {
+        focus = nil
+        if model.hasUnsavedEdit { confirmsLeaving = true } else { Task { await model.backFromDetail() } }
     }
 
     private var rule: some View { Rectangle().fill(KMColor.border).frame(height: 1) }

@@ -44,6 +44,26 @@ final class KMEntryFormModel {
     @ObservationIgnored private let started = ProcessInfo.processInfo.systemUptime
     private let initialValues: KMEntryInitialValues?
 
+    /// 利用者が打ち込む3項目だけを「入力」とみなす。カテゴリ・口座・日付などの選択は既定値が自動で入り、
+    /// 選んだだけで金額も店名もない状態を捨てても失うのは数タップなので、確認の対象にしない。
+    private struct TypedInput: Equatable {
+        var amount = ""
+        var payee = ""
+        var memo = ""
+        var trimmed: TypedInput {
+            TypedInput(amount: amount.trimmingCharacters(in: .whitespacesAndNewlines),
+                       payee: payee.trimmingCharacters(in: .whitespacesAndNewlines),
+                       memo: memo.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+    /// 読み込み直後の値。照合の明細から開いたときは金額・店名が初期入力されるので、
+    /// 「空でない」ではなく「読み込み直後から変わった」で判定する（何も触らず閉じる操作に確認を出さない）。
+    @ObservationIgnored private var loadedInput = TypedInput()
+    private var typedInput: TypedInput { TypedInput(amount: amount, payee: payee, memo: memo) }
+
+    /// 登録せずに画面を離れると失われる入力があるか。登録済み（`didSave`）なら失われるものはない。
+    var hasUnsavedInput: Bool { !didSave && typedInput.trimmed != loadedInput.trimmed }
+
     init(kind: KMEntryKind, initialValues: KMEntryInitialValues? = nil) {
         self.kind = kind
         self.initialValues = initialValues
@@ -95,6 +115,7 @@ final class KMEntryFormModel {
             } else if initialValues == nil, self.accounts.count == 1 {
                 self.accountId = self.accounts[0].id
             }
+            loadedInput = typedInput
             loading = false
         } catch {
             self.error = error.localizedDescription

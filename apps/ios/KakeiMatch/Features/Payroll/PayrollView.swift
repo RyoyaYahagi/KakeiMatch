@@ -5,6 +5,7 @@ struct PayrollView: View {
     var onCancel: () -> Void = {}
     var onSaved: () -> Void = {}
     @Environment(\.repositories) private var repositories
+    @Environment(\.unsavedWork) private var unsavedWork
     @State private var model = KMPayrollModel()
     @State private var photo: PhotosPickerItem?
     @State private var showsCamera = false
@@ -57,6 +58,10 @@ struct PayrollView: View {
             }
         }
         .task { await model.load(repositories) }
+        .onAppear {
+            let payroll = model
+            unsavedWork?.registerEntry(.payroll) { payroll.hasUnsavedInput }
+        }
         .onDisappear { if !showsCamera { model.cancel() } }
         .onChange(of: model.reviewFingerprint) { _, _ in
             if !model.hasPendingRecord && !model.saved && !model.isDraftPreview { model.reviewed = false }

@@ -98,6 +98,14 @@ export const durations = {
   'SettingsFlowTests/testReconciliationAnalyticsRecordingToggleUpdatesRowValue': 18,
   'SettingsFlowTests/testReconciliationAnalyticsSectionAndPageShowSummaryExportsAndTestReplay': 32,
   'SettingsFlowTests/testThemeSelectionUpdatesRowAndSettingsNavigation': 21,
+  'UnsavedWorkFlowTests/testCancelAsksBeforeDiscardingATypedAmount': 30, // no measurement yet: default
+  'UnsavedWorkFlowTests/testChoosingAnotherEntryAsksBeforeReplacingTheTypedForm': 30, // no measurement yet: default
+  'UnsavedWorkFlowTests/testDetailBackAsksBeforeDiscardingAnEdit': 30, // no measurement yet: default
+  'UnsavedWorkFlowTests/testDetailBackCanSaveTheEditAndReturn': 30, // no measurement yet: default
+  'UnsavedWorkFlowTests/testTabSwitchAsksBeforeDiscardingATypedPayee': 30, // no measurement yet: default
+  'UnsavedWorkFlowTests/testTabSwitchFromDetailAsksBeforeDiscardingAnEdit': 30, // no measurement yet: default
+  'UnsavedWorkFlowTests/testUnchangedDetailLeavesWithoutAsking': 30, // no measurement yet: default
+  'UnsavedWorkFlowTests/testUntouchedEntryLeavesWithoutAsking': 30, // no measurement yet: default
   'UXExplorationTests/testU1EmptyHomeShowsTabsAndBudgetSetup': 16,
   'UXExplorationTests/testU2EmptyEntryObservesSourceAccountTrap': 39,
   'UXExplorationTests/testU3EditsRegisteredRecordCategory': 36,

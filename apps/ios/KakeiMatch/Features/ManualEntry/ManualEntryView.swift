@@ -19,6 +19,7 @@ private enum KMEntrySheet: String, Identifiable {
 struct KMEntryFormView: View {
     @Environment(\.repositories) private var repositories
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.unsavedWork) private var unsavedWork
     @State private var model: KMEntryFormModel
     @State private var sheet: KMEntrySheet?
     @FocusState private var focusedField: String?
@@ -105,6 +106,11 @@ struct KMEntryFormView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(screenIdentifier)
         .task { if model.loading { await model.load(repositories) } }
+        // 離れる操作の確認はAppShellが行う。ここでは未保存の入力の有無を答えられるようにしておくだけ。
+        .onAppear {
+            let form = model
+            unsavedWork?.registerEntry(destination) { form.hasUnsavedInput }
+        }
         .onChange(of: model.didSave) { _, didSave in if didSave { onSaved?() } }
         .fullScreenCover(item: $sheet) { current in
             KMBottomSheet(title: current.title, isPresented: sheetBinding) {
@@ -112,6 +118,14 @@ struct KMEntryFormView: View {
             }
             .presentationBackground(.clear)
             .transaction { if reduceMotion { $0.disablesAnimations = true } }
+        }
+    }
+
+    private var destination: KMEntryDestination {
+        switch model.kind {
+        case .expense: .expense
+        case .income: .income
+        case .transfer: .transfer
         }
     }
 

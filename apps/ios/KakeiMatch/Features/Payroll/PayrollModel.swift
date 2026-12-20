@@ -48,6 +48,8 @@ final class KMPayrollModel {
     }
 
     @ObservationIgnored private var repositories: KMRepositories?
+    /// 読み込み直後のフォームの指紋。保存済みの確認待ち給与を開いたときの値を「手つかず」の基準にする。
+    @ObservationIgnored private var loadedFingerprint: String?
     @ObservationIgnored private var pendingRecord: KMPayrollRecord?
     @ObservationIgnored private var api: KMWorkerAPI?
     @ObservationIgnored private var readTask: Task<Void, Never>?
@@ -75,11 +77,21 @@ final class KMPayrollModel {
         return nil
     }
 
+    /// 登録せずに画面を離れると失われる入力があるか。給与は写真の選択・AI読み取り・多数の項目入力が重く、
+    /// 家計入力フォームと違って選択だけの変更も数えて、手つかず（読み込み直後と同じ）以外はすべて確認する。
+    var hasUnsavedInput: Bool {
+        guard !saved else { return false }
+        if hasPhoto || reading || needsGuestStart { return true }
+        guard let loadedFingerprint else { return false }
+        return reviewFingerprint != loadedFingerprint
+    }
+
     func load(_ repositories: KMRepositories?) async {
         guard loading else { return }
         self.repositories = repositories
         guard let repositories else {
             error = "家計簿を読み込めません。アプリを開き直してください。"
+            loadedFingerprint = reviewFingerprint
             loading = false
             return
         }
@@ -117,6 +129,7 @@ final class KMPayrollModel {
         } catch {
             self.error = "給与明細を読み込めませんでした。\(error.localizedDescription)"
         }
+        loadedFingerprint = reviewFingerprint
         loading = false
     }
 
