@@ -11,6 +11,8 @@ import Testing
         return url
     }
 
+    /// 店名は英字を使わない。`saveManual` は Actual 同様に取込名を整形し、英冠詞の `a` は小文字のまま残すため、
+    /// `…A店` は `…a店` で保存されて期待値と食い違う（B・C は大文字のまま残るので A だけが落ちる）。
     private func seed(_ store: KMSQLiteStore, payee: String, amountYen: Int) async throws {
         try await store.saveAccount(.init(id: "gen-cash", name: "合成現金", accountType: .cash))
         try await store.saveCategory(.init(id: "gen-food", name: "食費"))
@@ -36,11 +38,11 @@ import Testing
     @Test func secondRestoreKeepsTheFirstHouseholdReachableAndOnDisk() async throws {
         let directory = try temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let first = try await backup(in: directory, name: "src-b", payee: "合成世代B店")
-        let second = try await backup(in: directory, name: "src-c", payee: "合成世代C店")
+        let first = try await backup(in: directory, name: "src-b", payee: "合成世代乙店")
+        let second = try await backup(in: directory, name: "src-c", payee: "合成世代丙店")
         let targetDirectory = directory.appendingPathComponent("target")
         let target = try KMSQLiteStore(directory: targetDirectory)
-        try await seed(target, payee: "合成世代A店", amountYen: 100)
+        try await seed(target, payee: "合成世代甲店", amountYen: 100)
         let a = try target.profile().current
 
         try await target.importBackup(from: first)
@@ -54,26 +56,26 @@ import Testing
         #expect(pointer.previous == b)
         #expect(pointer.older == [a])
         #expect(target.hasPreviousProfile && target.hasOlderProfile)
-        #expect(try await payees(target) == ["合成世代C店"])
+        #expect(try await payees(target) == ["合成世代丙店"])
         #expect(try profileDirectories(targetDirectory).isSuperset(of: [a, b, pointer.current].map(\.uuidString)))
     }
 
     @Test func everyRetainedGenerationCanBeVisitedWithoutDeletingAny() async throws {
         let directory = try temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let first = try await backup(in: directory, name: "src-b", payee: "合成世代B店")
-        let second = try await backup(in: directory, name: "src-c", payee: "合成世代C店")
+        let first = try await backup(in: directory, name: "src-b", payee: "合成世代乙店")
+        let second = try await backup(in: directory, name: "src-c", payee: "合成世代丙店")
         let targetDirectory = directory.appendingPathComponent("target")
         let target = try KMSQLiteStore(directory: targetDirectory)
-        try await seed(target, payee: "合成世代A店", amountYen: 100)
+        try await seed(target, payee: "合成世代甲店", amountYen: 100)
         try await target.importBackup(from: first)
         try await target.importBackup(from: second)
         let directoriesBefore = try profileDirectories(targetDirectory)
 
         try await target.returnToPreviousProfile()
-        #expect(try await payees(target) == ["合成世代B店"])
+        #expect(try await payees(target) == ["合成世代乙店"])
         try await target.returnToOlderProfile()
-        #expect(try await payees(target) == ["合成世代A店"])
+        #expect(try await payees(target) == ["合成世代甲店"])
         // 戻すたびに、離れたデータは previous か older に入り、どれも消えない。
         let pointer = try target.profile()
         #expect(Set([pointer.current, pointer.previous].compactMap { $0 } + (pointer.older ?? [])).count == 3)
@@ -86,21 +88,21 @@ import Testing
         let directory = try temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
         let target = try KMSQLiteStore(directory: directory.appendingPathComponent("target"))
-        try await seed(target, payee: "合成世代A店", amountYen: 100)
+        try await seed(target, payee: "合成世代甲店", amountYen: 100)
         let pointerBefore = try target.profile()
 
         await #expect(throws: (any Error).self) { try await target.returnToOlderProfile() }
         #expect(try target.profile().current == pointerBefore.current)
-        #expect(try await payees(target) == ["合成世代A店"])
+        #expect(try await payees(target) == ["合成世代甲店"])
     }
 
     @Test func failedRestoreLeavesEveryRetainedGenerationUntouched() async throws {
         let directory = try temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let first = try await backup(in: directory, name: "src-b", payee: "合成世代B店")
-        let second = try await backup(in: directory, name: "src-c", payee: "合成世代C店")
+        let first = try await backup(in: directory, name: "src-b", payee: "合成世代乙店")
+        let second = try await backup(in: directory, name: "src-c", payee: "合成世代丙店")
         let target = try KMSQLiteStore(directory: directory.appendingPathComponent("target"))
-        try await seed(target, payee: "合成世代A店", amountYen: 100)
+        try await seed(target, payee: "合成世代甲店", amountYen: 100)
         try await target.importBackup(from: first)
         try await target.importBackup(from: second)
         let before = try target.profile()
@@ -127,10 +129,10 @@ import Testing
     @Test func modelOffersTheOlderGenerationOnlyAfterTheSecondRestore() async throws {
         let directory = try temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let first = try await backup(in: directory, name: "src-b", payee: "合成世代B店")
-        let second = try await backup(in: directory, name: "src-c", payee: "合成世代C店")
+        let first = try await backup(in: directory, name: "src-b", payee: "合成世代乙店")
+        let second = try await backup(in: directory, name: "src-c", payee: "合成世代丙店")
         let target = try KMSQLiteStore(directory: directory.appendingPathComponent("target"))
-        try await seed(target, payee: "合成世代A店", amountYen: 100)
+        try await seed(target, payee: "合成世代甲店", amountYen: 100)
         let repositories = KMRepositories(persistent: target)
         let model = KMBackupModel()
         await model.load(repositories)
@@ -143,7 +145,7 @@ import Testing
 
         #expect(await model.restoreOlder(repositories))
         #expect(model.previousStatus == KMBackupPresentation.olderRestored)
-        #expect(try await payees(target) == ["合成世代A店"])
+        #expect(try await payees(target) == ["合成世代甲店"])
         // 戻した後も、今離れたデータへ「変更前のデータに戻す」で行き来できる。
         #expect(model.canRestorePrevious)
     }
@@ -152,13 +154,13 @@ import Testing
         let directory = try temporary()
         defer { try? FileManager.default.removeItem(at: directory) }
         let target = try KMSQLiteStore(directory: directory.appendingPathComponent("target"))
-        try await seed(target, payee: "合成世代A店", amountYen: 100)
+        try await seed(target, payee: "合成世代甲店", amountYen: 100)
         let repositories = KMRepositories(persistent: target)
         let model = KMBackupModel()
 
         #expect(await !model.restoreOlder(repositories))
         #expect(model.previousStatus != nil && model.previousStatus != KMBackupPresentation.olderRestored)
-        #expect(try await payees(target) == ["合成世代A店"])
+        #expect(try await payees(target) == ["合成世代甲店"])
     }
 
     @Test func restoreConfirmationSaysWhereTheCurrentDataGoesWhenAPreviousOneExists() {
