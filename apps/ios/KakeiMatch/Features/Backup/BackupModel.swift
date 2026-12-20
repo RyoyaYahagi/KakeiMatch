@@ -9,6 +9,7 @@ final class KMBackupModel {
     private let noticeStore: KMReconciledImportNoticeStore
     private(set) var lastExportAt: Date?
     private(set) var canRestorePrevious = false
+    private(set) var canRestoreOlder = false
     private(set) var isLoading = true
     private(set) var isWorking = false
     private(set) var exportedFileURL: URL?
@@ -37,7 +38,7 @@ final class KMBackupModel {
         }
         do {
             lastExportAt = try await repositories.settings.settings().lastExportAt
-            canRestorePrevious = hasPreviousProfile(repositories)
+            refreshProfileAvailability(repositories)
         } catch {
             exportStatus = "保存状況を確認できません。\(error.localizedDescription)"
         }
@@ -93,7 +94,7 @@ final class KMBackupModel {
         do {
             try await store.importBackup(from: url)
             lastExportAt = (try? await repositories.settings.settings())?.lastExportAt
-            canRestorePrevious = hasPreviousProfile(repositories)
+            refreshProfileAvailability(repositories)
             noticeStore.clear()
             reconciledImportImpact = await store.detectReconciledImportImpact()
             importStatus = KMBackupPresentation.restored
@@ -118,10 +119,35 @@ final class KMBackupModel {
         do {
             try await store.returnToPreviousProfile()
             lastExportAt = (try? await repositories.settings.settings())?.lastExportAt
-            canRestorePrevious = hasPreviousProfile(repositories)
+            refreshProfileAvailability(repositories)
             noticeStore.clear()
             reconciledImportImpact = await store.detectReconciledImportImpact()
             previousStatus = KMBackupPresentation.previousRestored
+            return true
+        } catch {
+            previousStatus = KMBackupPresentation.previousFailure(error)
+            return false
+        }
+    }
+
+    /// 変更前より古い世代へ戻す。戻す先も、今のデータも消さずに入れ替える。
+    @discardableResult
+    func restoreOlder(_ repositories: KMRepositories?) async -> Bool {
+        guard !isWorking else { return false }
+        guard let repositories, let store = repositories.backupStore else {
+            previousStatus = KMBackupPresentation.storeUnavailable
+            return false
+        }
+        isWorking = true
+        previousStatus = nil
+        defer { isWorking = false }
+        do {
+            try await store.returnToOlderProfile()
+            lastExportAt = (try? await repositories.settings.settings())?.lastExportAt
+            refreshProfileAvailability(repositories)
+            noticeStore.clear()
+            reconciledImportImpact = await store.detectReconciledImportImpact()
+            previousStatus = KMBackupPresentation.olderRestored
             return true
         } catch {
             previousStatus = KMBackupPresentation.previousFailure(error)
@@ -138,7 +164,8 @@ final class KMBackupModel {
         return KMBackupPresentation.restoreSummary(transactionCount: records.count, scheduledCount: scheduled, receiptCount: receipts.count)
     }
 
-    private func hasPreviousProfile(_ repositories: KMRepositories) -> Bool {
-        repositories.backupStore?.hasPreviousProfile ?? false
+    private func refreshProfileAvailability(_ repositories: KMRepositories) {
+        canRestorePrevious = repositories.backupStore?.hasPreviousProfile ?? false
+        canRestoreOlder = repositories.backupStore?.hasOlderProfile ?? false
     }
 }
