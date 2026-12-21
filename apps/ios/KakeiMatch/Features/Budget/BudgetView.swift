@@ -6,8 +6,7 @@ struct KMBudgetView: View {
     @State private var model: KMBudgetModel
     @State private var total = ""
     @State private var breakdown = false
-    @State private var confirmsReset = false
-    @State private var confirmsDiscard = false
+    @State private var pendingConfirmation: Confirmation?
     @State private var showingEditor = false
     @State private var allocations: [String: String] = [:]
     @State private var originalDraft: Draft?
@@ -16,6 +15,32 @@ struct KMBudgetView: View {
     private let startingMonth: KMYearMonth?
     private let onBack: () -> Void
     private let onOpenCategorySearch: ((KMYearMonth, String) -> Void)?
+
+    private enum Confirmation {
+        case discard
+        case reset(KMBudgetPresentation.ResetConfirmation)
+
+        var title: String {
+            switch self {
+            case .discard: "予算の入力を破棄しますか？"
+            case let .reset(details): details.title
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .discard: "保存済みの予算は変わりません。"
+            case let .reset(details): details.message
+            }
+        }
+    }
+
+    private var showsConfirmation: Binding<Bool> {
+        Binding(
+            get: { pendingConfirmation != nil },
+            set: { if !$0 { pendingConfirmation = nil } }
+        )
+    }
 
     private struct Draft: Equatable {
         let total: String
@@ -39,7 +64,7 @@ struct KMBudgetView: View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
             Button {
                 if !showingEditor { onBack() }
-                else if dirty { confirmsDiscard = true }
+                else if dirty { pendingConfirmation = .discard }
                 else { showingEditor = false }
             } label: {
                 HStack(spacing: 4) { Text("‹"); Text(showingEditor ? "予算へ戻る" : "戻る") }
@@ -79,19 +104,21 @@ struct KMBudgetView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain).accessibilityIdentifier("budget.screen")
-        .confirmationDialog("予算の入力を破棄しますか？", isPresented: $confirmsDiscard, titleVisibility: .visible) {
-            Button("破棄する", role: .destructive) { showingEditor = false; model.error = nil }
-            Button("入力に戻る", role: .cancel) {}
-        } message: { Text("保存済みの予算は変わりません。") }
-        .alert(resetConfirmation.title, isPresented: $confirmsReset) {
-            Button("キャンセル", role: .cancel) {}
-            Button(resetConfirmation.confirmLabel, role: .destructive) {
-                Task {
-                    await model.reset(repositories: repositories)
-                    if model.saved { showingEditor = false }
+        .alert(pendingConfirmation?.title ?? "", isPresented: showsConfirmation, presenting: pendingConfirmation) { confirmation in
+            switch confirmation {
+            case .discard:
+                Button("入力に戻る", role: .cancel) {}
+                Button("破棄する", role: .destructive) { showingEditor = false; model.error = nil }
+            case let .reset(details):
+                Button("キャンセル", role: .cancel) {}
+                Button(details.confirmLabel, role: .destructive) {
+                    Task {
+                        await model.reset(repositories: repositories)
+                        if model.saved { showingEditor = false }
+                    }
                 }
             }
-        } message: { Text(resetConfirmation.message) }
+        } message: { confirmation in Text(confirmation.message) }
         .task {
             if startingMonth == nil, let repositories {
                 model.alignInitialMonth(KMDate(instant: repositories.currentDate).yearMonth)
@@ -294,7 +321,7 @@ struct KMBudgetView: View {
 
         if (model.mode == .default && model.defaultPlan?.totalYen != nil) || (model.mode == .monthly && model.settings?.hasExplicitMonthlyPlan(yearMonth: model.month) == true) {
             // 保存ボタンの直下だと保存のつもりで押し損ねるため、間隔を空けて danger 色にし、実行は確認アラートを経由させる。
-            Button(model.mode == .default ? "予算を未設定に戻す" : "基本予算に戻す") { confirmsReset = true }
+            Button(model.mode == .default ? "予算を未設定に戻す" : "基本予算に戻す") { pendingConfirmation = .reset(resetConfirmation) }
                 .font(KMTypography.body(14, weight: .medium)).foregroundStyle(KMColor.danger).frame(maxWidth: .infinity, minHeight: 44)
                 .disabled(model.isSaving)
                 .padding(.top, KMSpacing.space6)

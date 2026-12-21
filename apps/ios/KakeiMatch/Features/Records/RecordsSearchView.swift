@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct KMRecordsSearchView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var model: KMRecordsModel
     var initialSearch: KMRecordsSearchDraft? = nil
     @State private var appliedInitialSearch = false
@@ -18,12 +19,22 @@ struct KMRecordsSearchView: View {
         var title: String { self == .start ? "開始日" : "終了日" }
     }
 
+    private var searchBackTarget: CGFloat {
+        // Give the accessibility label a little extra room without moving the
+        // default-size header or relying on the button style's outer frame.
+        dynamicTypeSize.isAccessibilitySize ? KMLayout.minimumHit + KMSpacing.space1 : KMLayout.minimumHit
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { focused = nil; Task { await model.showList() } } label: {
                 HStack(spacing: 2) { KMIcon(name: "chevronLeft", size: 20); Text("記録") }
+                    .frame(minWidth: searchBackTarget, minHeight: searchBackTarget, alignment: .leading)
+                    .contentShape(.interaction, Rectangle())
             }
-            .buttonStyle(KMButtonStyle(role: .text)).accessibilityLabel("検索を閉じる")
+            .buttonStyle(KMButtonStyle(role: .text))
+            .contentShape(.accessibility, Rectangle())
+            .accessibilityLabel("検索を閉じる")
             .accessibilityIdentifier("records.searchBack").padding(.bottom, KMSpacing.space2)
             Text("記録を検索").font(KMTypography.body(22, weight: .bold)).foregroundStyle(KMColor.text)
                 .padding(.bottom, KMSpacing.space3)

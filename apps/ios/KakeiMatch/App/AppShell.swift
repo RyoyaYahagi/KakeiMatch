@@ -11,7 +11,7 @@ struct AppShell: View {
     @State private var settingsAccountsRoute = false
     @State private var settingsBackupRoute = false
     @State private var settingsRecurringRoute = false
-    @State private var recordsSearchInitialDraft: KMRecordsSearchDraft?
+    @State private var recordsInitialRoute: KMRecordsInitialRoute?
     @State private var recordsRefreshToken = 0
     @State private var deletionNotice = KMDeletionNoticeModel()
     @State private var moneyForwardRoute = false
@@ -95,21 +95,20 @@ struct AppShell: View {
                                         settingsAccountsRoute = false
                                         settingsBackupRoute = false
                                         tab = .settings
-                                    }, onOpenCategorySearch: { month, categoryId in
-                                        recordsSearchInitialDraft = KMRecordsSearchDraft.forCategory(categoryId, in: month)
-                                        tab = .records
                                     }, onOpenMonthRecords: { month in
-                                        recordsSearchInitialDraft = KMRecordsSearchDraft.forMonth(month)
+                                        recordsInitialRoute = .search(.forMonth(month))
                                         tab = .records
-                                    }, confirmationCount: reviewCount, onOpenIncomeCategorySearch: { month, categoryID in
-                                        recordsSearchInitialDraft = KMRecordsSearchDraft.forIncomeCategory(categoryID, in: month)
+                                    }, confirmationCount: reviewCount, onOpenRecord: { id in
+                                        recordsInitialRoute = .detail(id)
                                         tab = .records
                                     })
                                     // Home loads once on appear, so a catch-up that finishes later needs a new identity to be shown.
                                     .id(homeRevision)
                                     case .records: RecordsView(refreshToken: recordsRefreshToken,
-                                        initialSearch: recordsSearchInitialDraft,
-                                        onConsumeInitialSearch: { recordsSearchInitialDraft = nil },
+                                        initialRoute: recordsInitialRoute,
+                                        onConsumeInitialRoute: { route in
+                                            if recordsInitialRoute == route { recordsInitialRoute = nil }
+                                        },
                                         onDeleted: { deletionNotice.show($0) })
                                     case .reconciliation: ReconciliationView(onCreateRecord: { initialValues in
                                         entryReceiptID = nil
@@ -139,7 +138,7 @@ struct AppShell: View {
                                         onOpenMoneyForward: { moneyForwardRoute = true },
                                         onOpenBudgetCategory: { month, categoryID in
                                             budgetRouteMonth = nil
-                                            recordsSearchInitialDraft = KMRecordsSearchDraft.forCategory(categoryID, in: month)
+                                            recordsInitialRoute = .search(.forCategory(categoryID, in: month))
                                             tab = .records
                                         },
                                         onDataRestored: { Task { await runRecurringCatchUp() } })
@@ -350,7 +349,7 @@ struct AppShell: View {
         entryReceiptID = nil
         settingsAccountsRoute = false
         settingsBackupRoute = false
-        recordsSearchInitialDraft = nil
+        if recordsInitialRoute?.searchDraft != nil { recordsInitialRoute = nil }
         tab = .records
     }
 
@@ -398,7 +397,7 @@ struct AppShell: View {
             settingsBackupRoute = false
             settingsRecurringRoute = false
         }
-        if destination != .records { recordsSearchInitialDraft = nil }
+        if destination != .records { recordsInitialRoute = nil }
         deletionNotice.clearTransientStatus()
         tab = destination
         entry = nil; entryReceiptID = nil; entryInitialValues = nil // Reselecting the current tab also leaves an entry, like PWA.

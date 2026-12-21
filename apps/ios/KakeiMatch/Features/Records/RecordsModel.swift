@@ -187,11 +187,15 @@ final class KMRecordsModel {
         await reload()
     }
 
-    /// The page switches before the reads finish so the detail screen can show
-    /// progress immediately. On failure the previous screen is restored instead
-    /// of leaving an empty detail screen.
     @discardableResult
     func open(_ row: KMTransaction) async -> KMRecordsOpenResult {
+        await open(id: row.id)
+    }
+
+    /// Look up the canonical ID again instead of opening the potentially stale row snapshot.
+    /// On failure the previous screen is restored instead of leaving an empty detail.
+    @discardableResult
+    func open(id: String) async -> KMRecordsOpenResult {
         guard let repositories else {
             let message = "家計簿を開けませんでした。アプリを開き直してください。"
             error = message
@@ -206,7 +210,7 @@ final class KMRecordsModel {
         let previousPage = page
         page = .detail
         do {
-            guard let current = try await repositories.transactions.transaction(id: row.id) else {
+            guard let current = try await repositories.transactions.transaction(id: id), current.id == id else {
                 throw KMDataError.notFound("記録が見つかりません。記録一覧を読み込み直してください。")
             }
             let receipts = try await repositories.receipts.receipts()

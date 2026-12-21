@@ -11,12 +11,27 @@ struct HomeView: View {
     @State private var incomeRows: [KMHomeIncomeCategory]?
     @State private var incomeTotal = 0
     @State private var incomeError: String?
+    @State private var categoryRequest: CategoryRequest?
+    @State private var categoryResult: CategoryResult = .loading
+    @State private var visibleCategoryRecordCount = HomeView.categoryPageSize
     var onNavigate: (KMTab) -> Void = { _ in }
     var onOpenBudget: (KMYearMonth) -> Void = { _ in }
-    var onOpenCategorySearch: (KMYearMonth, String) -> Void = { _, _ in }
     var onOpenMonthRecords: (KMYearMonth) -> Void = { _ in }
     var confirmationCount: Int? = nil
-    var onOpenIncomeCategorySearch: ((KMYearMonth, String) -> Void)? = nil
+    var onOpenRecord: ((String) -> Void)? = nil
+
+    private static let categoryPageSize = 10
+
+    private struct CategoryRequest {
+        let selection: KMHomeCategorySelection
+        let id = UUID()
+    }
+
+    private enum CategoryResult {
+        case loading
+        case loaded(KMHomeCategoryRecords)
+        case failed(String)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space4) {
@@ -43,6 +58,10 @@ struct HomeView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.screen")
         .task(id: selectedMonth?.rawValue) { await load() }
+        .task(id: categoryRequest?.id) {
+            guard let request = categoryRequest else { return }
+            await loadCategoryRecords(request)
+        }
     }
 
     private func monthSelector(_ month: KMYearMonth) -> some View {
@@ -73,7 +92,11 @@ struct HomeView: View {
         }
     }
 
-    private func selectMonth(_ month: KMYearMonth) { selectedMonth = month }
+    private func selectMonth(_ month: KMYearMonth) {
+        guard month != selectedMonth else { return }
+        closeCategory()
+        selectedMonth = month
+    }
 
     private func totals(_ summary: KMMonthlySummary) -> some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
@@ -91,6 +114,7 @@ struct HomeView: View {
                 : AnyLayout(HStackLayout(spacing: KMSpacing.space3))
             layout {
                 Button {
+                    closeCategory()
                     incomeRows = nil; incomeError = nil; showsIncome = true
                 } label: {
                     totalCell(title: "収入 ›", amount: summary.incomeYen, color: KMColor.income, signed: false)
@@ -232,24 +256,19 @@ struct HomeView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("支出の内訳：" + slices.map { "\($0.name) \($0.percentage)" }.joined(separator: "、"))
             LazyVStack(alignment: .leading, spacing: KMSpacing.space1) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                ForEach(rows) { row in
+                    let selection = KMHomeCategorySelection(month: month, direction: .expense, categoryID: row.categoryId)
+                    let identifier = row.categoryId.map { "home.category.slice.\($0)" } ?? "home.category.uncategorized"
                     let tone = slices.first { $0.categoryId != nil && $0.categoryId == row.categoryId }?.tone
-                    if let categoryId = row.categoryId, !categoryId.isEmpty {
-                        Button { onOpenCategorySearch(month, categoryId) } label: {
-                            categoryLegend(row, tone: tone, tappable: true)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("このカテゴリの記録を検索します")
-                        .accessibilityIdentifier("home.category.slice.\(categoryId)")
-                    } else {
-                        categoryLegend(row, tone: tone, tappable: false)
+                    categoryDisclosure(selection, name: row.name, identifier: identifier, role: .plain) { expanded in
+                        categoryLegend(row, tone: tone, expanded: expanded)
                     }
                 }
             }
         }
     }
 
-    private func categoryLegend(_ row: KMHomeCategoryRow, tone: KMCategoryTone?, tappable: Bool) -> some View {
+    private func categoryLegend(_ row: KMHomeCategoryRow, tone: KMCategoryTone?, expanded: Bool) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: KMSpacing.space1))
             : AnyLayout(HStackLayout(spacing: KMSpacing.space2))
@@ -263,12 +282,127 @@ struct HomeView: View {
                 Text(row.amountYen < 0 ? "−\(KMAmountFormatter.yen(row.amountYen))" : KMAmountFormatter.yen(row.amountYen))
                     .font(KMTypography.number(14, weight: .semibold))
                 Text(row.percentage).font(KMTypography.note).foregroundStyle(KMColor.muted)
-                if tappable { KMIcon(name: "chevronRight", size: 15).accessibilityHidden(true) }
+                disclosureChevron(expanded)
             }
         }
         .foregroundStyle(KMColor.text)
-        .frame(minHeight: KMLayout.minimumHit)
-        .contentShape(Rectangle())
+    }
+
+    private enum CategoryButtonRole: Equatable { case plain, secondary }
+
+    @ViewBuilder private func categoryDisclosure<Title: View>(
+        _ selection: KMHomeCategorySelection, name: String, identifier: String, role: CategoryButtonRole,
+        @ViewBuilder title: (Bool) -> Title
+    ) -> some View {
+        let expanded = categoryRequest?.selection == selection
+        let button = Button {
+            if expanded { closeCategory() }
+            else { openCategory(selection) }
+        } label: {
+            title(expanded).frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit, alignment: .leading)
+                .contentShape(.interaction, Rectangle())
+        }
+        .accessibilityIdentifier(identifier)
+        .accessibilityValue(expanded ? "展開中" : "折りたたみ")
+        .accessibilityHint(expanded ? "このカテゴリの記録を閉じます" : "このカテゴリの記録をその場で展開します")
+        if role == .plain { button.buttonStyle(.plain) }
+        else { button.buttonStyle(KMButtonStyle(role: .secondary)) }
+        if expanded { categoryRecords(name: name, selection: selection) }
+    }
+
+    private func disclosureChevron(_ expanded: Bool) -> some View {
+        KMIcon(name: "chevronDown", size: 15)
+            .rotationEffect(.degrees(expanded ? 180 : 0))
+            .accessibilityHidden(true)
+    }
+
+    private func openCategory(_ selection: KMHomeCategorySelection) {
+        categoryResult = .loading
+        visibleCategoryRecordCount = Self.categoryPageSize
+        categoryRequest = CategoryRequest(selection: selection)
+    }
+
+    private func closeCategory() {
+        categoryRequest = nil
+        categoryResult = .loading
+    }
+
+    @ViewBuilder private func categoryRecords(name: String, selection: KMHomeCategorySelection) -> some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space2) {
+            switch categoryResult {
+            case .loading:
+                ProgressView("記録を読み込んでいます。")
+                    .accessibilityIdentifier("home.category.inline.loading")
+            case .failed(let reason):
+                KMBanner(status: .danger, title: "記録を読み込めませんでした", detail: reason,
+                         actionTitle: "もう一度読み込む", action: { openCategory(selection) })
+                    .accessibilityIdentifier("home.category.inline.error")
+            case .loaded(let records):
+                if records.rows.isEmpty {
+                    Text("このカテゴリの記録はありません。").font(KMTypography.note)
+                        .foregroundStyle(KMColor.muted).accessibilityIdentifier("home.category.inline.empty")
+                } else {
+                    Text("\(selection.month.month)月の\(selection.direction.title) · \(records.rows.count)件")
+                        .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                        .accessibilityIdentifier("home.category.inline.count")
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(records.rows.prefix(visibleCategoryRecordCount)) { row in
+                            KMRecordRow(record: categoryRecordSummary(row, name: name, selection: selection),
+                                        identifier: "home.category.inline.row.\(row.id)") {
+                                onOpenRecord?(row.id)
+                            }
+                            .disabled(onOpenRecord == nil)
+                            .accessibilityAddTraits(.isButton)
+                        }
+                    }
+                    if records.rows.contains(where: \.isSplitPart) {
+                        Text("分割した記録は、このカテゴリに含まれる金額を表示しています。")
+                            .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                    }
+                    if records.rows.count > visibleCategoryRecordCount {
+                        Button("さらに表示（残り\(records.rows.count - visibleCategoryRecordCount)件）") {
+                            visibleCategoryRecordCount += Self.categoryPageSize
+                        }
+                        .buttonStyle(KMButtonStyle(role: .secondary))
+                        .accessibilityIdentifier("home.category.inline.more")
+                    }
+                }
+            }
+        }
+        .padding(.leading, KMSpacing.space3)
+        .padding(.vertical, KMSpacing.space2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(name)の記録")
+        .accessibilityIdentifier("home.category.inline.records")
+    }
+
+    private func categoryRecordSummary(_ row: KMHomeCategoryRecord, name: String,
+                                       selection: KMHomeCategorySelection) -> KMRecordSummary {
+        let transaction = row.transaction
+        return KMRecordSummary(kind: selection.direction == .expense ? .expense : .income,
+                               amountYen: selection.direction.contribution(row.contributionYen),
+                               date: transaction.date.rawValue, payeeName: transaction.payeeName,
+                               categoryName: name, categoryID: selection.categoryID, accountName: accounts[transaction.accountId],
+                               memo: transaction.memo, excludedFromSpending: transaction.excludedFromSpending == true)
+    }
+
+    @MainActor private func loadCategoryRecords(_ request: CategoryRequest) async {
+        guard let repositories else {
+            if categoryRequest?.id == request.id { categoryResult = .failed("家計データを読み込めません。") }
+            return
+        }
+        do {
+            let transactions = try await repositories.transactions.transactions(matching: request.selection.query)
+            try Task.checkCancellation()
+            let accountRows = try await repositories.accounts.accounts(includeClosed: true)
+            let records = try KMHomeCategoryRecordsBuilder.make(transactions, selection: request.selection,
+                offbudgetAccountIDs: Set(accountRows.filter { $0.offbudget == true }.map(\.id)))
+            guard !Task.isCancelled, categoryRequest?.id == request.id, request.selection.month == selectedMonth else { return }
+            categoryResult = .loaded(records)
+        } catch {
+            guard !Task.isCancelled, categoryRequest?.id == request.id, request.selection.month == selectedMonth else { return }
+            categoryResult = .failed(error.localizedDescription)
+        }
     }
 
     private static let monthRecordLimit = 3
@@ -309,7 +443,7 @@ struct HomeView: View {
 
     private func incomeDetails(_ month: KMYearMonth) -> some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
-            Button("‹ ホームへ戻る") { showsIncome = false }
+            Button("‹ ホームへ戻る") { closeCategory(); showsIncome = false }
                 .buttonStyle(KMButtonStyle(role: .text)).accessibilityIdentifier("home.income.back")
             Text("\(month.month)月の収入の内訳")
                 .font(KMTypography.body(22, weight: .bold)).accessibilityAddTraits(.isHeader)
@@ -326,13 +460,13 @@ struct HomeView: View {
                 if incomeRows.isEmpty {
                     Text("この月の収入はありません。").font(KMTypography.note).foregroundStyle(KMColor.muted)
                 }
-                ForEach(incomeRows) { row in
-                    if let id = row.categoryID, let onOpenIncomeCategorySearch {
-                        Button { onOpenIncomeCategorySearch(month, id) } label: { incomeRow(row, tappable: true) }
-                            .buttonStyle(KMButtonStyle(role: .secondary))
-                            .accessibilityIdentifier("home.income.category.\(id)")
-                    } else {
-                        incomeRow(row, tappable: false)
+                LazyVStack(alignment: .leading, spacing: KMSpacing.space1) {
+                    ForEach(incomeRows) { row in
+                        let selection = KMHomeCategorySelection(month: month, direction: .income, categoryID: row.categoryID)
+                        let identifier = row.categoryID.map { "home.income.category.\($0)" } ?? "home.income.uncategorized"
+                        categoryDisclosure(selection, name: row.name, identifier: identifier, role: .secondary) { expanded in
+                            incomeRow(row, expanded: expanded)
+                        }
                     }
                 }
             } else {
@@ -344,15 +478,19 @@ struct HomeView: View {
         .accessibilityIdentifier("home.income.screen")
     }
 
-    private func incomeRow(_ row: KMHomeIncomeCategory, tappable: Bool) -> some View {
-        HStack(spacing: KMSpacing.space2) {
+    private func incomeRow(_ row: KMHomeIncomeCategory, expanded: Bool) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: KMSpacing.space1))
+            : AnyLayout(HStackLayout(spacing: KMSpacing.space2))
+        return layout {
             Text(row.name).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Text(row.amountYen < 0 ? "−\(KMAmountFormatter.yen(row.amountYen))" : KMAmountFormatter.yen(row.amountYen))
-                .font(KMTypography.number(15, weight: .semibold)).foregroundStyle(KMColor.income)
-            if tappable { KMIcon(name: "chevronRight", size: 16) }
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            HStack(spacing: KMSpacing.space2) {
+                Text(row.amountYen < 0 ? "−\(KMAmountFormatter.yen(row.amountYen))" : KMAmountFormatter.yen(row.amountYen))
+                    .font(KMTypography.number(15, weight: .semibold)).foregroundStyle(KMColor.income)
+                disclosureChevron(expanded)
+            }
         }
-        .frame(minHeight: KMLayout.minimumHit)
     }
 
     @MainActor private func loadIncome(_ month: KMYearMonth) async {
