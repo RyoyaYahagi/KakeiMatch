@@ -340,11 +340,19 @@ final class UXExplorationTests: XCTestCase {
         log.add("empty.reconciliation-tab.label=\(app.buttons["reconciliation-tab"].label)")
         app.buttons["reconciliation-tab"].tap()
         XCTAssertTrue(app.otherElements["reconciliation.screen"].waitForExistence(timeout: 10))
-        observe(log, "empty.statement-file", app.buttons["statement-file"])
-        observe(log, "empty.importButton", app.buttons["reconciliation.importButton"])
-        observe(log, "empty.counts", app.descendants(matching: .any)["reconciliation.counts"])
-        observe(log, "empty.emptyText", app.staticTexts["明細を取り込んでから照合してください。"])
+        let emptyState = app.staticTexts["reconciliation.empty"]
+        XCTAssertTrue(emptyState.waitForExistence(timeout: 5))
+        XCTAssertEqual(emptyState.label, "確認することはありません")
+        XCTAssertFalse(app.buttons["statement-file"].exists, "ファイル選択は確認の受け箱とは別画面")
+        XCTAssertFalse(app.descendants(matching: .any)["reconciliation.counts"].exists)
         capture(app, "ux-u4-reconciliation-empty-light", log)
+        guard tap(app.buttons["reconciliation.importCsvButton"], in: app, log: log, "empty.importEntry") else {
+            XCTFail("確認が0件のとき明細取り込みへ進めない")
+            return
+        }
+        XCTAssertTrue(app.buttons["statement-file"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["reconciliation.importButton"].waitForExistence(timeout: 5))
+        capture(app, "ux-u4-reconciliation-empty-importer-light", log)
         app.terminate()
 
         log.add("STEP U4-2 reconciliation のデータあり状態")
@@ -352,6 +360,15 @@ final class UXExplorationTests: XCTestCase {
         XCTAssertTrue(app.buttons["reconciliation-tab"].waitForExistence(timeout: 10))
         log.add("data.reconciliation-tab.label=\(app.buttons["reconciliation-tab"].label)")
         app.buttons["reconciliation-tab"].tap()
+        XCTAssertTrue(app.otherElements["reconciliation.screen"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["review-statement-fixture-statement-0"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["reconciliation.count.一致"].exists, "一致履歴は確認の受け箱に出さない")
+        capture(app, "ux-u4-reconciliation-inbox-light", log)
+        guard tap(app.buttons["reconciliation.operations"], in: app, log: log, "data.operations") else {
+            XCTFail("確認の受け箱から明細の取り込みと履歴へ進めない")
+            return
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["reconciliation.operations.screen"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["reconciliation.count.一致"].waitForExistence(timeout: 10))
         for label in ["要確認", "記録なし", "一致", "不正利用？"] {
             observe(log, "reconciliation.count.\(label)", app.buttons["reconciliation.count.\(label)"])
@@ -361,10 +378,14 @@ final class UXExplorationTests: XCTestCase {
         }
         capture(app, "ux-u4-reconciliation-data-light", log)
 
-        if tap(app.buttons["reconciliation.count.一致"], in: app, log: log, "reconciliation.count.一致") {
-            observe(log, "reconciliation-matched", app.buttons["reconciliation-matched"])
-            capture(app, "ux-u4-reconciliation-list-light", log)
+        guard tap(app.buttons["reconciliation.count.一致"], in: app, log: log, "reconciliation.count.一致") else {
+            XCTFail("一致の件数から履歴を開けない")
+            return
         }
+        let matchedHistory = app.buttons["reconciliation-matched"]
+        XCTAssertTrue(observe(log, "reconciliation-matched", matchedHistory))
+        XCTAssertEqual(matchedHistory.value as? String, "展開中")
+        capture(app, "ux-u4-reconciliation-list-light", log)
         app.terminate()
     }
 

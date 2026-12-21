@@ -165,6 +165,16 @@ final class UnsavedWorkFlowTests: XCTestCase {
         if heading.waitForExistence(timeout: 5) { heading.tap() }
     }
 
+    @MainActor private func assertStillEditingDetail(_ app: XCUIApplication, memo: String) {
+        // After dismissing the alert, assert the visible detail and retained draft rather than the AX wrapper.
+        XCTAssertTrue(app.buttons["records.detailBack"].waitForExistence(timeout: 5), "編集を続けると記録詳細に残る")
+        XCTAssertTrue(app.buttons["receipt-tab"].isSelected, "編集を続けても記録タブから移動しない")
+        dismissKeyboard(app)
+        let memoRow = app.buttons["records.detail.memo"]
+        XCTAssertTrue(memoRow.waitForExistence(timeout: 5), "記録詳細のメモを確認できる")
+        XCTAssertTrue(memoRow.label.contains(memo), "編集を続けると未保存のメモが残る")
+    }
+
     @MainActor func testDetailBackAsksBeforeDiscardingAnEdit() {
         continueAfterFailure = false
         let app = launch(fixture: "reconciliation")
@@ -176,9 +186,7 @@ final class UnsavedWorkFlowTests: XCTestCase {
         XCTAssertTrue(keep.buttons["保存せずに戻る"].exists)
         keep.buttons["編集を続ける"].tap()
         waitUntilGone(keep)
-        XCTAssertTrue(app.descendants(matching: .any)["records.detailScreen"].exists, "編集を続けると詳細にいる")
-        dismissKeyboard(app)
-        XCTAssertTrue(app.buttons["records.detail.memo"].label.contains("keepMemo"), "編集を続けると入力が消えている")
+        assertStillEditingDetail(app, memo: "keepMemo")
 
         tapWhenHittable(app.buttons["records.detailBack"], in: app)
         let discard = expectAlert(app, title: editTitle)
@@ -215,8 +223,7 @@ final class UnsavedWorkFlowTests: XCTestCase {
         let keep = expectAlert(app, title: editTitle)
         keep.buttons["編集を続ける"].tap()
         waitUntilGone(keep)
-        XCTAssertTrue(app.descendants(matching: .any)["records.detailScreen"].exists, "編集を続けるとタブが切り替わっている")
-        XCTAssertTrue(app.buttons["records.detail.memo"].label.contains("keepMemo"))
+        assertStillEditingDetail(app, memo: "keepMemo")
 
         tapWhenHittable(app.buttons["home-tab"], in: app)
         let discard = expectAlert(app, title: editTitle)

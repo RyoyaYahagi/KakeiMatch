@@ -75,7 +75,11 @@ final class HomeFlowTests: XCTestCase {
         let count = heading.label.filter(\.isNumber)
         XCTAssertFalse(count.isEmpty)
         let tab = app.buttons["reconciliation-tab"]
-        XCTAssertTrue((tab.value as? String ?? tab.label).contains(count), "確認タブとホームの件数が一致")
+        // ナビはバッジをaccessibilityValueではなくラベルで通知する。
+        let expectedLabel = "確認（確認が必要 \(count)件）"
+        let matchesHome = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", expectedLabel), object: tab)
+        XCTAssertEqual(XCTWaiter.wait(for: [matchesHome], timeout: 5), .completed,
+                       "確認タブとホームの件数が一致: 期待「\(expectedLabel)」、実際「\(tab.label)」")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.attention.row.")).firstMatch.exists)
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "は一致しています")).count, 0)
         XCTAssertFalse(app.descendants(matching: .any)["home.matched"].exists)

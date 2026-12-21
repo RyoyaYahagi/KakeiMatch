@@ -203,8 +203,16 @@ final class RecurringFlowTests: XCTestCase {
         let undo = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "この回を一括で取り消す")).firstMatch
         if !undo.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(undo.waitForExistence(timeout: 5)); undo.tap()
-        let confirmUndo = app.buttons["取り消す"]
-        XCTAssertTrue(confirmUndo.waitForExistence(timeout: 5)); confirmUndo.tap()
+        let confirmation = app.sheets["この回を取り消しますか？"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5), "確認シートを経由して取り消す")
+        let actions = confirmation.buttons.matching(identifier: "recurring.catchUp.confirmUndo")
+        XCTAssertTrue(actions.firstMatch.waitForExistence(timeout: 5))
+        // iOS 26のシートでは同じ確認アクションが親子のButtonとして公開される。
+        guard let confirmUndo = actions.allElementsBoundByIndex.first(where: \.isHittable) else {
+            XCTFail("定期登録の取り消し確認シートに操作できる確定ボタンがない")
+            return
+        }
+        confirmUndo.tap()
         XCTAssertTrue(app.staticTexts["一括取り消し済みです。"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "2026-10-14 · ¥1,200 · 削除済み")).firstMatch.exists)
 
