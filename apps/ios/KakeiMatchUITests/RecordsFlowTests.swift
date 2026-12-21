@@ -294,8 +294,17 @@ final class RecordsFlowTests: XCTestCase {
         continueAfterFailure = false
         let app = launch("light")
         app.buttons["records.search"].tap()
-        app.buttons["records.advanced"].tap()
-        for (field, title, option) in [("kind", "種類", "収入"), ("category", "カテゴリ（非表示を含む）", "食費"), ("account", "口座（利用終了を含む）", "PayPayカード")] {
+        let advanced = app.buttons["records.advanced"]
+        advanced.tap()
+        XCTAssertEqual(advanced.value as? String, "展開")
+        // 種類のチップは常設の種類切替に置き換わった。詳細条件を開いたまま収入を選ぶ。
+        let income = app.buttons["records.filter.income"]
+        XCTAssertTrue(income.waitForExistence(timeout: 5))
+        income.tap()
+        XCTAssertTrue(income.isSelected)
+        XCTAssertEqual(advanced.value as? String, "展開")
+
+        for (field, title, option) in [("category", "カテゴリ（非表示を含む）", "食費"), ("account", "口座（利用終了を含む）", "PayPayカード")] {
             app.buttons["records.chip.\(field)"].tap()
             // The requested selector must open even when detailed conditions are already expanded.
             XCTAssertTrue(app.buttons[option].waitForExistence(timeout: 3), "\(title)の選択肢が開くこと")
@@ -305,6 +314,7 @@ final class RecordsFlowTests: XCTestCase {
         let minimum = app.textFields["records.search.minimum"]
         XCTAssertTrue(minimum.waitForExistence(timeout: 3))
         minimum.typeText("100")
+        XCTAssertEqual(minimum.value as? String, "100")
         app.terminate()
     }
 

@@ -1,23 +1,42 @@
 import SwiftUI
 
+/// A route supplies either search filters or a canonical ledger ID, never both.
+enum KMRecordsInitialRoute: Equatable {
+    case search(KMRecordsSearchDraft)
+    case detail(String)
+
+    var searchDraft: KMRecordsSearchDraft? {
+        if case .search(let draft) = self { return draft }
+        return nil
+    }
+
+    var recordID: String? {
+        if case .detail(let id) = self { return id }
+        return nil
+    }
+}
+
 struct RecordsView: View {
     var refreshToken = 0
-    var initialSearch: KMRecordsSearchDraft? = nil
-    var onConsumeInitialSearch: () -> Void = {}
+    var initialRoute: KMRecordsInitialRoute?
+    var onConsumeInitialRoute: (KMRecordsInitialRoute) -> Void = { _ in }
     var onDeleted: (KMTransactionDeletion) -> Void = { _ in }
     @Environment(\.repositories) private var repositories
     @Environment(\.unsavedWork) private var unsavedWork
     @State private var model: KMRecordsModel
+    @State private var openingInitialDetail: Bool
+    @State private var deferredRefresh = false
 
     init(refreshToken: Int = 0,
-         initialSearch: KMRecordsSearchDraft? = nil,
-         onConsumeInitialSearch: @escaping () -> Void = {},
+         initialRoute: KMRecordsInitialRoute? = nil,
+         onConsumeInitialRoute: @escaping (KMRecordsInitialRoute) -> Void = { _ in },
          onDeleted: @escaping (KMTransactionDeletion) -> Void = { _ in }) {
         self.refreshToken = refreshToken
-        self.initialSearch = initialSearch
-        self.onConsumeInitialSearch = onConsumeInitialSearch
+        self.initialRoute = initialRoute
+        self.onConsumeInitialRoute = onConsumeInitialRoute
         self.onDeleted = onDeleted
-        _model = State(initialValue: KMRecordsModel(initialSearch: initialSearch))
+        _model = State(initialValue: KMRecordsModel(initialSearch: initialRoute?.searchDraft))
+        _openingInitialDetail = State(initialValue: initialRoute?.recordID != nil)
     }
 
     var body: some View {
@@ -32,26 +51,50 @@ struct RecordsView: View {
                 Text(message).font(KMTypography.note).foregroundStyle(KMColor.muted)
                     .accessibilityIdentifier("records.message").padding(.vertical, KMSpacing.space2)
             }
-            switch model.page {
-            case .list: list
-            case .search: KMRecordsSearchView(model: model)
-            case .detail: KMRecordDetailView(model: model, onDeleted: onDeleted)
-            case .pending: EmptyView()
+            if openingInitialDetail {
+                ProgressView("記録を読み込んでいます。")
+                    .frame(maxWidth: .infinity).padding(.vertical, KMSpacing.space6)
+                    .accessibilityIdentifier("records.openingDetail")
+            } else {
+                switch model.page {
+                case .list: list
+                case .search: KMRecordsSearchView(model: model)
+                case .detail: KMRecordDetailView(model: model, onDeleted: onDeleted)
+                case .pending: EmptyView()
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("records.screen")
         .task {
+            let route = initialRoute
             await model.configure(repositories)
-            if initialSearch != nil { onConsumeInitialSearch() }
+            guard !Task.isCancelled else { return }
+            let openedRequestedRecord: Bool
+            if let id = route?.recordID {
+                openedRequestedRecord = model.loaded ? await model.open(id: id) == .opened : false
+            } else {
+                openedRequestedRecord = true
+            }
+            guard !Task.isCancelled else { return }
+            openingInitialDetail = false
+            if let route { onConsumeInitialRoute(route) }
+            if deferredRefresh {
+                deferredRefresh = false
+                // A refresh must not erase the explanation when the requested ID could not be opened.
+                if openedRequestedRecord { await model.reload() }
+            }
         }
         // タブ切替や「＋」でこの画面ごと消えるとき、AppShellが編集中かを聞いて確認を出す。
         .onAppear {
             let records = model
             unsavedWork?.registerRecordEdit(isDirty: { records.hasUnsavedEdit }, save: { await records.saveEdits() })
         }
-        .onChange(of: refreshToken) { _, _ in Task { await model.reload() } }
+        .onChange(of: refreshToken) { _, _ in
+            if openingInitialDetail { deferredRefresh = true }
+            else { Task { await model.reload() } }
+        }
 
     }
 

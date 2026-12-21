@@ -122,9 +122,14 @@ final class BudgetFlowTests: XCTestCase {
         let edited = (amount.value as? String ?? "").filter(\.isNumber)
         XCTAssertNotEqual(edited, original)
         app.buttons["budget.editor.back"].tap()
-        let keep = app.buttons["入力に戻る"]
+        let confirmation = app.alerts["予算の入力を破棄しますか？"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        let keep = confirmation.buttons["入力に戻る"]
         XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        XCTAssertTrue(keep.isHittable, "キャンセルを外側タップで代用しない")
+        XCTAssertTrue(confirmation.buttons["破棄する"].isHittable, "破棄は確認のボタンから実行する")
         keep.tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
         XCTAssertEqual((amount.value as? String ?? "").filter(\.isNumber), edited)
         app.buttons["home-tab"].tap()
         let discard = app.alerts.buttons["破棄する"]

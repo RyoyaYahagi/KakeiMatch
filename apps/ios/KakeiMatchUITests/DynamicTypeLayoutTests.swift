@@ -3,10 +3,6 @@ import XCTest
 /// Large-text checks for Issue #240. The fixed PWA sizes must not change at the
 /// default content size; these tests only exercise accessibility sizes.
 final class DynamicTypeLayoutTests: XCTestCase {
-    private let accessibilitySizeArgument = [
-        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL",
-    ]
-
     @MainActor
     func testAccessibilityXLHomeRecordsEntryAndSettingsStayInsideScreen() throws {
         continueAfterFailure = false
@@ -32,7 +28,9 @@ final class DynamicTypeLayoutTests: XCTestCase {
         let searchBack = app.buttons["records.searchBack"]
         for _ in 0..<5 where !searchBack.isHittable { app.swipeDown(velocity: .slow) }
         assertTappable(searchBack, screen: screen)
+        XCTAssertGreaterThanOrEqual(searchBack.frame.width, 43.5, "検索を閉じるタップ領域の幅が44pt未満です")
         searchBack.tap()
+        XCTAssertTrue(searchBack.waitForNonExistence(timeout: 5), "検索を閉じると記録一覧へ戻る")
         app.swipeUp()
         let visibleRecords = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "records.row."))
             .allElementsBoundByIndex.prefix(6).filter {
@@ -84,6 +82,32 @@ final class DynamicTypeLayoutTests: XCTestCase {
         assertTappable(exportButton, screen: screen)
         screenshot(app, named: "dynamic-type-xl-muse-export")
 #endif
+
+        // Keep the existing whole-screen XL journey, then check only the
+        // search back target at the largest accessibility content size.
+        app.terminate()
+        assertSearchCloseAtAccessibilityXXXL()
+    }
+
+    @MainActor
+    private func assertSearchCloseAtAccessibilityXXXL() {
+        let app = makeApp(fixture: "migration", contentSizeCategory: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        defer { app.terminate() }
+        app.buttons["receipt-tab"].tap()
+        XCTAssertTrue(app.otherElements["records.screen"].waitForExistence(timeout: 10))
+        let search = app.buttons["records.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        for _ in 0..<5 where !search.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(search.isHittable)
+        search.tap()
+        let searchBack = app.buttons["records.searchBack"]
+        XCTAssertTrue(searchBack.waitForExistence(timeout: 5))
+        for _ in 0..<5 where !searchBack.isHittable { app.swipeDown(velocity: .slow) }
+        assertTappable(searchBack, screen: app.windows.firstMatch)
+        XCTAssertGreaterThanOrEqual(searchBack.frame.width, 43.5, "検索を閉じるタップ領域の幅が44pt未満です")
+        searchBack.tap()
+        XCTAssertTrue(searchBack.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
@@ -129,10 +153,11 @@ final class DynamicTypeLayoutTests: XCTestCase {
     }
 
     @MainActor
-    private func makeApp(fixture: String, extraArguments: [String] = []) -> XCUIApplication {
+    private func makeApp(fixture: String, extraArguments: [String] = [],
+                         contentSizeCategory: String = "UICTContentSizeCategoryAccessibilityXL") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-UITestFixture", fixture, "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
-            + extraArguments + accessibilitySizeArgument
+            + extraArguments + ["-UIPreferredContentSizeCategoryName", contentSizeCategory]
         app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = "light"
         return app
     }

@@ -36,6 +36,8 @@ struct KMMigrationFixture: Decodable, Sendable {
         case reconciliationHistory = "reconciliation-history"
         /// 食費の記録を10件超（11件）にして、ホームのカテゴリ展開末尾「すべて見る」導線を確かめるための状態。
         case homeCategoryOverflow = "home-category-overflow"
+        /// ホーム内訳の月・種別・カテゴリを別々に検証する合成データ。
+        case homeCategoryHistory = "home-category-history"
         var seedsReconciliation: Bool { self == .reconciliation || self == .reconciliationHistory }
     }
     static func document(bundle: Bundle = .main) throws -> KMMigrationFixture {
@@ -99,10 +101,13 @@ struct KMMigrationFixture: Decodable, Sendable {
         var names = basic
         for name in fixture.categories where !names.contains(name) { names.append(name) }
         names.append(fixture.incomeCategory)
+        let sideIncomeName = "合成の副収入"
+        if scenario == .homeCategoryHistory { names.append(sideIncomeName) }
         guard Set(names).count == names.count, Set(accounts.map(\.name)).count == accounts.count else { throw KMDataError.invalidData("fixtureの名前が重複しています。") }
         let categories = names.enumerated().map { index, name in
-            KMCategory(id: "fixture-category-\(index)", name: name, isIncome: name == fixture.incomeCategory,
-                groupName: name == fixture.incomeCategory ? "収入" : "支出", groupId: name == fixture.incomeCategory ? "fixture-income" : "fixture-expenses")
+            let isIncome = name == fixture.incomeCategory || (scenario == .homeCategoryHistory && name == sideIncomeName)
+            return KMCategory(id: "fixture-category-\(index)", name: name, isIncome: isIncome,
+                groupName: isIncome ? "収入" : "支出", groupId: isIncome ? "fixture-income" : "fixture-expenses")
         }
         let groups = [KMCategoryGroup(id: "fixture-expenses", name: "支出", categoryIds: categories.filter { !$0.isIncome }.map(\.id)),
                       KMCategoryGroup(id: "fixture-income", name: "収入", isIncome: true, categoryIds: categories.filter(\.isIncome).map(\.id))]
@@ -150,6 +155,25 @@ struct KMMigrationFixture: Decodable, Sendable {
                     importedId: "fixture-food-extra-\(index)",
                     isSplit: false))
             }
+        }
+        if scenario == .homeCategoryHistory {
+            guard let food = categories.first(where: { $0.name == "食費" }),
+                  let salary = categories.first(where: { $0.name == fixture.incomeCategory }),
+                  let sideIncome = categories.first(where: { $0.name == sideIncomeName }),
+                  let account = accounts.first else {
+                throw KMDataError.invalidData("ホーム内訳テスト用のカテゴリまたは口座がありません。")
+            }
+            transactions += [
+                KMTransaction(id: "fixture-transaction-previous-food", date: KMDate(rawValue: "2026-09-12"),
+                    amountYen: -360, kind: .expense, payeeName: "前月の食費サンプル", categoryName: food.name,
+                    accountId: account.id, categoryId: food.id),
+                KMTransaction(id: "fixture-transaction-previous-salary", date: KMDate(rawValue: "2026-09-17"),
+                    amountYen: 12_300, kind: .income, payeeName: "前月の給与サンプル", categoryName: salary.name,
+                    accountId: account.id, categoryId: salary.id),
+                KMTransaction(id: "fixture-transaction-other-income", date: KMDate(rawValue: "2026-10-12"),
+                    amountYen: 540, kind: .income, payeeName: sideIncome.name, categoryName: sideIncome.name,
+                    accountId: account.id, categoryId: sideIncome.id)
+            ]
         }
         let store = KMInMemoryStore(transactions: transactions, accounts: accounts, categories: categories, groups: groups)
         store.monthlySettings = try store.monthlySettings.applyingDefaultPlan(

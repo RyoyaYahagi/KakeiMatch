@@ -143,4 +143,82 @@ struct HomeCategoryRecordsTests {
         #expect(summary.categories.first { $0.categoryId == "food" }?.amountYen == 1_900)
         #expect(summary.categories.first { $0.categoryId == "daily" }?.amountYen == 100)
     }
+
+    @Test func inlineSelectorSeparatesMonthAndKindIndependently() throws {
+        let rows = [
+            expense("oct-food", "2026-10-01", -250, category: "food"),
+            expense("oct-same-kind-other-category", "2026-10-30", -700, category: "daily"),
+            expense("sep-food", "2026-09-30", -800, category: "food"),
+            KMTransaction(id: "oct-other-kind-same-category", date: KMDate(rawValue: "2026-10-31"),
+                          amountYen: 123, kind: .income, accountId: "card", categoryId: "food"),
+            KMTransaction(id: "oct-transfer", date: KMDate(rawValue: "2026-10-02"),
+                          amountYen: -700, kind: .transfer, accountId: "card", categoryId: "food", transferId: "pair")
+        ]
+        let expenseSelection = KMHomeCategorySelection(month: month, direction: .expense, categoryID: "food")
+        #expect(expenseSelection.query.kind == .expense)
+        #expect(expenseSelection.query.startDate == KMDate(rawValue: "2026-10-01"))
+        #expect(expenseSelection.query.endDate == KMDate(rawValue: "2026-10-31"))
+        #expect(expenseSelection.query.categoryId == "food")
+        #expect(expenseSelection.query.limit == nil)
+        let expenses = try KMHomeCategoryRecordsBuilder.make(rows, selection: expenseSelection, offbudgetAccountIDs: [])
+        #expect(expenses.rows.map(\.id) == ["oct-food"])
+        #expect(expenses.totalYen == 250)
+        let income = try KMHomeCategoryRecordsBuilder.make(rows,
+            selection: .init(month: month, direction: .income, categoryID: "food"), offbudgetAccountIDs: [])
+        #expect(income.rows.map(\.id) == ["oct-other-kind-same-category"])
+        #expect(income.totalYen == 123)
+        let previous = try KMHomeCategoryRecordsBuilder.make(rows,
+            selection: .init(month: KMYearMonth(rawValue: "2026-09"), direction: .expense, categoryID: "food"),
+            offbudgetAccountIDs: [])
+        #expect(previous.rows.map(\.id) == ["sep-food"])
+    }
+
+    @Test func inlineUncategorizedOnlyKeepsContributingPartsAndNoWildcardRows() throws {
+        let category = KMHomeCategorySelection(month: month, direction: .expense, categoryID: nil)
+        let rows = [
+            expense("uncategorized", "2026-10-11", -200, category: nil),
+            expense("categorized", "2026-10-12", -1_000, category: "food"),
+            split("parent-split", "2026-10-13", [(nil, -300), ("food", -500)])
+        ]
+        // The read may be broad for nil, but its in-place UI projection must not be.
+        #expect(category.query.categoryId == nil)
+        let result = try KMHomeCategoryRecordsBuilder.make(rows, selection: category, offbudgetAccountIDs: [])
+        #expect(result.rows.map(\.id) == ["parent-split", "uncategorized"])
+        #expect(result.rows.map(\.contributionYen) == [300, 200])
+        #expect(result.totalYen == 500)
+    }
+
+    @Test func incomeCategoryRecordsAgreeWithDisplayedTotalsAndKeepCanonicalParentIDs() throws {
+        let d = KMDate(rawValue: "2026-10-14")
+        let rows: [KMTransaction] = [
+            .init(id: "salary", date: d, amountYen: 1_000, kind: .income, accountId: "bank", categoryId: "salary"),
+            .init(id: "split-income", date: d, amountYen: 300, kind: .income, accountId: "bank", isSplit: true,
+                  splits: [.init(id: "child-salary", categoryId: "salary", amountYen: 200),
+                           .init(id: "child-adjustment", categoryId: "salary", amountYen: -20),
+                           .init(id: "child-no-category", categoryId: nil, amountYen: 120)]),
+            .init(id: "expense-wrong-kind", date: d, amountYen: -500, kind: .expense, accountId: "bank", categoryId: "salary"),
+            .init(id: "income-offbudget", date: d, amountYen: 3_000, kind: .income, accountId: "hidden", categoryId: "salary"),
+            .init(id: "linked-transfer", date: d, amountYen: 400, kind: .income, accountId: "bank",
+                  categoryId: "salary", transferId: "pair")
+        ]
+        let categories: [KMCategory] = [.init(id: "salary", name: "給与", isIncome: true)]
+        let grouped = try KMHomeIncomeCategory.make(transactions: rows, categories: categories,
+            offbudgetAccountIDs: ["hidden"], month: month)
+        let indexed = Dictionary(uniqueKeysWithValues: grouped.map { ($0.categoryID, $0.amountYen) })
+        let salary = try KMHomeCategoryRecordsBuilder.make(rows,
+            selection: .init(month: month, direction: .income, categoryID: "salary"), offbudgetAccountIDs: ["hidden"])
+        let uncategorized = try KMHomeCategoryRecordsBuilder.make(rows,
+            selection: .init(month: month, direction: .income, categoryID: nil), offbudgetAccountIDs: ["hidden"])
+        #expect(salary.rows.map(\.id) == ["salary", "split-income"])
+        #expect(salary.rows.map(\.contributionYen) == [1_000, 180])
+        #expect(salary.rows.last?.transaction.id == "split-income")
+        #expect(salary.totalYen == indexed["salary"])
+        #expect(uncategorized.rows.map(\.id) == ["split-income"])
+        #expect(uncategorized.totalYen == indexed[nil])
+    }
+
+    @Test func duplicateReadDoesNotProduceTwoRowsForOneDetailRoute() {
+        let row = expense("duplicate", "2026-10-05", -300, category: "food")
+        #expect(throws: (any Error).self) { try make([row, row], "food") }
+    }
 }

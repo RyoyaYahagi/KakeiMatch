@@ -12,11 +12,16 @@ final class HomeBottomInsetTests: XCTestCase {
 
             let home = app.otherElements["home.screen"]
             XCTAssertTrue(home.waitForExistence(timeout: 10))
-            let lastElement = app.buttons["home.monthRecords.all"]
-            XCTAssertTrue(lastElement.waitForExistence(timeout: 5))
+            // 「すべて見る」は見出しに移った。migrationの日時降順3件目を、本文末尾の測定点にする。
+            XCTAssertTrue(app.buttons["home.monthRecords.all"].waitForExistence(timeout: 5))
             for _ in 0..<4 {
                 app.scrollViews.firstMatch.swipeUp()
             }
+            let previewRows = app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier BEGINSWITH %@", "home.monthRecords.row."))
+            XCTAssertEqual(previewRows.count, 3, "合成fixtureの最新3件が本文末尾に並ぶ")
+            let lastElement = app.descendants(matching: .any)["home.monthRecords.row.fixture-transaction-008"]
+            XCTAssertTrue(lastElement.waitForExistence(timeout: 5))
             XCTAssertTrue(lastElement.isHittable)
             let bottomGap = app.buttons["home-tab"].frame.minY - lastElement.frame.maxY
             XCTAssertGreaterThanOrEqual(bottomGap, 0)
