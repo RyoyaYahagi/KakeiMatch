@@ -17,6 +17,8 @@ import Observation
     var errorMessage: String?
     var message: String?
     var runFeedback: String?
+    private(set) var importAwaitingReconciliation = false
+    var canRerun: Bool { run != nil || !imports.isEmpty || importAwaitingReconciliation }
     // This acknowledgement intentionally lasts only for this screen. Repository has no persistence API.
     var acknowledgedAttention: Set<String> = []
     var categoryRules: [KMCategoryLearningRule] = []
@@ -153,6 +155,32 @@ import Observation
         case undoReject(statement: String, receipt: String), undoIgnore(String)
     }
 
+    var unregisteredReceipts: [KMReceipt] {
+        receipts.filter(KMReconciliationBadgeCount.isUnregisteredReceipt)
+    }
+
+    var familyInboxCount: Int { presentation.pending.count + unregisteredReceipts.count }
+
+    func deleteUnregisteredReceipt(_ receipt: KMReceipt, repositories: KMRepositories?) async {
+        guard let repositories, !isBusy else { return }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        do {
+            // Recheck after the confirmation; a copy may have registered the receipt meanwhile.
+            guard let current = try await repositories.receipts.receipt(id: receipt.id),
+                  KMReconciliationBadgeCount.canDeleteUnregisteredReceipt(current) else {
+                try await reload(repositories)
+                errorMessage = "このレシートの状態が変わりました。もう一度確認してください。"
+                return
+            }
+            try await repositories.receipts.deleteReceipt(id: current.id)
+            try await reload(repositories)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func load(_ repositories: KMRepositories?) async {
         guard let repositories else {
             reconciledImportImpact = nil
@@ -222,6 +250,7 @@ import Observation
             _ = try await repositories.reconciliation.runReconciliation(id: UUID().uuidString, at: now(repositories))
             try await reload(repositories)
             runFeedback = KMReconciliationPresentation.runFeedback(before: before, after: presentation.matched.count)
+            importAwaitingReconciliation = false
         } catch {
             KMContactDiagnosticRecorder.shared.recordFailure(error, screen: .reconciliation)
             errorMessage = Self.errorText(error)
@@ -279,8 +308,13 @@ import Observation
             errorMessage = message
         }
     }
-    func importCSV(_ data: Data, provider: KMStatementProvider, repositories: KMRepositories?) async {
-        guard let repositories, !isBusy else { return }
+    @discardableResult
+    func importCSV(_ data: Data, provider: KMStatementProvider, repositories: KMRepositories?) async -> Bool {
+        guard !isBusy else { return false }
+        guard let repositories else {
+            errorMessage = "家計簿を読み込めません。アプリを開き直してください。"
+            return false
+        }
         isBusy = true; errorMessage = nil
         defer { isBusy = false }
         var saved = false
@@ -288,6 +322,7 @@ import Observation
         do {
             let result = try await repositories.statements.importStatement(data: data, provider: provider, at: now(repositories))
             saved = true
+            importAwaitingReconciliation = true
             // Including duplicate-only reimports. Import alone does not update the run.
             KMContactDiagnosticRecorder.shared.recordAction(.reconciliationRunStarted, screen: .reconciliation)
             _ = try await repositories.reconciliation.runReconciliation(id: UUID().uuidString, at: now(repositories))
@@ -300,9 +335,12 @@ import Observation
                 accountLinkPrompt = nil
             }
             message = KMReconciliationPresentation.importFeedback(result); runFeedback = nil
+            importAwaitingReconciliation = false
+            return true
         } catch {
             KMContactDiagnosticRecorder.shared.recordFailure(error, screen: saved ? .reconciliation : .statements)
-            errorMessage = (saved ? "明細は保存しましたが、照合結果を更新できませんでした。「もう一度照合する」を押してください。 " : "") + Self.errorText(error)
+            errorMessage = (saved ? "明細は保存しましたが、照合結果を更新できませんでした。「明細の取り込みと履歴」で、もう一度照合してください。 " : "") + Self.errorText(error)
+            return false
         }
     }
     static func errorText(_ error: Error) -> String {

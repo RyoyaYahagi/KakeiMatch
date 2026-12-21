@@ -22,15 +22,15 @@ final class HomeFlowTests: XCTestCase {
                 XCTAssertTrue(app.otherElements["home.screen"].waitForExistence(timeout: 10), state.fixture)
                 XCTAssertTrue(app.descendants(matching: .any)["home.monthly.expense"].waitForExistence(timeout: 10))
                 if state.fixture == "reconciliation" {
-                    XCTAssertTrue(app.staticTexts["確認すること"].waitForExistence(timeout: 5))
+                    XCTAssertTrue(app.staticTexts["home.attention.count"].waitForExistence(timeout: 5))
                 }
                 let attachment = XCTAttachment(screenshot: app.screenshot())
                 attachment.name = "home-\(state.name)-\(appearance)"
                 attachment.lifetime = .keepAlways
                 add(attachment)
                 if state.fixture == "reconciliation" {
-                    app.swipeUp()
-                    let categories = app.buttons["home.categories.all"]
+                    let categories = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.category.slice.")).firstMatch
+                    bringIntoView(categories, app: app)
                     XCTAssertTrue(categories.isHittable)
                     XCTAssertLessThan(categories.frame.maxY, app.buttons["home-tab"].frame.minY)
                     let scrolled = XCTAttachment(screenshot: app.screenshot())
@@ -53,15 +53,13 @@ final class HomeFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["home.month.current"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["この月の支出はありません。"].waitForExistence(timeout: 5))
         app.buttons["home.month.current"].tap()
-        let categories = app.buttons["home.categories.all"]
-        XCTAssertTrue(categories.waitForExistence(timeout: 5))
-        // 下部に「その月の記録」が並ぶ分ページが長く、1回の swipeUp では「すべてのカテゴリ」が画面の上へ出てしまう。
-        // ナビの上に見える位置まで送ってから、タップできることと、ナビに隠れないことを確かめる。
-        bringIntoView(categories, app: app)
-        XCTAssertTrue(categories.isHittable)
-        XCTAssertLessThan(categories.frame.maxY, app.buttons["home-tab"].frame.minY)
-        categories.tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "·")).firstMatch.exists)
+        let food = app.buttons["home.category.slice.fixture-category-0"]
+        bringIntoView(food, app: app)
+        XCTAssertTrue(food.isHittable)
+        XCTAssertLessThan(food.frame.maxY, app.buttons["home-tab"].frame.minY)
+        food.tap()
+        expectRecordsSearch(app, category: "食費", "年月を切り替えた後の凡例")
+        XCTAssertEqual(app.buttons["records.chip.start"].label, "期間：10/01〜10/31")
     }
 
     @MainActor
@@ -71,25 +69,28 @@ final class HomeFlowTests: XCTestCase {
         app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = "light"
         app.launch()
         XCTAssertTrue(app.buttons["home.attention.open"].waitForExistence(timeout: 10))
-        // ホームには照合の件数を出さない（箱の件数バッジも「N件 は一致しています」も無い）。箱と行は残る。
-        XCTAssertTrue(app.staticTexts["確認すること"].exists)
+        let heading = app.staticTexts["home.attention.count"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        XCTAssertTrue(heading.label.contains("確認することが"))
+        let count = heading.label.filter(\.isNumber)
+        XCTAssertFalse(count.isEmpty)
+        let tab = app.buttons["reconciliation-tab"]
+        XCTAssertTrue((tab.value as? String ?? tab.label).contains(count), "確認タブとホームの件数が一致")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.attention.row.")).firstMatch.exists)
-        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+件")).count, 0)
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "は一致しています")).count, 0)
         XCTAssertFalse(app.descendants(matching: .any)["home.matched"].exists)
+        XCTAssertFalse(app.buttons["reconciliation.importCsvButton"].exists)
         app.buttons["home.attention.open"].tap()
         XCTAssertTrue(app.otherElements["reconciliation.screen"].waitForExistence(timeout: 5))
     }
-    // MARK: カテゴリの記録をその場で開く
-    // fixture populated（2026年10月）：食費 fixture-category-0 は3件（transaction 009・008・004の順）、
-    // 水道・光熱 fixture-category-13 は1件（001）、通信 fixture-category-9 は1件（010）。
 
+    // MARK: カテゴリから絞り込んだ記録検索
     @MainActor private func launchFixture(_ fixture: String = "populated") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-UITestFixture", fixture]
         app.launchEnvironment["KM_UI_TEST_APPEARANCE"] = "light"
         app.launch()
-        XCTAssertTrue(app.buttons["home.categories.all"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["home.monthly.income"].waitForExistence(timeout: 10))
         return app
     }
     @MainActor private func launchPopulated() -> XCUIApplication { launchFixture("populated") }
@@ -122,53 +123,32 @@ final class HomeFlowTests: XCTestCase {
         bringIntoView(element, app: app)
         element.tap()
     }
-    @MainActor private func openAllCategories(_ app: XCUIApplication) {
-        let all = app.buttons["home.categories.all"]
-        tapInView(all, app: app)
-        XCTAssertTrue(app.buttons["home.category.row.fixture-category-0"].waitForExistence(timeout: 5))
+    @MainActor private func openCategory(_ id: String, app: XCUIApplication) {
+        tapInView(app.buttons["home.category.slice.fixture-category-\(id)"], app: app)
     }
-    @MainActor private func records(_ app: XCUIApplication, _ categoryId: String) -> XCUIElement {
-        app.descendants(matching: .any)["home.category.records.\(categoryId)"]
-    }
-    /// 展開の中の記録の行。識別子は行（`KMRecordRow`）の外側の要素に付き、Button ではないので、要素の種類を問わずに探す。
-    @MainActor private func recordRow(_ app: XCUIApplication, _ categoryId: String, _ transaction: String) -> XCUIElement {
-        app.descendants(matching: .any)["home.category.records.\(categoryId).row.fixture-transaction-\(transaction)"]
+
+    @MainActor private func searchRow(_ app: XCUIApplication, _ transaction: String) -> XCUIElement {
+        app.buttons["records.row.fixture-transaction-\(transaction)"]
     }
 
     @MainActor
     func testCategoryRowOpensItsRecordsInPlaceAndOnlyOneStaysOpen() throws {
         continueAfterFailure = false
         let app = launchPopulated()
-        openAllCategories(app)
-        let food = app.buttons["home.category.row.fixture-category-0"]
-        let utilities = app.buttons["home.category.row.fixture-category-13"]
-        XCTAssertEqual(food.value as? String, "折りたたみ")
-        XCTAssertFalse(records(app, "fixture-category-0").exists)
-
-        tapInView(food, app: app)
-        XCTAssertEqual(food.value as? String, "展開中")
-        XCTAssertTrue(records(app, "fixture-category-0").waitForExistence(timeout: 5))
-        // 日付の新しい順に3件。照合の件数は出さない。
-        let rows = ["009", "008", "004"].map { recordRow(app, "fixture-category-0", $0) }
+        XCTAssertFalse(app.buttons["home.categories.all"].exists, "ホームに記録一覧を展開しない")
+        openCategory("0", app: app)
+        expectRecordsSearch(app, category: "食費", "食費")
+        XCTAssertEqual(app.buttons["records.chip.start"].label, "期間：10/01〜10/31")
+        let rows = ["009", "008", "004"].map { searchRow(app, $0) }
         for row in rows { XCTAssertTrue(row.waitForExistence(timeout: 5), row.identifier) }
         XCTAssertLessThan(rows[0].frame.minY, rows[1].frame.minY)
         XCTAssertLessThan(rows[1].frame.minY, rows[2].frame.minY)
-        // 10件以下で全件出ているときは末尾の「記録で見る」ボタンを出さない。
-        XCTAssertFalse(app.buttons["home.category.records.fixture-category-0.open"].exists)
-        XCTAssertEqual(records(app, "fixture-category-0").staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "照合")).count, 0)
-
-        // 別の行を開くと、前の行は閉じる。
-        tapInView(utilities, app: app)
-        XCTAssertEqual(utilities.value as? String, "展開中")
-        XCTAssertTrue(records(app, "fixture-category-13").waitForExistence(timeout: 5))
-        XCTAssertTrue(recordRow(app, "fixture-category-13", "001").waitForExistence(timeout: 5))
-        XCTAssertEqual(food.value as? String, "折りたたみ")
-        XCTAssertFalse(records(app, "fixture-category-0").exists)
-
-        // もう一度押すと閉じる。
-        tapInView(utilities, app: app)
-        XCTAssertEqual(utilities.value as? String, "折りたたみ")
-        XCTAssertFalse(records(app, "fixture-category-13").exists)
+        XCTAssertFalse(searchRow(app, "010").exists, "他カテゴリは混ざらない")
+        app.buttons["home-tab"].tap()
+        openCategory("9", app: app)
+        expectRecordsSearch(app, category: "通信", "次に通信を選択")
+        XCTAssertTrue(searchRow(app, "010").waitForExistence(timeout: 5))
+        XCTAssertFalse(searchRow(app, "009").exists, "前のカテゴリ条件は残らない")
         app.terminate()
     }
 
@@ -176,14 +156,11 @@ final class HomeFlowTests: XCTestCase {
     func testLegendOpensAllCategoriesAndTheCategoryRow() throws {
         continueAfterFailure = false
         let app = launchPopulated()
-        XCTAssertFalse(app.buttons["home.category.row.fixture-category-9"].exists, "すべてのカテゴリは閉じている")
-        tapInView(app.buttons["home.category.slice.fixture-category-9"], app: app)
-        let row = app.buttons["home.category.row.fixture-category-9"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        XCTAssertEqual(row.value as? String, "展開中")
-        XCTAssertTrue(records(app, "fixture-category-9").waitForExistence(timeout: 5))
-        XCTAssertTrue(recordRow(app, "fixture-category-9", "010").waitForExistence(timeout: 5))
-        XCTAssertTrue(row.isHittable, "行まで送られて、画面に見えている")
+        XCTAssertFalse(app.buttons["home.category.row.fixture-category-9"].exists)
+        openCategory("9", app: app)
+        expectRecordsSearch(app, category: "通信", "凡例")
+        XCTAssertTrue(searchRow(app, "010").waitForExistence(timeout: 5))
+        XCTAssertTrue(searchRow(app, "010").isHittable)
         app.terminate()
     }
 
@@ -191,24 +168,19 @@ final class HomeFlowTests: XCTestCase {
     func testCategoryLinkAndRecordRowOpenTheRecordsSearch() throws {
         continueAfterFailure = false
         let app = launchFixture("home-category-overflow")
-        openAllCategories(app)
-        tapInView(app.buttons["home.category.row.fixture-category-0"], app: app)
-        XCTAssertTrue(records(app, "fixture-category-0").waitForExistence(timeout: 5))
-        let link = app.buttons["home.category.records.fixture-category-0.open"]
-        bringIntoView(link, app: app)
-        XCTAssertEqual(link.label, "このカテゴリの記録をすべて見る（全11件）")
-        link.tap()
-        expectRecordsSearch(app, category: "食費", "10件超のすべて見るリンク")
+        openCategory("0", app: app)
+        expectRecordsSearch(app, category: "食費", "カテゴリに11件ある場合")
+        let count = app.staticTexts["transaction-search-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        let result = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "11"), object: count)
+        XCTAssertEqual(XCTWaiter.wait(for: [result], timeout: 5), .completed, "ホームのプレビュー上限で検索を切らない")
         app.terminate()
 
         let again = launchPopulated()
-        openAllCategories(again)
-        tapInView(again.buttons["home.category.row.fixture-category-13"], app: again)
-        let row = recordRow(again, "fixture-category-13", "001")
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        XCTAssertFalse(again.buttons["home.category.records.fixture-category-13.open"].exists)
-        tapInView(row, app: again)
-        expectRecordsSearch(again, category: "水道・光熱", "記録の行")
+        openCategory("13", app: again)
+        expectRecordsSearch(again, category: "水道・光熱", "カテゴリに1件ある場合")
+        XCTAssertTrue(searchRow(again, "001").waitForExistence(timeout: 5))
+        XCTAssertFalse(searchRow(again, "009").exists)
         again.terminate()
     }
 
@@ -216,20 +188,40 @@ final class HomeFlowTests: XCTestCase {
     func testMonthSwitchClosesTheOpenCategory() throws {
         continueAfterFailure = false
         let app = launchPopulated()
-        openAllCategories(app)
-        let food = app.buttons["home.category.row.fixture-category-0"]
-        tapInView(food, app: app)
-        XCTAssertTrue(records(app, "fixture-category-0").waitForExistence(timeout: 5))
-
-        let previous = app.buttons["home.month.previous"]
-        tapInView(previous, app: app)
+        openCategory("0", app: app)
+        expectRecordsSearch(app, category: "食費", "10月")
+        app.buttons["home-tab"].tap()
+        tapInView(app.buttons["home.month.previous"], app: app)
         XCTAssertTrue(app.staticTexts["この月の支出はありません。"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["home.category.slice.fixture-category-0"].exists)
         tapInView(app.buttons["home.month.current"], app: app)
         XCTAssertTrue(app.staticTexts["この月の支出はありません。"].waitForNonExistence(timeout: 5))
-        if !food.waitForExistence(timeout: 3) { openAllCategories(app) }
-        XCTAssertTrue(food.waitForExistence(timeout: 5))
-        XCTAssertEqual(food.value as? String, "折りたたみ", "月を切り替えたら閉じる")
-        XCTAssertFalse(records(app, "fixture-category-0").exists)
+        XCTAssertFalse(app.buttons["records.searchBack"].exists, "以前の検索はホームに表示しない")
+        openCategory("0", app: app)
+        XCTAssertEqual(app.buttons["records.chip.start"].label, "期間：10/01〜10/31")
+        app.terminate()
+    }
+
+    @MainActor
+    func testIncomeDetailsUsesSelectedMonthAndIncomeOnlyRecordSearch() {
+        continueAfterFailure = false
+        let app = launchPopulated()
+        app.buttons["home.monthly.income"].tap()
+        let total = app.staticTexts["home.income.total"]
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        let category = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.income.category.")).firstMatch
+        tapInView(category, app: app)
+        XCTAssertTrue(app.buttons["records.searchBack"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["records.chip.start"].label, "期間：10/01〜10/31")
+        XCTAssertTrue(app.buttons["records.filter.income"].isSelected)
+        XCTAssertTrue(searchRow(app, "006").waitForExistence(timeout: 5))
+        XCTAssertFalse(searchRow(app, "010").exists)
+        app.buttons["home-tab"].tap()
+        if app.buttons["home.income.back"].exists { app.buttons["home.income.back"].tap() }
+        tapInView(app.buttons["home.month.previous"], app: app)
+        app.buttons["home.monthly.income"].tap()
+        XCTAssertTrue(app.staticTexts["この月の収入はありません。"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.income.category.")).firstMatch.exists)
         app.terminate()
     }
 
@@ -251,9 +243,11 @@ final class HomeFlowTests: XCTestCase {
         let heading = app.staticTexts["home.monthRecords"]
         bringIntoView(heading, app: app)
         XCTAssertEqual(heading.label, "今月の記録")
+        let preview = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.monthRecords.row."))
+        XCTAssertEqual(preview.count, 3)
         let allButton = app.buttons["home.monthRecords.all"]
         bringIntoView(allButton, app: app)
-        XCTAssertEqual(allButton.label, "この月の記録をすべて見る（全11件）")
+        XCTAssertEqual(allButton.label, "この月の記録をすべて見る、全11件")
 
         tapInView(app.buttons["home.month.previous"], app: app)
         XCTAssertTrue(app.buttons["home.month.current"].waitForExistence(timeout: 5))

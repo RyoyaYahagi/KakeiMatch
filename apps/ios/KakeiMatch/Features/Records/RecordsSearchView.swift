@@ -38,10 +38,18 @@ struct KMRecordsSearchView: View {
             .padding(.horizontal, KMSpacing.space3).frame(minHeight: 48)
             .background(KMColor.surface, in: RoundedRectangle(cornerRadius: KMRadius.lg))
             .overlay { RoundedRectangle(cornerRadius: KMRadius.lg).stroke(KMColor.primary, lineWidth: 2) }
+            KMSegmentedControl(
+                options: KMRecordsFilter.allCases.map { KMSegment(id: $0.rawValue, label: $0.label) },
+                selection: Binding(get: { model.search.kind.isEmpty ? KMRecordsFilter.all.rawValue : model.search.kind },
+                    set: { value in
+                        model.search.kind = value == KMRecordsFilter.all.rawValue ? "" : value
+                    }),
+                identifier: "records.filter"
+            )
+            .padding(.top, KMSpacing.space2)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: KMSpacing.space2) {
                     chip("期間", value: period, field: "start")
-                    chip("種類", value: KMRecordsFilter(rawValue: model.appliedSearch.kind)?.label ?? "", field: "kind")
                     chip("カテゴリ", value: model.categories.first { $0.id == model.appliedSearch.categoryId }?.name ?? "", field: "category")
                 }
                 HStack(spacing: KMSpacing.space2) {
@@ -55,13 +63,13 @@ struct KMRecordsSearchView: View {
                     Text("詳細条件")
                 }.frame(minHeight: 44)
             }
-            .buttonStyle(.plain).foregroundStyle(KMColor.text).accessibilityIdentifier("records.advanced")
+            .buttonStyle(KMButtonStyle(role: .secondary)).accessibilityIdentifier("records.advanced")
             .accessibilityValue(advanced ? "展開" : "折りたたみ").padding(.top, KMSpacing.space2)
             if advanced { fields }
             Button { focused = nil; advanced = false; Task { await model.performSearch(clear: true) } } label: {
                 HStack(spacing: KMSpacing.space1) { KMIcon(name: "close", size: 20); Text("条件をすべて解除") }
             }
-            .buttonStyle(KMButtonStyle(role: .text)).accessibilityIdentifier("records.searchClear")
+            .buttonStyle(KMButtonStyle(role: .secondary)).accessibilityIdentifier("records.searchClear")
             .padding(.top, KMSpacing.space3)
             HStack {
                 Text("\(model.searchRows.count)件").font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
@@ -146,15 +154,7 @@ struct KMRecordsSearchView: View {
         return draft.minimum.isEmpty && draft.maximum.isEmpty ? "" : draft.minimum + "〜" + draft.maximum + "円"
     }
     @ViewBuilder private func chip(_ label: String, value: String, field: String) -> some View {
-        if field == "kind" {
-            Menu {
-                Picker(label, selection: $model.search.kind) {
-                    Text("すべて").tag("")
-                    ForEach(KMRecordsFilter.allCases.filter { $0 != .all }, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
-                }
-            } label: { chipLabel(label, value: value) }
-            .accessibilityIdentifier("records.chip.kind")
-        } else if field == "category" {
+        if field == "category" {
             Menu {
                 Picker(label, selection: $model.search.categoryId) {
                     Text("すべて").tag("")

@@ -3,9 +3,18 @@ import SwiftUI
 struct ReconciliationView: View {
     var onCreateRecord: (KMEntryInitialValues) -> Void = { _ in }
     var onOpenBackup: () -> Void = {}
+    var onOpenReceipt: (String) -> Void = { _ in }
+    var onInboxChanged: () -> Void = {}
     @Environment(\.repositories) private var repositories
     @State private var model = KMReconciliationModel()
-    @State private var importerExpanded = false
+    private enum Page: Equatable { case inbox, operations, importCSV, result }
+    @State private var page = Page.inbox
+    @State private var importReturn = Page.inbox
+    @State private var requestedRow: String?
+    @State private var pendingToDelete: KMReceipt?
+    @State private var provider: KMStatementProvider = .paypayCard
+    @State private var selectedData: Data?
+    @State private var filename: String?
     @State private var matchedExpanded = false
     @State private var ignoredExpanded = false
     @State private var suspectedExpanded = false
@@ -29,89 +38,229 @@ struct ReconciliationView: View {
     var body: some View {
         ScrollViewReader { scroll in
             VStack(alignment: .leading, spacing: KMSpacing.space3) {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: KMSpacing.space2) {
-                            Text("照合").font(KMTypography.body(22, weight: .bold)).foregroundStyle(KMColor.text)
-                            if model.run != nil { rerunButton }
-                        }
-                    } else {
-                        HStack {
-                            Text("照合").font(KMTypography.body(22, weight: .bold)).foregroundStyle(KMColor.text)
-                            Spacer(minLength: 8)
-                            if model.run != nil { rerunButton }
-                        }
-                    }
-                }
+                pageHeading.id("reconciliation-top")
                 undoToast
+                failures
+                reconciledProtectionNoticeSection
                 if let error = model.errorMessage {
                     KMBanner(status: .danger, title: "照合情報を確認してください", detail: error,
                              actionTitle: "もう一度読み込む", action: { Task { await model.load(repositories) } })
                         .accessibilityIdentifier("reconciliation.error")
                 }
-                if let message = model.message { Text(message).font(KMTypography.note).accessibilityIdentifier("message") }
-                if model.isLoading { ProgressView().frame(maxWidth: .infinity) }
-                else if let run = model.run {
-                    Text(model.runFeedback ?? "最終照合 \(KMReconciliationPresentation.timestamp(run.completedAt))。記録を追加・修正したら、もう一度照合すると新しい一致を探します。")
-                        .font(KMTypography.note).foregroundStyle(KMColor.muted)
-                        .lineSpacing(5).accessibilityIdentifier("reconciliation.runStatus")
-                    failures
-                    reconciledProtectionNoticeSection
-                    accountLinkPromptSection
-                    tiles(scroll)
-                    attention(scroll)
-                    if model.presentation.waiting > 0 {
-                        Text("明細待ちの支出 \(model.presentation.waiting)件（明細を取り込むと照合します）")
-                            .font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
-                    }
-                    VStack(spacing: 0) {
-                        Button { importerExpanded.toggle() } label: {
-                            HStack(spacing: 8) { KMIcon(name: "upload", size: 20); Text("明細CSVを取り込む"); Spacer() }
-                                .frame(minHeight: 44)
-                        }.buttonStyle(KMButtonStyle(role: .secondary))
-                            .accessibilityIdentifier("reconciliation.importCsvButton")
-                            .accessibilityValue(importerExpanded ? "展開中" : "折りたたみ")
-                        if importerExpanded { importer }
-                    }.overlay(alignment: .top) { rule }.overlay(alignment: .bottom) { rule }
-                        .padding(.vertical, 4)
-                    pendingSection
-                    histories
+                if let message = model.message, page != .result {
+                    Text(message).font(KMTypography.note).accessibilityIdentifier("message")
+                }
+                if model.isLoading {
+                    ProgressView().frame(maxWidth: .infinity)
                 } else {
-                    reconciledProtectionNoticeSection
-                    Text("明細を取り込んでから照合してください。")
-                        .foregroundStyle(KMColor.muted).font(KMTypography.body(14))
-                    importer
+                    switch page {
+                    case .inbox: inbox
+                    case .operations: operations(scroll)
+                    case .importCSV: importer
+                    case .result: importResult
+                    }
                 }
             }
             .disabled(model.isBusy)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .contain).accessibilityIdentifier("reconciliation.screen")
-            // 判断した行は一覧から消えるので、画面の途中にいても案内が見える位置まで戻す。
+            .onChange(of: page) { _, _ in
+                Task { @MainActor in
+                    await Task.yield()
+                    scroll.scrollTo(requestedRow ?? "reconciliation-top", anchor: .top)
+                    requestedRow = nil
+                }
+            }
             .onChange(of: model.undoNotice?.id) { _, id in
                 guard id != nil, let message = model.undoNotice?.message else { return }
                 scroll.scrollTo("reconciliation-undo", anchor: .top)
                 AccessibilityNotification.Announcement(message).post()
             }
         }
-        .task { await model.load(repositories) }
+        .task { await model.load(repositories); onInboxChanged() }
+        .onChange(of: model.familyInboxCount) { _, _ in onInboxChanged() }
         .onChange(of: model.run?.runId) { _, _ in
-            // PWA reviewPage redraws disclosures after each persisted decision/run.
             expandedRows = []; matchedExpanded = false; ignoredExpanded = false
-            suspectedExpanded = false; importerExpanded = false; openHistoryGroups = []
+            suspectedExpanded = false; openHistoryGroups = []
         }
         .onChange(of: historyGroupingRaw) { _, _ in
-            // 軸を切り替えたら開閉を捨て、開いている履歴の先頭グループだけを開き直す。行の展開は保つ。
             openHistoryGroups = []
             for history in History.allCases where isExpanded(history) { openFirstGroup(history) }
         }
-        .onChange(of: model.accountLinkPrompt) { _, _ in
-            selectedLinkAccountId = ""
-        }
+        .onChange(of: model.accountLinkPrompt) { _, _ in selectedLinkAccountId = "" }
         .alert(item: $confirmation) { value in
             Alert(title: Text(value.title), message: Text(value.message),
-                  primaryButton: .default(Text(value.title)) { perform(value.action) }, secondaryButton: .cancel(Text("キャンセル")))
+                primaryButton: .default(Text(value.title)) { perform(value.action) }, secondaryButton: .cancel(Text("キャンセル")))
+        }
+        .confirmationDialog("「\(pendingToDelete.map(KMRecordsPresentation.pendingTitle) ?? "")」を削除しますか？このレシート画像と確認待ちの内容も削除されます。",
+            isPresented: Binding(get: { pendingToDelete != nil }, set: { if !$0 { pendingToDelete = nil } }),
+            titleVisibility: .visible) {
+                if let receipt = pendingToDelete {
+                    Button("削除", role: .destructive) {
+                        pendingToDelete = nil
+                        Task { await model.deleteUnregisteredReceipt(receipt, repositories: repositories) }
+                    }
+                }
+                Button("キャンセル", role: .cancel) { pendingToDelete = nil }
+            }
+    }
+
+    private var pageHeading: some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space1) {
+            if page != .inbox {
+                Button {
+                    page = page == .importCSV ? importReturn : .inbox
+                } label: {
+                    HStack(spacing: KMSpacing.space1) {
+                        KMIcon(name: "chevronLeft", size: 18)
+                        Text(page == .importCSV && importReturn == .operations ? "明細の取り込みと履歴へ戻る" : "確認へ戻る")
+                    }
+                }
+                .buttonStyle(KMButtonStyle(role: .text))
+                .accessibilityIdentifier("reconciliation.subpageBack")
+            }
+            Text(pageTitle).font(KMTypography.body(22, weight: .bold)).foregroundStyle(KMColor.text)
+                .accessibilityAddTraits(.isHeader)
         }
     }
+
+    private var pageTitle: String {
+        switch page {
+        case .inbox: "確認"
+        case .operations: "明細の取り込みと履歴"
+        case .importCSV: "カード明細を取り込む"
+        case .result: "明細の取り込み結果"
+        }
+    }
+
+    @ViewBuilder private var inbox: some View {
+        accountLinkPromptSection
+        if model.familyInboxCount == 0 {
+            VStack(spacing: KMSpacing.space3) {
+                Image(systemName: "checkmark")
+                    .font(KMTypography.body(32, weight: .semibold))
+                    .foregroundStyle(KMColor.success)
+                    .frame(width: 76, height: 76)
+                    .background(KMColor.successSoft, in: Circle())
+                    .accessibilityHidden(true)
+                Text("確認することはありません").font(KMTypography.body(17, weight: .bold))
+                    .accessibilityIdentifier("reconciliation.empty")
+                Text("カード明細を取り込むと、記録と合わないものだけをここに出します。")
+                    .font(KMTypography.text).foregroundStyle(KMColor.muted)
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, KMSpacing.space4)
+            importEntry(returnTo: .inbox)
+            if model.errorMessage == nil,
+               let day = KMReconciliationPresentation.lastNewStatementImportDay(model.imports.map(\.value)) {
+                Text("前回の新規取り込み：\(day)")
+                    .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("reconciliation.lastNewStatementImport")
+            }
+        } else {
+            ForEach(model.unregisteredReceipts) { receipt in pendingReceiptRow(receipt) }
+            pendingSection
+        }
+        Button { page = .operations } label: {
+            HStack {
+                Text("明細の取り込みと履歴")
+                Spacer(minLength: 0)
+                KMIcon(name: "chevronRight", size: 18)
+            }
+            .frame(minHeight: KMLayout.minimumHit)
+        }
+        .buttonStyle(KMButtonStyle(role: .secondary))
+        .accessibilityIdentifier("reconciliation.operations")
+    }
+
+    private func importEntry(returnTo: Page) -> some View {
+        Button {
+            importReturn = returnTo
+            page = .importCSV
+        } label: {
+            HStack(spacing: KMSpacing.space2) {
+                KMIcon(name: "upload", size: 20)
+                Text("カード明細を取り込む")
+            }.frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit)
+        }
+        .buttonStyle(KMButtonStyle(role: .primary))
+        .accessibilityIdentifier("reconciliation.importCsvButton")
+    }
+
+    private func operations(_ scroll: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space3) {
+            importEntry(returnTo: .operations)
+            if model.canRerun { rerunButton }
+            if let run = model.run {
+                Text(model.runFeedback ?? "最終照合 \(KMReconciliationPresentation.timestamp(run.completedAt))。記録を追加・修正したら、もう一度照合できます。")
+                    .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                    .lineSpacing(5).accessibilityIdentifier("reconciliation.runStatus")
+                tiles(scroll)
+                attention(scroll)
+                if model.presentation.waiting > 0 {
+                    Text("明細待ちの支出 \(model.presentation.waiting)件（明細を取り込むと照合します）")
+                        .font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
+                }
+                histories
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("reconciliation.operations.screen")
+    }
+
+    private var importResult: some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space3) {
+            if let message = model.message {
+                Text(message).font(KMTypography.text)
+                    .accessibilityIdentifier("message")
+            }
+            accountLinkPromptSection
+            Text("現在の照合結果").font(KMTypography.note).foregroundStyle(KMColor.muted)
+            Text("記録と合ったもの：\(model.presentation.matched.count)件")
+            Text("カード明細で確認が必要なもの：\(model.presentation.pending.count)件")
+            if model.presentation.failures.count > 0 {
+                Text("家計簿への反映待ち：\(model.presentation.failures.count)件")
+            }
+            Button(model.familyInboxCount == 0 ? "確認に戻る" : "確認する（\(model.familyInboxCount)件）") {
+                page = .inbox
+            }
+            .buttonStyle(KMButtonStyle(role: .primary))
+            .accessibilityIdentifier("reconciliation.returnAfterImport")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("reconciliation.importResult")
+    }
+
+    private func pendingReceiptRow(_ receipt: KMReceipt) -> some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space1) {
+            Button { onOpenReceipt(receipt.id) } label: {
+                HStack(spacing: KMSpacing.space2) {
+                    KMIcon(name: "receipt", size: 20).foregroundStyle(KMColor.warning)
+                        .frame(width: KMLayout.recordIcon, height: KMLayout.recordIcon)
+                        .background(KMColor.warningSoft, in: Circle())
+                    VStack(alignment: .leading, spacing: KMSpacing.space1) {
+                        Text("未登録のレシート").font(KMTypography.note).foregroundStyle(KMColor.muted)
+                        Text(KMRecordsPresentation.pendingTitle(receipt))
+                            .font(KMTypography.body(16, weight: .medium)).foregroundStyle(KMColor.text)
+                        Text("内容を確認して登録してください").font(KMTypography.note).foregroundStyle(KMColor.muted)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    KMIcon(name: "chevronRight", size: 18).foregroundStyle(KMColor.muted)
+                }
+                .frame(minHeight: 60).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("records.pending.\(receipt.id)")
+            if KMReconciliationBadgeCount.canDeleteUnregisteredReceipt(receipt) {
+                Button("削除") { pendingToDelete = receipt }.buttonStyle(KMButtonStyle(role: .destructive))
+                    .accessibilityLabel("削除: \(KMRecordsPresentation.pendingTitle(receipt))")
+            }
+            rule
+        }
+    }
+
     private var rule: some View { Rectangle().fill(KMColor.border).frame(height: 1) }
 
     @ViewBuilder private var undoToast: some View {
@@ -131,8 +280,20 @@ struct ReconciliationView: View {
             .accessibilityIdentifier("reconciliation.runAgain")
     }
     private var importer: some View {
-        ReconciliationImporter(model: model, repositories: repositories)
+        VStack(alignment: .leading, spacing: KMSpacing.space3) {
+            if model.importAwaitingReconciliation {
+                Button("明細の取り込みと履歴で再照合する") { page = .operations }
+                    .buttonStyle(KMButtonStyle(role: .secondary))
+                    .accessibilityIdentifier("reconciliation.importRecover")
+            }
+            ReconciliationImporter(model: model, repositories: repositories, provider: $provider,
+                selectedData: $selectedData, filename: $filename, onImported: {
+                    page = .result
+                    onInboxChanged()
+                })
+        }
     }
+
     private func perform(_ action: KMReconciliationModel.Action) {
         Task { await model.perform(action, repositories: repositories) }
     }
@@ -238,7 +399,10 @@ struct ReconciliationView: View {
             .accessibilityIdentifier("reconciliation.counts")
     }
     private func revealPending(_ status: KMReconciliationStatementResult.Status, _ scroll: ScrollViewProxy) {
-        if let row = model.presentation.pending.first(where: { $0.status == status }) { scroll.scrollTo(row.id, anchor: .top) }
+        if let row = model.presentation.pending.first(where: { $0.status == status }) {
+            if page == .inbox { scroll.scrollTo(row.id, anchor: .top) }
+            else { requestedRow = row.id; page = .inbox }
+        }
     }
     private func tile(_ label: String, count: Int, status: KMStatus, action: @escaping () -> Void) -> some View {
         Button(action: action) {

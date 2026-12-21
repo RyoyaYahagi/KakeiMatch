@@ -142,8 +142,9 @@ import Testing
         #expect(empty.monthRecordCount == 0)
 
         #expect(!HomeView.showsAllMonthRecordsButton(totalCount: 0))
-        #expect(!HomeView.showsAllMonthRecordsButton(totalCount: 1))
-        #expect(!HomeView.showsAllMonthRecordsButton(totalCount: 10))
+        #expect(HomeView.showsAllMonthRecordsButton(totalCount: 1))
+        #expect(HomeView.showsAllMonthRecordsButton(totalCount: 3))
+        #expect(HomeView.showsAllMonthRecordsButton(totalCount: 10))
         #expect(HomeView.showsAllMonthRecordsButton(totalCount: 11))
     }
 

@@ -18,6 +18,34 @@ struct ReconciliationBadgeCountTests {
               excludedFromSpending: nil, undoRequestedAt: nil, errorCode: nil, createdAt: now, updatedAt: now)
     }
 
+    @Test func familyInboxCountsOnlyActionableStatementsAndUnregisteredReceipts() {
+        let fixture = run([("review", .needsReview), ("missing", .unmatchedStatement), ("matched", .matched),
+                           ("suspect", .needsReview), ("already-decided", .unmatchedStatement),
+                           ("removed-statement", .needsReview)])
+        let suspect = [KMSuspectedStatement(statementId: "suspect", markedAt: now)]
+        let resolved = [resolution("already-decided", status: .failed)]
+        func receipt(_ id: String, _ status: KMReceipt.RegistrationStatus, linked: Bool = false) -> KMReceipt {
+            .init(id: id, createdAt: now, updatedAt: now, image: nil, extraction: nil, aiFlowId: nil,
+                  itemCategories: nil, reviewedWarnings: nil, classificationAttempt: nil,
+                  aiSuggestion: .init(categoryId: nil, source: .unclassified, probabilities: nil, model: nil,
+                                      attemptedAt: nil, flowId: nil, categoryRules: nil), confirmedValue: nil,
+                  registration: .init(status: status, actualTransactionId: linked ? "registered" : nil, lastError: nil))
+        }
+        let pending = receipt("pending", .pending)
+        let processing = receipt("processing", .processing)
+        let failed = receipt("failed", .failed)
+        let data = [pending, processing, failed, receipt("registered", .applied, linked: true), receipt("deleted", .deleted)]
+        let statements: Set<String> = ["review", "missing", "matched", "suspect", "already-decided"]
+        #expect(KMReconciliationBadgeCount.familyInboxCount(run: fixture, resolutions: resolved, suspected: suspect,
+            receipts: data, statementIDs: statements) == 5)
+        #expect(KMReconciliationBadgeCount.familyInboxCount(run: nil, resolutions: [], suspected: [],
+            receipts: data, statementIDs: []) == 3)
+        #expect(KMReconciliationBadgeCount.canDeleteUnregisteredReceipt(pending))
+        #expect(!KMReconciliationBadgeCount.canDeleteUnregisteredReceipt(processing))
+        #expect(!KMReconciliationBadgeCount.canDeleteUnregisteredReceipt(failed))
+        #expect(!KMReconciliationBadgeCount.canDeleteUnregisteredReceipt(receipt("ambiguous", .pending, linked: true)))
+    }
+
     @Test func countsNeedsReviewUnmatchedSuspectedAndEveryUnappliedStatus() {
         let fixture = run([("review", .needsReview), ("missing", .unmatchedStatement), ("matched", .matched)])
         let resolutions = [resolution("pending", status: .pending), resolution("processing", status: .processing),

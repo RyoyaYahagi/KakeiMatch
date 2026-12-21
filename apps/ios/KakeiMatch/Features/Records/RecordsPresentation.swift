@@ -27,6 +27,12 @@ struct KMRecordsSearchDraft: Equatable, Sendable {
         )
     }
 
+    static func forIncomeCategory(_ categoryId: String, in month: KMYearMonth) -> KMRecordsSearchDraft {
+        var draft = forCategory(categoryId, in: month)
+        draft.kind = KMRecordsFilter.income.rawValue
+        return draft
+    }
+
     static func forMonth(_ month: KMYearMonth) -> KMRecordsSearchDraft {
         KMRecordsSearchDraft(
             startDate: month.firstDay.rawValue,

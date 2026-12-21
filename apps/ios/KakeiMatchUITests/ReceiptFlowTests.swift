@@ -76,9 +76,15 @@ final class ReceiptFlowTests: XCTestCase {
                 XCTAssertTrue(app.buttons["receipt.manualButton"].exists)
                 XCTAssertFalse(app.buttons["receipt.retryButton"].exists)
                 let scroll = app.scrollViews.firstMatch
-                scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).press(forDuration: 0.01,
-                    thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
-                XCTAssertTrue(app.staticTexts["! 読み取れませんでした"].isHittable)
+                let bannerTitle = app.staticTexts["receipt.failureTitle"]
+                for _ in 0..<4 where !bannerTitle.isHittable {
+                    scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).press(forDuration: 0.01,
+                        thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+                }
+                XCTAssertTrue(bannerTitle.isHittable)
+                XCTAssertEqual(bannerTitle.label, "! 読み取れませんでした")
+                XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "identifier == %@", "receipt.failureTitle")).count, 1)
+                XCTAssertFalse(app.staticTexts["receipt.error"].exists, "同じ読み取りエラーを重ねて出さない")
                 // This device cannot use AI at all; the photo is not the cause, so no retake.
                 XCTAssertFalse(app.buttons["receipt.retakeButton"].exists)
             }
@@ -121,9 +127,11 @@ extension ReceiptFlowTests {
         let app = XCUIApplication()
         app.launchArguments = ["-UITestFixture", "receipt", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
         app.launch()
-        let receiptTab = app.buttons["receipt-tab"]
-        XCTAssertTrue(receiptTab.waitForExistence(timeout: 15))
-        receiptTab.tap()
+        let recordsTab = app.buttons["receipt-tab"]
+        XCTAssertTrue(recordsTab.waitForExistence(timeout: 15))
+        recordsTab.tap()
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "records.pending.")).firstMatch.exists)
+        app.buttons["reconciliation-tab"].tap()
         let pending = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "records.pending.")).firstMatch
         XCTAssertTrue(pending.waitForExistence(timeout: 15))
         pending.tap()
@@ -198,9 +206,11 @@ extension ReceiptFlowTests {
         let app = XCUIApplication()
         app.launchArguments = ["-UITestFixture", "receipt", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
         app.launch()
-        let receiptTab = app.buttons["receipt-tab"]
-        XCTAssertTrue(receiptTab.waitForExistence(timeout: 15))
-        receiptTab.tap()
+        let recordsTab = app.buttons["receipt-tab"]
+        XCTAssertTrue(recordsTab.waitForExistence(timeout: 15))
+        recordsTab.tap()
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "records.pending.")).firstMatch.exists)
+        app.buttons["reconciliation-tab"].tap()
         let pending = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "records.pending.")).firstMatch
         XCTAssertTrue(pending.waitForExistence(timeout: 15))
         pending.tap()

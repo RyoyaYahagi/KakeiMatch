@@ -4,16 +4,17 @@ import UniformTypeIdentifiers
 struct ReconciliationImporter: View {
     @Bindable var model: KMReconciliationModel
     var repositories: KMRepositories?
-    @State private var provider: KMStatementProvider = .paypayCard
+    @Binding var provider: KMStatementProvider
+    @Binding var selectedData: Data?
+    @Binding var filename: String?
+    var onImported: () -> Void = {}
     @State private var showsFiles = false
-    @State private var selectedData: Data?
-    @State private var filename: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("PayPayカード、三井住友カード、楽天カード、イオンカードのCSVに対応しています。ファイルはこの端末で処理します。")
                 .font(KMTypography.body(14)).foregroundStyle(KMColor.muted).lineSpacing(5)
-            Text("明細サービス")
+            Text("どのカード？")
             Menu {
                 Picker("明細サービス", selection: $provider) {
                     ForEach(KMStatementDownload.providers, id: \.self) { value in Text(KMStatementDownload.label(value)).tag(value) }
@@ -44,8 +45,10 @@ struct ReconciliationImporter: View {
             Button(model.isBusy ? "取り込み中…" : "取り込んで照合") {
                 guard let data = selectedData else { model.errorMessage = "CSVファイルを選択してください。"; return }
                 Task {
-                    await model.importCSV(data, provider: provider, repositories: repositories)
-                    if model.errorMessage == nil { selectedData = nil; filename = nil }
+                    if await model.importCSV(data, provider: provider, repositories: repositories) {
+                        selectedData = nil; filename = nil
+                        onImported()
+                    }
                 }
             }.buttonStyle(KMButtonStyle(role: .primary)).fixedSize(horizontal: true, vertical: false)
                 .accessibilityIdentifier("reconciliation.importButton")

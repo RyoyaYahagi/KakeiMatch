@@ -63,12 +63,12 @@ struct ReceiptView: View {
                 .onChange(of: focusedField) { _, field in
                     if let field { scroll.scrollTo(field, anchor: .center) }
                 }
-                if model.pane == "overview" || model.didSave || model.isReading || model.error != nil || model.status != nil || totalError != nil {
+                if model.pane == "overview" || model.didSave || model.isReading || isFailed || model.error != nil || model.status != nil || totalError != nil {
                     VStack(alignment: .leading, spacing: KMSpacing.space2) {
                         if let totalError {
                             Text("! \(totalError)").font(KMTypography.note).foregroundStyle(KMColor.danger)
                         }
-                        if let error = model.error {
+                        if let error = separateEditorError {
                             Text("! \(error)").font(KMTypography.note).foregroundStyle(KMColor.danger)
                                 .accessibilityIdentifier("receipt.error")
                             if model.blockedByUnclassifiedItems {
@@ -91,14 +91,8 @@ struct ReceiptView: View {
                             .buttonStyle(KMButtonStyle(role: .primary)).disabled(true)
                         Button(model.phase == .categorizing ? "分類を待たずに自分で選ぶ" : "待たずに手で入力する") { model.stopWaiting() }
                             .buttonStyle(KMButtonStyle(role: .text)).accessibilityIdentifier("receipt.stopWaiting")
-                    } else if case .failed(let failure) = model.phase, KMReceiptPresentation.retryable(failure) {
-                        Button("もう一度読み取る") {
-                            confirmsReread = model.receipt?.extraction != nil
-                            if !confirmsReread { KMNativeAIConsent.shared.request { model.startReading() } }
-                        }
-                            .buttonStyle(KMButtonStyle(role: .primary)).accessibilityIdentifier("receipt.retryButton")
-                        Button("手で入力して続ける") { model.stopWaiting(); model.error = nil }
-                            .buttonStyle(KMButtonStyle(role: .text)).accessibilityIdentifier("receipt.manualButton")
+                    } else if case .failed(let failure) = model.phase {
+                        readingFailureActions(failure)
                     } else if model.pane == "overview" {
                         saveButton
                     }
@@ -202,6 +196,46 @@ struct ReceiptView: View {
         KMGuestStartDialog(identifierPrefix: "receipt", cancel: { model.cancelGuestStart() }, start: { await model.confirmGuestStart() })
     }
 
+    private var separateEditorError: String? {
+        guard let error = model.error else { return nil }
+        if case .failed(let failure) = model.phase,
+           (error == KMReceiptPresentation.failureMessage(failure, isGuest: model.failedAsGuest)
+                || error == KMReceiptPresentation.failureMessage(failure)) {
+            return nil
+        }
+        return error
+    }
+
+    private func readingFailureActions(_ failure: KMAPIError) -> some View {
+        let presentation = KMReceiptPresentation.readingFailure(failure, guest: model.failedAsGuest)
+        return VStack(alignment: .leading, spacing: KMSpacing.space2) {
+            Text(presentation.title)
+                .font(KMTypography.body(15, weight: .bold)).foregroundStyle(KMColor.danger)
+                .accessibilityIdentifier("receipt.failureTitle")
+            Text(presentation.message).font(KMTypography.note).fixedSize(horizontal: false, vertical: true)
+            Text(model.imageIsSaved ? "写真と入力した内容はこの端末に残っています。" : "入力した内容はそのままです。")
+                .font(KMTypography.note).foregroundStyle(KMColor.muted)
+            Button("手で入力して続ける") { model.stopWaiting(); model.error = nil }
+                .buttonStyle(KMButtonStyle(role: .primary)).accessibilityIdentifier("receipt.manualButton")
+            if KMReceiptPresentation.retryable(failure) {
+                Button("もう一度読み取る") {
+                    confirmsReread = model.receipt?.extraction != nil
+                    if !confirmsReread { KMNativeAIConsent.shared.request { model.startReading() } }
+                }
+                .buttonStyle(KMButtonStyle(role: .secondary)).accessibilityIdentifier("receipt.retryButton")
+            }
+            if presentation.photoProblem {
+                Button("撮り直す") { openCamera() }
+                    .buttonStyle(KMButtonStyle(role: .secondary)).accessibilityIdentifier("receipt.retakeButton")
+            }
+        }
+        .padding(KMSpacing.space3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(KMColor.dangerSoft, in: RoundedRectangle(cornerRadius: KMRadius.lg))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("receipt.failure")
+    }
+
     private var saveButton: some View {
         Button { focusedField = nil; Task { await model.save() } } label: {
             Text(model.saving ? (editing ? "保存しています…" : "登録しています…") : (editing ? "変更を保存する" : "登録する"))
@@ -282,24 +316,8 @@ struct ReceiptView: View {
             if !editing, model.imageData != nil {
                 Text("画像から店名・日付・金額・品目を読み取り、カテゴリを設定します。")
                     .font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
-                if model.isReading || isFailed { progress }
-                if case .failed(let failure) = model.phase {
-                    let view = KMReceiptPresentation.readingFailure(failure, guest: model.failedAsGuest)
-                    VStack(alignment: .leading, spacing: KMSpacing.space2) {
-                        Text(view.title).bold().foregroundStyle(KMColor.danger)
-                            .accessibilityIdentifier("receipt.failureTitle")
-                        Text(view.message).fixedSize(horizontal: false, vertical: true)
-                        if view.photoProblem {
-                            Button("撮り直す") { openCamera() }.accessibilityIdentifier("receipt.retakeButton")
-                        }
-                        if !KMReceiptPresentation.retryable(failure) {
-                            Button("手で入力して続ける") { model.stopWaiting(); model.error = nil }
-                                .accessibilityIdentifier("receipt.manualButton")
-                        }
-                    }.font(KMTypography.note).foregroundStyle(KMColor.text)
-                        .padding(KMSpacing.space3).background(KMColor.dangerSoft, in: RoundedRectangle(cornerRadius: KMRadius.lg))
-                        .buttonStyle(KMButtonStyle(role: .text)).accessibilityElement(children: .contain).accessibilityIdentifier("receipt.failure")
-                } else if !model.isReading {
+                if model.isReading { progress }
+                if !model.isReading && !isFailed {
                     Button(model.receipt?.extraction == nil ? "AIで読み取る" : "再読み取り") {
                         if model.receipt?.extraction != nil { confirmsReread = true }
                         else { KMNativeAIConsent.shared.request { model.startReading() } }

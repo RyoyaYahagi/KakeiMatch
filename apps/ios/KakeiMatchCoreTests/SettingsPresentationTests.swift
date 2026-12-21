@@ -10,6 +10,22 @@ struct SettingsPresentationTests {
     private static let dataRowTitles = ["バックアップと復元"]
 #endif
 
+    @Test func familySettingsSeparatesEverydayAndAdvancedRoutesAndKeepsReleaseRelayHidden() {
+        let baseline = KMSettingsPresentation.sections(theme: .system, supportId: "sup_fixture", relayStatusValue: "有効")
+        let ordinary = KMSettingsPresentation.familySections(from: baseline, advanced: false).flatMap(\.rows)
+        let advanced = KMSettingsPresentation.familySections(from: baseline, advanced: true).flatMap(\.rows)
+        #expect(ordinary.map(\.destination) == [.budget, .recurring, .categories, .accounts, .backup, .theme, .appInfo, .advanced])
+        #expect(ordinary.first(where: { $0.destination == .accounts })?.detail == "口座の残高もここで見ます")
+        #expect(advanced.prefix(5).map(\.destination) == [.photoPrivacy, .reconciliationAutoMatch, .categoryRules, .moneyForward, .copySupportId])
+        #expect(!advanced.contains { $0.destination == .backup })
+        #expect(!ordinary.contains { $0.destination == .relay || $0.destination == .ai || $0.destination == .receiptMasking })
+#if KM_PERSONAL
+        #expect(advanced.contains { $0.destination == .relay && $0.value == "有効" })
+#else
+        #expect(!advanced.contains { $0.destination == .relay })
+#endif
+    }
+
     @Test func settingRowsKeepPWAOrderAndExcludeAccountAndContactUI() throws {
         let sections = KMSettingsPresentation.sections(theme: .system)
 #if KM_PERSONAL

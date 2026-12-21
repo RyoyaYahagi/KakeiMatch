@@ -10,7 +10,7 @@ final class ReconciliationBadgeTests: XCTestCase {
 
         let badgeTab = app.buttons["reconciliation-tab"]
         XCTAssertTrue(badgeTab.waitForExistence(timeout: 10))
-        XCTAssertEqual(badgeTab.label, "照合（確認が必要 3件）")
+        XCTAssertEqual(badgeTab.label, "確認（確認が必要 3件）")
         let scrollView = app.scrollViews.firstMatch
         XCTAssertTrue(scrollView.exists)
         XCTAssertLessThanOrEqual(scrollView.frame.maxY, badgeTab.frame.minY, "Shell content viewport must end above the fixed bottom navigation")
@@ -33,7 +33,7 @@ final class ReconciliationBadgeTests: XCTestCase {
         app.launch()
         let emptyTab = app.buttons["reconciliation-tab"]
         XCTAssertTrue(emptyTab.waitForExistence(timeout: 10))
-        XCTAssertEqual(emptyTab.label, "照合")
+        XCTAssertEqual(emptyTab.label, "確認")
         XCTAssertFalse(app.staticTexts["3"].exists)
     }
 }

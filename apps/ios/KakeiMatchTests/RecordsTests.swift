@@ -3,6 +3,14 @@ import Testing
 @testable import KakeiMatch
 
 struct RecordsPresentationTests {
+    @Test func incomeFromHomeKeepsCategoryKindAndMonthInRecordsSearch() throws {
+        let draft = KMRecordsSearchDraft.forIncomeCategory("salary", in: KMYearMonth(rawValue: "2026-10"))
+        #expect(draft.kind == "income")
+        #expect(draft.categoryId == "salary")
+        #expect(draft.startDate == "2026-10-01")
+        #expect(draft.endDate == "2026-10-31")
+    }
+
     @Test func dayLabelsUseTokyoGregorianCalendar() {
         #expect(KMRecordsPresentation.dayLabel(KMDate(rawValue: "2026-10-13")) == "10月13日（火）")
         #expect(KMRecordsPresentation.dayLabel(KMDate(rawValue: "2024-02-29")) == "2月29日（木）")

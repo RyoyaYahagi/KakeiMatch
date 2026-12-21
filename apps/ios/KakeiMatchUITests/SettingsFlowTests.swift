@@ -12,6 +12,48 @@ final class SettingsFlowTests: XCTestCase {
         return app
     }
 
+    @MainActor private func openAdvanced(_ app: XCUIApplication) {
+        let advanced = app.buttons["settings.advanced"]
+        for _ in 0..<5 where !advanced.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(advanced.isHittable)
+        advanced.tap()
+        XCTAssertTrue(app.staticTexts["settings.advanced.title"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testFamilySettingsKeepsBackupSeparateFromPhotoAndMigration() {
+        continueAfterFailure = false
+        let app = launch("light")
+        XCTAssertTrue(app.buttons["settings.backup"].exists)
+        XCTAssertTrue(app.buttons["settings.accounts"].exists)
+        XCTAssertFalse(app.buttons["settings.aiUsage"].exists)
+        XCTAssertFalse(app.buttons["settings.moneyforward"].exists)
+        XCTAssertFalse(app.buttons["settings.relay"].exists)
+        openAdvanced(app)
+        XCTAssertTrue(app.buttons["settings.moneyforward"].exists)
+        XCTAssertTrue(app.buttons["settings.categoryRules"].exists)
+        XCTAssertTrue(app.buttons["settings.reconciliationAutoMatch"].exists)
+#if KM_PERSONAL
+        XCTAssertTrue(app.buttons["settings.relay"].exists)
+#else
+        XCTAssertFalse(app.buttons["settings.relay"].exists)
+#endif
+        let photo = app.buttons["settings.photoPrivacy"]
+        for _ in 0..<4 where !photo.isHittable { app.swipeDown(velocity: .slow) }
+        XCTAssertTrue(photo.isHittable)
+        photo.tap()
+        XCTAssertTrue(app.buttons["settings.aiUsage"].waitForExistence(timeout: 5))
+        let masking = app.switches["settings.receiptMasking"]
+        XCTAssertTrue(masking.exists)
+        XCTAssertEqual(masking.value as? String, "1")
+        for _ in 0..<4 where !masking.isHittable { app.swipeUp(velocity: .slow) }
+        masking.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let confirmation = app.alerts["レシートのマスキングをオフにしますか？"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["キャンセル"].tap()
+        XCTAssertEqual(masking.value as? String, "1", "キャンセルだけでは保存済みの設定を変更しない")
+        app.terminate()
+    }
+
     @MainActor private func capture(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "settings-" + name
@@ -97,6 +139,7 @@ final class SettingsFlowTests: XCTestCase {
     @MainActor func testReconciliationAnalyticsRecordingToggleUpdatesRowValue() {
         continueAfterFailure = false
         let app = launch("light", fixture: "reconciliation")
+        openAdvanced(app)
 
         let toggle = app.switches["settings.reconciliationAnalytics.recording"]
         let row = app.buttons["settings.reconciliationAnalytics"]
@@ -121,6 +164,7 @@ final class SettingsFlowTests: XCTestCase {
     @MainActor func testReconciliationAnalyticsSectionAndPageShowSummaryExportsAndTestReplay() {
         continueAfterFailure = false
         let app = launch("light", fixture: "reconciliation")
+        openAdvanced(app)
 
         let row = app.buttons["settings.reconciliationAnalytics"]
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
@@ -159,6 +203,8 @@ final class SettingsFlowTests: XCTestCase {
         XCTAssertTrue(testDetailed.waitForExistence(timeout: 5))
 
         for _ in 0..<4 where !app.buttons["settings.back"].isHittable { app.swipeDown() }
+        app.buttons["settings.back"].tap()
+        XCTAssertTrue(app.staticTexts["settings.advanced.title"].waitForExistence(timeout: 5))
         app.buttons["settings.back"].tap()
         XCTAssertTrue(app.buttons["settings.theme"].waitForExistence(timeout: 5))
         app.terminate()

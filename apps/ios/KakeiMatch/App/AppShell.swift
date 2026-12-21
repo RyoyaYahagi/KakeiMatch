@@ -6,6 +6,7 @@ struct AppShell: View {
     @State private var showsChooser = false
     @State private var entry: KMEntryDestination? = nil
     @State private var entryInitialValues: KMEntryInitialValues?
+    @State private var entryReceiptID: String?
     @State private var budgetRouteMonth: KMYearMonth?
     @State private var settingsAccountsRoute = false
     @State private var settingsBackupRoute = false
@@ -18,6 +19,7 @@ struct AppShell: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.repositories) private var repositories
     @State private var reviewCount = 0
+    @State private var reviewCountGeneration = 0
     @State private var reviewCountError: String?
     @State private var recurringFailure: String?
     @State private var homeRevision = 0
@@ -26,7 +28,9 @@ struct AppShell: View {
     @State private var recordedInitialDiagnostic = false
     @State private var aiConsent = KMNativeAIConsent.shared
     @State private var aiUsage = KMNativeAuthModel()
+#if KM_PERSONAL
     @State private var relayCoordinator = KMRelayApprovalCoordinator.shared
+#endif
     @State private var unsavedWork = KMUnsavedWork()
     @State private var leaveBlocker: KMLeaveBlocker?
     @State private var pendingLeave: (@MainActor () -> Void)?
@@ -40,7 +44,7 @@ struct AppShell: View {
                 if let entry {
                     VStack(spacing: 0) {
                         if let reviewCountError {
-                            KMBanner(status: .danger, title: "照合の確認件数を読み込めませんでした", detail: reviewCountError)
+                            KMBanner(status: .danger, title: "確認の件数を読み込めませんでした", detail: reviewCountError)
                                 .accessibilityIdentifier("shell.reviewCountError")
                                 .padding(.horizontal, KMSpacing.space4)
                         }
@@ -50,9 +54,9 @@ struct AppShell: View {
                                 .padding(.horizontal, KMSpacing.space4)
                         }
                         HStack {
-                            Button("キャンセル") { cancelEntry() }
+                            Button(entryReceiptID == nil ? "キャンセル" : "確認一覧へ戻る") { cancelEntry() }
                                 .buttonStyle(KMButtonStyle(role: .text))
-                                .accessibilityIdentifier("entry.cancel")
+                                .accessibilityIdentifier(entryReceiptID == nil ? "entry.cancel" : "records.pendingBackButton")
                             Spacer()
                         }
                         .padding(.horizontal, KMSpacing.space4)
@@ -64,12 +68,12 @@ struct AppShell: View {
                 } else {
                     // The import screen pins its actions with safeAreaInset, so it needs its own
                     // scroll view instead of the shared ScrollView. Keep the settings page alive
-                    // underneath so going back returns to the backup page, as in PWA.
+                    // underneath so going back returns to the advanced settings page.
                     ZStack(alignment: .top) {
                         ScrollView {
                             VStack(alignment: .leading, spacing: KMSpacing.space3) {
                                 if let reviewCountError {
-                                    KMBanner(status: .danger, title: "照合の確認件数を読み込めませんでした", detail: reviewCountError)
+                                    KMBanner(status: .danger, title: "確認の件数を読み込めませんでした", detail: reviewCountError)
                                         .accessibilityIdentifier("shell.reviewCountError")
                                 }
                                 if let recurringFailure {
@@ -97,20 +101,18 @@ struct AppShell: View {
                                     }, onOpenMonthRecords: { month in
                                         recordsSearchInitialDraft = KMRecordsSearchDraft.forMonth(month)
                                         tab = .records
+                                    }, confirmationCount: reviewCount, onOpenIncomeCategorySearch: { month, categoryID in
+                                        recordsSearchInitialDraft = KMRecordsSearchDraft.forIncomeCategory(categoryID, in: month)
+                                        tab = .records
                                     })
                                     // Home loads once on appear, so a catch-up that finishes later needs a new identity to be shown.
                                     .id(homeRevision)
                                     case .records: RecordsView(refreshToken: recordsRefreshToken,
                                         initialSearch: recordsSearchInitialDraft,
                                         onConsumeInitialSearch: { recordsSearchInitialDraft = nil },
-                                        onOpenAccounts: {
-                                            budgetRouteMonth = nil
-                                            settingsBackupRoute = false
-                                            settingsAccountsRoute = true
-                                            tab = .settings
-                                        },
                                         onDeleted: { deletionNotice.show($0) })
                                     case .reconciliation: ReconciliationView(onCreateRecord: { initialValues in
+                                        entryReceiptID = nil
                                         entryInitialValues = initialValues
                                         entry = .expense
                                     }, onOpenBackup: {
@@ -118,16 +120,28 @@ struct AppShell: View {
                                         settingsAccountsRoute = false
                                         settingsBackupRoute = true
                                         tab = .settings
-                                    })
+                                    }, onOpenReceipt: { id in
+                                        entryInitialValues = nil
+                                        entryReceiptID = id
+                                        entry = .receipt
+                                    }, onInboxChanged: { Task { await refreshReviewCount() } })
                                     case .settings: SettingsView(initialBudgetMonth: budgetRouteMonth,
                                         initialAccounts: settingsAccountsRoute,
                                         initialBackup: settingsBackupRoute,
                                         initialRecurring: settingsRecurringRoute,
-                                        onBudgetBack: { budgetRouteMonth = nil },
+                                        onBudgetBack: {
+                                            if budgetRouteMonth != nil { tab = .home }
+                                            budgetRouteMonth = nil
+                                        },
                                         onAccountsBack: { settingsAccountsRoute = false },
                                         onBackupBack: { settingsBackupRoute = false },
                                         onRecurringBack: { settingsRecurringRoute = false },
                                         onOpenMoneyForward: { moneyForwardRoute = true },
+                                        onOpenBudgetCategory: { month, categoryID in
+                                            budgetRouteMonth = nil
+                                            recordsSearchInitialDraft = KMRecordsSearchDraft.forCategory(categoryID, in: month)
+                                            tab = .records
+                                        },
                                         onDataRestored: { Task { await runRecurringCatchUp() } })
                                     }
                                 }
@@ -154,7 +168,9 @@ struct AppShell: View {
                 }
                 KMBottomNavigation(selection: Binding(get: { tab }, set: { destination in
                     // 記録タブを選び直すだけなら詳細は残るので、編集中の確認は要らない（入力画面は離れるので要る）。
-                    requestLeave(staysOnRecords: destination == .records) { selectTab(destination) }
+                    requestLeave(staysOnRecords: destination == .records, staysOnSettings: destination == .settings) {
+                        selectTab(destination)
+                    }
                 }), reviewCount: reviewCount, add: { showsChooser = true })
             }
         }
@@ -188,7 +204,7 @@ struct AppShell: View {
                 Button("変更を保存") { resolveLeave(.save) }
                 Button("保存せずに戻る", role: .destructive) { resolveLeave(.discard) }
                 Button("編集を続ける", role: .cancel) { resolveLeave(.stay) }
-            case .entryDraft, .none:
+            case .entryDraft, .budgetDraft, .none:
                 Button("破棄する", role: .destructive) { resolveLeave(.discard) }
                 Button("入力に戻る", role: .cancel) { resolveLeave(.stay) }
             }
@@ -210,23 +226,13 @@ struct AppShell: View {
                     requestLeave {
                         settingsRecurringRoute = false
                         tab = .records
+                        entryReceiptID = nil
                         entryInitialValues = nil
                         entry = destination
                         showsChooser = false
                     }
-                }, openRecurring: {
-                    requestLeave {
-                        budgetRouteMonth = nil
-                        settingsAccountsRoute = false
-                        settingsBackupRoute = false
-                        settingsRecurringRoute = true
-                        entry = nil
-                        entryInitialValues = nil
-                        tab = .settings
-                        showsChooser = false
-                    }
                 }, aiQuota: aiUsage.usage.flatMap {
-                    KMNativeAuthPresentation.chooserQuota(plan: $0.plan.rawValue, period: $0.period.rawValue, remaining: $0.remaining)
+                    KMNativeAuthPresentation.familyChooserQuota(plan: $0.plan.rawValue, period: $0.period.rawValue, remaining: $0.remaining)
                 })
             }
             .presentationBackground(.clear)
@@ -247,12 +253,15 @@ struct AppShell: View {
                 Task {
                     await runRecurringCatchUp()
                     await refreshReviewCount()
+#if KM_PERSONAL
                     if let repositories {
                         await relayCoordinator.refreshPendingCommands(repositories: repositories)
                     }
+#endif
                 }
             }
         }
+#if KM_PERSONAL
         .sheet(isPresented: $relayCoordinator.isApprovalSheetPresented) {
             KMRelayApprovalSheet()
         }
@@ -267,6 +276,7 @@ struct AppShell: View {
                 .background(KMColor.bg)
             }
         }
+#endif
         .task {
             networkMonitor.start { online in
                 Task { @MainActor in KMContactDiagnosticRecorder.shared.recordNetwork(online) }
@@ -276,6 +286,7 @@ struct AppShell: View {
                 KMContactDiagnosticRecorder.shared.recordAction(.navigateHome, screen: .home)
                 KMContactDiagnosticRecorder.shared.recordScreen(.home)
             }
+#if KM_PERSONAL
             relayCoordinator.onDataApplied = {
                 homeRevision += 1
                 recordsRefreshToken += 1
@@ -287,12 +298,15 @@ struct AppShell: View {
                     }
                 }
             }
+#endif
             await runRecurringCatchUp()
             await refreshReviewCount()
             await deletionNotice.configure(repositories)
+#if KM_PERSONAL
             if let repositories {
                 await relayCoordinator.refreshPendingCommands(repositories: repositories)
             }
+#endif
         }
     }
 
@@ -333,6 +347,7 @@ struct AppShell: View {
         // その画面を閉じない（元に戻した記録は、次に記録一覧を開いたときに載っている）。
         guard !unsavedWork.hasUnsavedEntry(entry) else { return }
         entry = nil
+        entryReceiptID = nil
         settingsAccountsRoute = false
         settingsBackupRoute = false
         recordsSearchInitialDraft = nil
@@ -343,9 +358,11 @@ struct AppShell: View {
 
     /// 画面を離れる操作の入口。未保存の作業があれば確認を出し、利用者が選ぶまで `leave` を実行しない。
     /// 破棄する・保存して続ける・戻る、のどれでも `pendingLeave` は一度きりで消す。
-    @MainActor private func requestLeave(staysOnRecords: Bool = false, _ leave: @escaping @MainActor () -> Void) {
+    @MainActor private func requestLeave(staysOnRecords: Bool = false, staysOnSettings: Bool = false,
+        _ leave: @escaping @MainActor () -> Void) {
         let blocker = unsavedWork.blocker(entry: entry,
-            recordsVisible: entry == nil && tab == .records && !staysOnRecords)
+            recordsVisible: entry == nil && tab == .records && !staysOnRecords,
+            settingsVisible: entry == nil && tab == .settings && !staysOnSettings)
         guard let blocker else { leave(); return }
         leaveBlocker = blocker
         pendingLeave = leave
@@ -368,7 +385,11 @@ struct AppShell: View {
     }
 
     @MainActor private func cancelEntry() {
-        requestLeave { entry = nil; entryInitialValues = nil; showsChooser = true }
+        requestLeave {
+            let wasInboxReceipt = entryReceiptID != nil
+            entry = nil; entryReceiptID = nil; entryInitialValues = nil
+            if !wasInboxReceipt { showsChooser = true }
+        }
     }
 
     @MainActor private func selectTab(_ destination: KMTab) {
@@ -380,7 +401,7 @@ struct AppShell: View {
         if destination != .records { recordsSearchInitialDraft = nil }
         deletionNotice.clearTransientStatus()
         tab = destination
-        entry = nil; entryInitialValues = nil // Reselecting the current tab also leaves an entry, like PWA.
+        entry = nil; entryReceiptID = nil; entryInitialValues = nil // Reselecting the current tab also leaves an entry, like PWA.
         moneyForwardRoute = false
     }
 
@@ -433,6 +454,8 @@ struct AppShell: View {
     }
 
     @MainActor private func refreshReviewCount() async {
+        reviewCountGeneration += 1
+        let generation = reviewCountGeneration
         guard let repositories else {
             reviewCountError = "家計簿を読み込めません。アプリを開き直してください。"
             return
@@ -441,9 +464,19 @@ struct AppShell: View {
             let run = try await repositories.reconciliation.latestRun()
             let resolutions = try await repositories.reconciliation.resolutions()
             let suspected = try await repositories.reconciliation.suspectedStatements()
-            reviewCount = KMReconciliationBadgeCount.calculate(run: run, resolutions: resolutions, suspected: suspected)
+            let statementIDs: Set<String>
+            if run == nil {
+                statementIDs = []
+            } else {
+                statementIDs = Set(try await repositories.statements.statementTransactions().map(\.id))
+            }
+            let receipts = try await repositories.receipts.receipts()
+            guard !Task.isCancelled, generation == reviewCountGeneration else { return }
+            reviewCount = KMReconciliationBadgeCount.familyInboxCount(
+                run: run, resolutions: resolutions, suspected: suspected, receipts: receipts, statementIDs: statementIDs)
             reviewCountError = nil
         } catch {
+            guard !Task.isCancelled, generation == reviewCountGeneration else { return }
             reviewCountError = "照合情報を再取得してください。\(error.localizedDescription)"
         }
     }
@@ -479,8 +512,11 @@ struct AppShell: View {
     @ViewBuilder private func entryScreen(_ destination: KMEntryDestination) -> some View {
         switch destination {
         case .receipt, .photo:
-            ReceiptView(source: destination,
-                onSaved: { entry = nil; tab = .records })
+            ReceiptView(source: destination, receiptID: entryReceiptID, onSaved: {
+                entry = nil; entryReceiptID = nil
+                tab = .records
+                Task { await refreshReviewCount() }
+            })
         case .expense:
             if let entryInitialValues {
                 ManualEntryView(initialValues: entryInitialValues, onSaved: rerunAfterUnmatchedEntry)

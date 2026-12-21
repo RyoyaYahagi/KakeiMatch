@@ -22,7 +22,7 @@ final class RecordsFlowTests: XCTestCase {
     }
 
     @MainActor private func search(_ app: XCUIApplication) {
-        app.buttons["records.search"].tap()
+        if app.buttons["records.search"].exists { app.buttons["records.search"].tap() }
         let keyword = app.textFields["transaction-search-keyword"]
         XCTAssertTrue(keyword.waitForExistence(timeout: 5)); keyword.tap(); keyword.typeText("スーパーみどり")
         let count = app.staticTexts["transaction-search-count"]
@@ -195,11 +195,13 @@ final class RecordsFlowTests: XCTestCase {
         continueAfterFailure = false
         let app = launch("light")
         capture(app, "populated-light")
+        XCTAssertFalse(app.buttons["records.filter.income"].exists, "一覧の付け替えは検索に集約")
+        app.buttons["records.search"].tap()
         app.buttons["records.filter.income"].tap()
         XCTAssertTrue(app.buttons["records.row.fixture-transaction-006"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["records.row.fixture-transaction-010"].exists)
         app.buttons["records.filter.transfer"].tap()
-        XCTAssertTrue(app.staticTexts["records.empty"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["条件に一致する記録はありません。"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["records.emptyHint"].exists)
         capture(app, "transfer-empty-light")
         app.buttons["records.filter.all"].tap()
@@ -308,9 +310,11 @@ final class RecordsFlowTests: XCTestCase {
 
     @MainActor private func openAppliedPayroll(_ appearance: String) -> XCUIApplication {
         let app = launch(appearance, fixture: "payroll")
+        XCTAssertFalse(app.buttons["records.filter.income"].exists, "一覧の付け替えは検索に集約")
+        app.buttons["records.search"].tap()
         app.buttons["records.filter.income"].tap()
         XCTAssertTrue(app.buttons["records.row.fixture-transaction-006"].waitForExistence(timeout: 5))
-        openListRecord(app, row: "records.row.fixture-transaction-006", detail: "records.payrollDetails")
+        openSearchResult(app, row: "records.row.fixture-transaction-006", detail: "records.payrollDetails")
         return app
     }
 
@@ -351,7 +355,13 @@ final class RecordsFlowTests: XCTestCase {
         continueAfterFailure = false
         let app = launch("light")
 
-        app.buttons["records.accounts"].tap()
+        XCTAssertFalse(app.buttons["records.accounts"].exists)
+        app.buttons["settings-tab"].tap()
+        let accounts = app.buttons["settings.accounts"]
+        for _ in 0..<4 where !accounts.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(accounts.isHittable)
+        XCTAssertTrue(accounts.label.contains("支払元（カード・口座）"))
+        accounts.tap()
         XCTAssertTrue(app.staticTexts["masters.title"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["masters.title"].label, "支払元・口座")
         capture(app, "accounts-from-records-light")

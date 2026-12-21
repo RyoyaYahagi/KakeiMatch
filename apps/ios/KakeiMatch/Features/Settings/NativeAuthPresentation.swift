@@ -72,6 +72,12 @@ enum KMNativeAuthPresentation {
         return ChooserQuota(remainingText: "AI読み取り \(scope)はあと0回", limitNotice: notice)
     }
 
+    /// The compact native chooser only warns when the service says one read or fewer remain.
+    static func familyChooserQuota(plan: String, period: String, remaining: Int?) -> ChooserQuota? {
+        guard let remaining, remaining <= 1 else { return nil }
+        return chooserQuota(plan: plan, period: period, remaining: remaining)
+    }
+
     /// 0...1 for the PWA `.usage-meter`; nil hides the bar, as `meter.hidden` does.
     static func usageFraction(plan: String, used: Int, limit: Int?) -> Double? {
         guard let limit, limit > 0 else { return nil }

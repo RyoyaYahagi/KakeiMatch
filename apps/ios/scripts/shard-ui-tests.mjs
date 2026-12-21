@@ -20,6 +20,7 @@ export const durations = {
   'BudgetFlowTests/testBudgetInitialLightScreenshot': 9,
   'BudgetFlowTests/testBudgetValidationErrorKeepsFormAndAllowsRetry': 30, // no measurement yet: default
   'BudgetFlowTests/testHomeOpensBudgetSavesAndReflectsUpdatedTotal': 19,
+  'BudgetFlowTests/testUnsavedBudgetDraftSurvivesCancelAndDoesNotOverwriteSavedBudget': 30, // no measurement yet: default
   'DestructiveConfirmationFlowTests/testBudgetResetAsksBeforeClearingAndCancelKeepsBudget': 30, // no measurement yet: default
   'DynamicTypeLayoutTests/testAccessibilityXLHomeRecordsEntryAndSettingsStayInsideScreen': 53,
   'DynamicTypeLayoutTests/testAccessibilityXLReceiptAndReconciliationStayInsideScreen': 39,
@@ -33,6 +34,7 @@ export const durations = {
   'HomeFlowTests/testCategoryLinkAndRecordRowOpenTheRecordsSearch': 42,
   'HomeFlowTests/testCategoryRowOpensItsRecordsInPlaceAndOnlyOneStaysOpen': 27,
   'HomeFlowTests/testHomeReferenceStatesInLightAndDark': 77,
+  'HomeFlowTests/testIncomeDetailsUsesSelectedMonthAndIncomeOnlyRecordSearch': 30, // no measurement yet: default
   'HomeFlowTests/testLegendOpensAllCategoriesAndTheCategoryRow': 15,
   'HomeFlowTests/testMonthRecordsHeadingFollowsMonthSwitchAndEmptyMonth': 37,
   'HomeFlowTests/testMonthRecordsLinkAndRowOpenTheMonthSearch': 29,
@@ -96,6 +98,7 @@ export const durations = {
   'RecurringFlowTests/testRecurringSpendingExclusionIsSavedAndAppliedToGeneratedRecord': 39,
   'SettingsFlowTests/testAppInformationOpensAndReturnsToSettings': 32,
   'SettingsFlowTests/testDarkSettingsRootScreenshot': 9,
+  'SettingsFlowTests/testFamilySettingsKeepsBackupSeparateFromPhotoAndMigration': 30, // no measurement yet: default
   'SettingsFlowTests/testGuestCanReachPolicyAndSupportFromSettings': 13,
   'SettingsFlowTests/testReconciliationAnalyticsRecordingToggleUpdatesRowValue': 18,
   'SettingsFlowTests/testReconciliationAnalyticsSectionAndPageShowSummaryExportsAndTestReplay': 32,

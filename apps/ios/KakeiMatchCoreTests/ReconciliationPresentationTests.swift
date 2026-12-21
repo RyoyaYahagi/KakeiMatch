@@ -99,6 +99,19 @@ struct ReconciliationPresentationTests {
         #expect(KMReconciliationPresentation.importFeedback(.init(id: "i", added: 7, duplicates: 1, excluded: 2, duplicateRowsInFile: 0,
             needsReviewRows: [.init(rowNumber: 3, reason: "支払方法を確認してください")])) == "7件を取り込み、照合しました。重複 1件。")
     }
+    @Test func latestNewImportDayRequiresAStoredImportAndUsesTokyoDay() throws {
+        let formatter = ISO8601DateFormatter()
+        let times = try ["2026-10-13T15:30:00Z", "2026-09-02T07:00:00Z"].map {
+            try #require(formatter.date(from: $0))
+        }
+        let imports = times.map {
+            KMStatementImport(provider: .paypayCard, fileHash: "synthetic", encoding: "utf-8",
+                headerSignature: "fixture", totalRows: 1, excludedRows: 0, duplicateRowsInFile: 0, createdAt: $0)
+        }
+        #expect(KMReconciliationPresentation.lastNewStatementImportDay([]) == nil)
+        #expect(KMReconciliationPresentation.lastNewStatementImportDay(imports) == "2026-10-14")
+    }
+
     @Test func categoryFrequencyStableRankAndHiddenGroups() {
         let rows = [KMCategory(id: "custom", name: "合成", usageCount: 3), .init(id: "fun", name: "趣味・娯楽"),
                     .init(id: "food", name: "食費"), .init(id: "hidden", name: "非表示", groupId: "hidden")]
