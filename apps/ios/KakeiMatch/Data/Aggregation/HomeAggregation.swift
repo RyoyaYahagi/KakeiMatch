@@ -6,6 +6,7 @@ struct KMHomeAttentionItem: Identifiable, Equatable, Sendable {
     var id: String
     var merchant: String
     var amountYen: Int
+    var statementDate: KMDate?
     var severity: KMHomeAttentionSeverity
     var reason: String
 }
@@ -37,12 +38,13 @@ struct KMHomeAttention: Equatable, Sendable {
             let row = byId[decision.statementId]
             items.append(.init(id: "failed.\(decision.id)", merchant: row?.merchant ?? "保存済みの照合",
                                amountYen: row?.amountYen ?? decision.statementAmountYen,
+                               statementDate: row?.usedDate ?? decision.statementSnapshot?.usedDate,
                                severity: .danger, reason: "反映できませんでした"))
         }
         for flag in suspected {
             guard let row = byId[flag.statementId] else { continue }
             items.append(.init(id: "suspected.\(row.id)", merchant: row.merchant, amountYen: row.amountYen,
-                               severity: .warning, reason: "不正利用？として確認待ち"))
+                               statementDate: row.usedDate, severity: .warning, reason: "不正利用？として確認待ち"))
         }
         for result in pending where result.status == .needsReview {
             guard let row = byId[result.statementTransactionId] else { continue }
@@ -54,12 +56,13 @@ struct KMHomeAttention: Equatable, Sendable {
             } else if let candidate = candidates.first, candidate.dateDistanceDays != 0 {
                 reason = "日付が\(candidate.dateDistanceDays)日ずれています"
             } else { reason = "内容を確認してください" }
-            items.append(.init(id: row.id, merchant: row.merchant, amountYen: row.amountYen, severity: .warning, reason: reason))
+            items.append(.init(id: row.id, merchant: row.merchant, amountYen: row.amountYen,
+                               statementDate: row.usedDate, severity: .warning, reason: reason))
         }
         for result in pending where result.status != .needsReview {
             guard let row = byId[result.statementTransactionId] else { continue }
             items.append(.init(id: row.id, merchant: row.merchant, amountYen: row.amountYen,
-                               severity: .missing, reason: "記録が見つかりません"))
+                               statementDate: row.usedDate, severity: .missing, reason: "記録が見つかりません"))
         }
         return Self(count: pending.count + failed.count + suspected.count,
                     showsImportHint: false, items: Array(items.prefix(3)))

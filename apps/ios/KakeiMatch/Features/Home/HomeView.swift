@@ -176,7 +176,10 @@ struct HomeView: View {
                     .accessibilityIdentifier("home.attention.count")
                 ForEach(attention.items.prefix(min(3, count))) { item in
                     HStack(alignment: .top) {
-                        Text(item.merchant).fixedSize(horizontal: false, vertical: true)
+                        let title = item.statementDate.map {
+                            "\(KMReconciliationPresentation.shortDay($0)) \(item.merchant)"
+                        } ?? item.merchant
+                        Text(title).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                         Text(KMAmountFormatter.yen(item.amountYen))
                     }.font(KMTypography.note).foregroundStyle(KMColor.muted)

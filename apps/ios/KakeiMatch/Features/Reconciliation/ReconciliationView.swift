@@ -136,13 +136,30 @@ struct ReconciliationView: View {
     @ViewBuilder private var inbox: some View {
         accountLinkPromptSection
         if model.familyInboxCount == 0 {
-            VStack(alignment: .leading, spacing: KMSpacing.space2) {
+            VStack(spacing: KMSpacing.space3) {
+                Image(systemName: "checkmark")
+                    .font(KMTypography.body(32, weight: .semibold))
+                    .foregroundStyle(KMColor.success)
+                    .frame(width: 76, height: 76)
+                    .background(KMColor.successSoft, in: Circle())
+                    .accessibilityHidden(true)
                 Text("確認することはありません").font(KMTypography.body(17, weight: .bold))
                     .accessibilityIdentifier("reconciliation.empty")
                 Text("カード明細を取り込むと、記録と合わないものだけをここに出します。")
                     .font(KMTypography.text).foregroundStyle(KMColor.muted)
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, KMSpacing.space4)
             importEntry(returnTo: .inbox)
+            if model.errorMessage == nil,
+               let day = KMReconciliationPresentation.lastNewStatementImportDay(model.imports.map(\.value)) {
+                Text("前回の新規取り込み：\(day)")
+                    .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("reconciliation.lastNewStatementImport")
+            }
         } else {
             ForEach(model.unregisteredReceipts) { receipt in pendingReceiptRow(receipt) }
             pendingSection

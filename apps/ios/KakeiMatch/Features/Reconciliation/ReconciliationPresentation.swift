@@ -100,6 +100,11 @@ struct KMReconciliationPresentation {
         return formatter.string(from: date)
     }
     static func isoDay(_ date: Date) -> String { KMDate(instant: date).rawValue }
+
+    /// An identical file re-import or an account link update does not change a file's creation date.
+    static func lastNewStatementImportDay(_ imports: [KMStatementImport]) -> String? {
+        imports.lazy.map(\.createdAt).max().map(isoDay)
+    }
     static func runFeedback(before: Int, after: Int) -> String {
         after > before ? "照合しました。新しく\(after - before)件が一致しました。" : "照合しました。新しく一致したものはありません。"
     }

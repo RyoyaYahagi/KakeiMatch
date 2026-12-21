@@ -53,6 +53,7 @@ struct HomeAggregationTests {
         #expect(!dashboard.attention.showsImportHint)
         #expect(dashboard.attention.items.map(\.merchant) == ["review"])
         #expect(dashboard.attention.items.map(\.severity) == [.warning])
+        #expect(dashboard.attention.items.first?.statementDate == KMDate(rawValue: "2026-10-14"))
         #expect(dashboard.categorySlices.map(\.categoryId) == ["食費", "日用品", "通信", nil])
         #expect(dashboard.categorySlices.map(\.name) == ["食費", "日用品", "通信", "その他"])
         #expect(dashboard.categorySlices.map(\.percentage) == ["40.0%", "30.0%", "15.0%", "10.0%"])
@@ -80,6 +81,24 @@ struct HomeAggregationTests {
         #expect(dashboard.categorySlices.isEmpty)
         #expect(dashboard.categoryRows.isEmpty)
         #expect(dashboard.budgetScale.elapsedDayCount == 14)
+    }
+
+    @Test func missingStatementDateUsesOnlyAStoredSnapshotAndDoesNotInventADate() {
+        let snapshotDay = KMDate(rawValue: "2026-09-30")
+        let run = KMReconciliationRun(runId: "run", createdAt: .distantPast, completedAt: .distantPast,
+            inputFingerprint: nil, ruleVersion: "test", candidates: [], statementResults: [], receiptResults: [])
+        let withSnapshot = KMReconciliationResolution(id: "saved", runId: "run", statementId: "missing-saved",
+            resolution: .sameExpense, source: .user, statementAmountYen: 100, status: .failed,
+            statementSnapshot: .init(usedDate: snapshotDay, merchant: "合成店舗", kind: .purchase),
+            createdAt: .distantPast, updatedAt: .distantPast)
+        let withoutSnapshot = KMReconciliationResolution(id: "unknown", runId: "run", statementId: "missing-unknown",
+            resolution: .sameExpense, source: .user, statementAmountYen: 100, status: .failed,
+            createdAt: .distantPast, updatedAt: .distantPast)
+        let result = KMHomeAttention.make(run: run, resolutions: [withSnapshot, withoutSnapshot],
+            suspected: [], statements: [])
+        #expect(result.items.count == 2)
+        #expect(result.items.first?.statementDate == snapshotDay)
+        #expect(result.items.last?.statementDate == nil)
     }
 
     private func category(_ name: String, _ yen: Int) -> KMMonthlyCategory {
