@@ -103,6 +103,9 @@ struct KMReceipt: Codable, Equatable, Sendable, Identifiable {
     }
 
     struct Image: Codable, Equatable, Sendable {
+        // Older backups omit retention and keep their original until explicitly registered.
+        enum Retention: String, Codable, Sendable { case untilRegistration, removed }
+        var retention: Retention?
         var blobId: String
         var contentType: String
         var sizeBytes: Int
@@ -147,7 +150,9 @@ struct KMReceipt: Codable, Equatable, Sendable, Identifiable {
     var id: String
     var createdAt: Date
     var updatedAt: Date
+    // Keep the capture metadata for zero-yen edits even after the bytes are gone.
     var image: Image?
+    var availableImage: Image? { image?.retention == .removed ? nil : image }
     var extraction: KMReceiptExtraction?
     var aiFlowId: String?
     var itemCategories: [String?]?

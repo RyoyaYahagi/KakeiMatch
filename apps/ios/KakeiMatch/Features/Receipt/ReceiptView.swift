@@ -303,7 +303,7 @@ struct ReceiptView: View {
                 // Reserves the preview height so the layout does not jump when the image appears.
                 RoundedRectangle(cornerRadius: KMRadius.md).fill(KMColor.surface)
                     .frame(height: 280).accessibilityHidden(true)
-            } else if model.receipt?.image != nil {
+            } else if model.receipt?.availableImage != nil {
                 Text("レシート画像の原本はありません。原本の確認・再解析はできません。保存済みの内容は利用できます。")
                     .font(KMTypography.note).foregroundStyle(KMColor.muted)
             } else if !editing {
@@ -314,7 +314,7 @@ struct ReceiptView: View {
             }
             if !editing { warningBand }
             if !editing, model.imageData != nil {
-                Text("画像から店名・日付・金額・品目を読み取り、カテゴリを設定します。")
+                Text("写真は登録まで端末に保存し、登録後にアプリから削除します。")
                     .font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
                 if model.isReading { progress }
                 if !model.isReading && !isFailed {

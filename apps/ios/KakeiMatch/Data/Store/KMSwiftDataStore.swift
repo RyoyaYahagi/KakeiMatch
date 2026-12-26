@@ -255,7 +255,7 @@ import SwiftData
                     updatedAt: receipt.updatedAt,
                     registrationStatusRaw: receipt.registration.status.rawValue,
                     actualTransactionId: receipt.registration.actualTransactionId,
-                    imageBlobId: receipt.image?.blobId,
+                    imageBlobId: receipt.availableImage?.blobId,
                     payloadJSON: try encoder.encode(receipt)
                 )
             )

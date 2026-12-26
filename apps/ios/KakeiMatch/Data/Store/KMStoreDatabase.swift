@@ -14,6 +14,8 @@ import Foundation
         guard (0...4).contains(version) else { throw KMDataError.unsupported("このアプリより新しい端末DBです。データを削除せずアプリを更新してください。") }
         // Only configure writable journaling after the future-version guard has passed.
         try sql.execute("PRAGMA journal_mode=DELETE"); try sql.execute("PRAGMA synchronous=FULL")
+        // Overwrite freed image pages as part of the same rollback-safe write.
+        try sql.execute("PRAGMA secure_delete=ON")
         if version == 0 {
             guard try sql.rows("SELECT name FROM sqlite_master WHERE type='table'").isEmpty else { throw KMDataError.invalidData("端末DBの構造を確認できません。") }
             try sql.transaction {

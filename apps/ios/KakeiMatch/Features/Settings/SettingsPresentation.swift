@@ -47,7 +47,7 @@ enum KMSettingsPresentation {
     static let backupReminderAge: TimeInterval = 30 * 24 * 60 * 60
 
     static let backupReminder = "△ 復旧に備えてバックアップを書き出してください。目安は最終書き出しから30日です。"
-    static let settingsFooter = "家計簿と画像はこの端末に保存されます。"
+    static let settingsFooter = "家計簿はこの端末に保存されます。レシート写真は登録後にアプリから削除します。"
     static let receiptMaskingFooter = "オフにすると、レシートの写真を送る前の黒塗りと検査をしません。カード番号などが写っていても、そのまま送られます。"
 
     static func themeLabel(_ preference: KMThemePreference) -> String {
