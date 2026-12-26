@@ -71,10 +71,15 @@ enum KMReceiptImageRetentionPolicy {
             return false
         }
         guard let image = receipt.availableImage, isReceiptImageBlobId(image.blobId) else { return false }
-        let lastActivity = max(receipt.createdAt, max(receipt.updatedAt, draftUpdatedAt ?? .distantPast))
         let current = now.timeIntervalSince1970
-        let activity = lastActivity.timeIntervalSince1970
-        guard current.isFinite, activity.isFinite, activity <= current else { return false }
+        let created = receipt.createdAt.timeIntervalSince1970
+        let updated = receipt.updatedAt.timeIntervalSince1970
+        let draft = draftUpdatedAt?.timeIntervalSince1970
+        guard current.isFinite, created.isFinite, updated.isFinite, draft?.isFinite ?? true else {
+            return false
+        }
+        let activity = max(created, max(updated, draft ?? created))
+        guard activity <= current else { return false }
         return current - activity >= unregisteredRetentionInterval
     }
 

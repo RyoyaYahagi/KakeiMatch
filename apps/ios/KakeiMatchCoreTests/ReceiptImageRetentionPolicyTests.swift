@@ -61,6 +61,27 @@ struct ReceiptImageRetentionPolicyTests {
         ))
         #expect(!KMReceiptImageRetentionPolicy.isExpiredUnregistered(future, draftUpdatedAt: nil, now: now))
         #expect(!KMReceiptImageRetentionPolicy.isExpiredUnregistered(invalid, draftUpdatedAt: nil, now: now))
+        let invalidCreatedOnly = receipt(
+            id: "r6", createdAt: Date(timeIntervalSince1970: .nan),
+            updatedAt: now.addingTimeInterval(-age - 10), blobId: "receipt-image:r6"
+        )
+        let invalidUpdatedOnly = receipt(
+            id: "r7", createdAt: now.addingTimeInterval(-age - 10),
+            updatedAt: Date(timeIntervalSince1970: .nan), blobId: "receipt-image:r7"
+        )
+        let oldValid = receipt(id: "r8", createdAt: now.addingTimeInterval(-age - 10), blobId: "receipt-image:r8")
+        #expect(!KMReceiptImageRetentionPolicy.isExpiredUnregistered(invalidCreatedOnly, draftUpdatedAt: nil, now: now))
+        #expect(!KMReceiptImageRetentionPolicy.isExpiredUnregistered(invalidUpdatedOnly, draftUpdatedAt: nil, now: now))
+        #expect(!KMReceiptImageRetentionPolicy.isExpiredUnregistered(
+            oldValid, draftUpdatedAt: Date(timeIntervalSince1970: .nan), now: now
+        ))
+        #expect(!KMReceiptImageRetentionPolicy.isExpiredUnregistered(
+            oldValid, draftUpdatedAt: nil, now: Date(timeIntervalSince1970: .nan)
+        ))
+        #expect(!KMReceiptImageRetentionPolicy.isExpiredUnregistered(
+            receipt(id: "r9", createdAt: Date(timeIntervalSince1970: -.infinity), blobId: "receipt-image:r9"),
+            draftUpdatedAt: nil, now: now
+        ))
     }
 
     @Test func expirationProtectsInFlightExcludedAppliedDeletedAndStatementSources() {
