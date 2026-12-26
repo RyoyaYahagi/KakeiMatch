@@ -298,6 +298,17 @@ import Foundation
         let row = try importMatch(prepared.0, matchImportedId: true)
         receipt.registration = .init(status: .applied, actualTransactionId: row.id, lastError: nil)
         receipt.updatedAt = timestamp
+        if let image = receipt.image, image.retention == .untilRegistration {
+            receipt.image?.retention = .removed
+            // A restored draft can share a blob. Only remove unreferenced receipt
+            // payloads, never a statement original referenced by malformed input.
+            if !image.blobId.hasPrefix("statement-source:"),
+               !receiptValues.contains(where: { $0.id != id && $0.availableImage?.blobId == image.blobId }) {
+                imageValues.removeValue(forKey: image.blobId)
+                artifactIds.remove(image.blobId)
+                pendingArtifacts.removeAll { $0.metadata.id == image.blobId }
+            }
+        }
         if row.payeeName == resolved.name { commitPayee(resolved) }
         replace([row]); receiptValues[receiptValues.firstIndex { $0.id == id }!] = receipt
         receiptDraftValues.removeValue(forKey: id)
@@ -319,6 +330,89 @@ import Foundation
         ledgerWriteState.edits.append(.init(id: UUID().uuidString, before: [previous], after: [row], receiptBefore: oldReceipt, receiptAfter: receipt, appliedAt: timestamp))
         receiptDraftValues.removeValue(forKey: id)
         return receipt
+    }
+    private func hasStoredReceiptImage(blobId: String) -> Bool {
+        KMReceiptImageRetentionPolicy.isReceiptImageBlobId(blobId)
+            && (imageValues[blobId] != nil
+                || artifactIds.contains(blobId)
+                || pendingArtifacts.contains { $0.metadata.id == blobId })
+    }
+    /// Receipt IDs whose linked transaction deletion can still be undone; restoring puts the old receipt snapshot back.
+    private func undoProtectedReceiptIds(at timestamp: Date) -> Set<String> {
+        var ids = Set<String>()
+        for audit in ledgerWriteState.deletions where audit.restoredAt == nil && KMDeletionUndoPolicy.isAvailable(undoUntil: audit.undoUntil, now: timestamp) {
+            for receipt in audit.receipts { ids.insert(receipt.id) }
+        }
+        return ids
+    }
+    private func removeReceiptImagePayload(blobId: String) {
+        imageValues.removeValue(forKey: blobId)
+        artifactIds.remove(blobId)
+        pendingArtifacts.removeAll { $0.metadata.id == blobId }
+    }
+    func receiptImageCleanupSummary(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupSummary {
+        KMReceiptImageRetentionPolicy.summarize(
+            receipts: receiptValues,
+            protectedReceiptIds: undoProtectedReceiptIds(at: timestamp),
+            hasStoredBlob: { hasStoredReceiptImage(blobId: $0) }
+        )
+    }
+    /// Removes image payloads for explicitly confirmed registered (and past-undo deleted) receipts only.
+    /// Metadata, confirmed values, drafts, transactions, and statement CSV originals are never removed.
+    func removeRegisteredReceiptImages(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult {
+        let protectedIds = undoProtectedReceiptIds(at: timestamp)
+        var result = KMReceiptImageRetentionPolicy.CleanupResult()
+        var candidateBlobs: [String: Int64] = [:]
+
+        for index in receiptValues.indices {
+            guard KMReceiptImageRetentionPolicy.isRegisteredCleanupCandidate(receiptValues[index], protectedReceiptIds: protectedIds),
+                  let image = receiptValues[index].availableImage,
+                  hasStoredReceiptImage(blobId: image.blobId) else { continue }
+            candidateBlobs[image.blobId] = Int64(max(0, image.sizeBytes))
+            receiptValues[index].image?.retention = .removed
+            result.updatedReceiptCount += 1
+        }
+        guard result.updatedReceiptCount > 0 else { return result }
+
+        for (blobId, size) in candidateBlobs {
+            guard KMReceiptImageRetentionPolicy.isReceiptImageBlobId(blobId),
+                  !receiptValues.contains(where: { $0.availableImage?.blobId == blobId }) else { continue }
+            removeReceiptImagePayload(blobId: blobId)
+            result.removedImageCount += 1
+            result.removedBytes += size
+        }
+        return result
+    }
+    /// Removes image payloads for expired unregistered (pending/failed) receipts while preserving metadata and drafts.
+    /// Receipts currently open/in-flight (`excludingReceiptIds` or `.processing`) are never touched.
+    @discardableResult
+    func purgeExpiredReceiptImages(excludingReceiptIds: Set<String> = [], at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult {
+        var result = KMReceiptImageRetentionPolicy.CleanupResult()
+        var candidateBlobs: [String: Int64] = [:]
+
+        for index in receiptValues.indices {
+            let receipt = receiptValues[index]
+            let draftUpdatedAt = receiptDraftValues[receipt.id]?.updatedAt
+            guard KMReceiptImageRetentionPolicy.isExpiredUnregistered(
+                receipt,
+                draftUpdatedAt: draftUpdatedAt,
+                excludingReceiptIds: excludingReceiptIds,
+                now: timestamp
+            ), let image = receipt.availableImage, hasStoredReceiptImage(blobId: image.blobId) else { continue }
+            candidateBlobs[image.blobId] = Int64(max(0, image.sizeBytes))
+            receiptValues[index].image?.retention = .removed
+            result.updatedReceiptCount += 1
+        }
+        guard result.updatedReceiptCount > 0 else { return result }
+
+        for (blobId, size) in candidateBlobs {
+            guard KMReceiptImageRetentionPolicy.isReceiptImageBlobId(blobId),
+                  !receiptValues.contains(where: { $0.availableImage?.blobId == blobId }) else { continue }
+            removeReceiptImagePayload(blobId: blobId)
+            result.removedImageCount += 1
+            result.removedBytes += size
+        }
+        return result
     }
     private func deletionTree(_ id: String) throws -> [KMTransaction] {
         guard let row = transactionValues.first(where: { $0.id == id }) else { throw KMDataError.notFound("記録がありません。") }

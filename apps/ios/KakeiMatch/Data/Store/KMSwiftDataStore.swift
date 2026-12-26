@@ -255,7 +255,7 @@ import SwiftData
                     updatedAt: receipt.updatedAt,
                     registrationStatusRaw: receipt.registration.status.rawValue,
                     actualTransactionId: receipt.registration.actualTransactionId,
-                    imageBlobId: receipt.image?.blobId,
+                    imageBlobId: receipt.availableImage?.blobId,
                     payloadJSON: try encoder.encode(receipt)
                 )
             )
@@ -972,6 +972,23 @@ import SwiftData
     }
     func deleteReceiptDraft(receiptId: String) async throws { try await access(true) { try await $0.deleteReceiptDraft(receiptId: receiptId) } }
     func deleteReceipt(id: String) async throws { try await access(true) { try await $0.deleteReceipt(id: id) } }
+    func receiptImageCleanupSummary(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupSummary {
+        try await access { try await $0.receiptImageCleanupSummary(at: timestamp) }
+    }
+    func removeRegisteredReceiptImages(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult {
+        try await access(true) { try await $0.removeRegisteredReceiptImages(at: timestamp) }
+    }
+    @discardableResult
+    func purgeExpiredReceiptImages(excludingReceiptIds: Set<String> = [], at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult {
+        try await serialized {
+            let (base, revision) = try ensureLoaded()
+            let working = base.operationCopy()
+            let outcome = try await working.purgeExpiredReceiptImages(excludingReceiptIds: excludingReceiptIds, at: timestamp)
+            guard outcome.didChange else { return outcome }
+            _ = try commitWorkingCopy(working, currentRevision: revision)
+            return outcome
+        }
+    }
     func statementImports() async throws -> [KMLocalRecord<KMStatementImport>] { try await access { try await $0.statementImports() } }
     func statementTransactions() async throws -> [KMStatementTransaction] { try await access { try await $0.statementTransactions() } }
     func importStatement(data: Data, provider: KMStatementProvider, at timestamp: Date) async throws -> KMStatementImportResult {

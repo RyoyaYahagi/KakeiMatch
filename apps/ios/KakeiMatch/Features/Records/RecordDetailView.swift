@@ -292,7 +292,7 @@ struct KMRecordDetailView: View {
                 }.font(KMTypography.body(14)).padding(.vertical, KMSpacing.space3)
             }.padding(.bottom, KMSpacing.space3)
         }
-        if let image = receipt.image {
+        if let image = receipt.availableImage {
             DisclosureGroup("レシート画像", isExpanded: $showsImage) {
                 if let image = self.image { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 280).accessibilityLabel("保存したレシート") }
                 else if let imageError { Text(imageError).font(KMTypography.note).foregroundStyle(KMColor.muted) }

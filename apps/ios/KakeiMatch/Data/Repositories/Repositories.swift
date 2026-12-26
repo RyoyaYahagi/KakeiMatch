@@ -51,6 +51,16 @@ extension ReceiptRepository {
     func editReceipt(id: String, value: KMConfirmedReceipt, expectedUpdatedAt: Date, at timestamp: Date) async throws -> KMReceipt {
         throw KMDataError.unsupported("レシート編集に対応していません。")
     }
+    func receiptImageCleanupSummary(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupSummary {
+        .init()
+    }
+    func removeRegisteredReceiptImages(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult {
+        throw KMDataError.unsupported("レシート写真の整理に対応していません。")
+    }
+    @discardableResult
+    func purgeExpiredReceiptImages(excludingReceiptIds: Set<String>, at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult {
+        .init()
+    }
 }
 
 @MainActor protocol AccountRepository {
@@ -92,6 +102,10 @@ extension ReceiptRepository {
     func deleteReceipt(id: String) async throws
     func registerReceipt(id: String, at timestamp: Date) async throws -> KMReceipt
     func editReceipt(id: String, value: KMConfirmedReceipt, expectedUpdatedAt: Date, at timestamp: Date) async throws -> KMReceipt
+    func receiptImageCleanupSummary(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupSummary
+    func removeRegisteredReceiptImages(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult
+    @discardableResult
+    func purgeExpiredReceiptImages(excludingReceiptIds: Set<String>, at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult
 }
 
 @MainActor extension ReceiptRepository {
