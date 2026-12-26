@@ -141,7 +141,8 @@ struct AppShell: View {
                                             recordsInitialRoute = .search(.forCategory(categoryID, in: month))
                                             tab = .records
                                         },
-                                        onDataRestored: { Task { await runRecurringCatchUp() } })
+                                        onDataRestored: { Task { await runRecurringCatchUp() } },
+                                        onImagesCleaned: { recordsRefreshToken += 1 })
                                     }
                                 }
                     }
@@ -251,6 +252,7 @@ struct AppShell: View {
             if phase == .active {
                 Task {
                     await runRecurringCatchUp()
+                    await purgeExpiredReceiptImagesIfIdle()
                     await refreshReviewCount()
 #if KM_PERSONAL
                     if let repositories {
@@ -299,6 +301,7 @@ struct AppShell: View {
             }
 #endif
             await runRecurringCatchUp()
+            await purgeExpiredReceiptImagesIfIdle()
             await refreshReviewCount()
             await deletionNotice.configure(repositories)
 #if KM_PERSONAL
@@ -449,6 +452,22 @@ struct AppShell: View {
             }
         } catch {
             recurringFailure = "定期登録を自動で登録できませんでした。\(error.localizedDescription)"
+        }
+    }
+
+    /// Deletes expired unregistered receipt image bytes only when no receipt entry flow is open.
+    /// In-flight (`processing`) receipts, metadata, drafts, and registered images are never touched.
+    @MainActor private func purgeExpiredReceiptImagesIfIdle() async {
+        guard let repositories, entry == nil else { return }
+        let excluded = entryReceiptID.map { Set([$0]) } ?? []
+        do {
+            let result = try await repositories.receipts.purgeExpiredReceiptImages(
+                excludingReceiptIds: excluded,
+                at: repositories.currentDate
+            )
+            if result.didChange { recordsRefreshToken += 1 }
+        } catch {
+            KMContactDiagnosticRecorder.shared.recordFailure(error, screen: .settings)
         }
     }
 

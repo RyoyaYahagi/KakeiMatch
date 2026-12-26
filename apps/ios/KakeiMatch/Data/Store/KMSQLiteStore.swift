@@ -443,6 +443,28 @@ import Foundation
     }
     func deleteReceiptDraft(receiptId: String) async throws { try await access(true) { try await $0.deleteReceiptDraft(receiptId: receiptId) } }
     func deleteReceipt(id: String) async throws { try await access(true) { try await $0.deleteReceipt(id: id) } }
+    func receiptImageCleanupSummary(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupSummary {
+        try await access { try await $0.receiptImageCleanupSummary(at: timestamp) }
+    }
+    func removeRegisteredReceiptImages(at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult {
+        try await access(true) { try await $0.removeRegisteredReceiptImages(at: timestamp) }
+    }
+    @discardableResult
+    func purgeExpiredReceiptImages(excludingReceiptIds: Set<String> = [], at timestamp: Date) async throws -> KMReceiptImageRetentionPolicy.CleanupResult {
+        let result: KMReceiptImageRetentionPolicy.CleanupResult = try await serialized {
+            let profileId = try profile().current
+            let (db, base, revision) = try cachedSnapshot(profileId: profileId)
+            let working = base.operationCopy()
+            let outcome = try await working.purgeExpiredReceiptImages(excludingReceiptIds: excludingReceiptIds, at: timestamp)
+            guard outcome.didChange else { return outcome }
+            let next = try db.save(working, expectedRevision: revision, ifActive: { try self.profile().current == profileId })
+            working.imageValues = [:]
+            cachedProfileId = profileId; cachedDatabase = db; cachedStore = working; cachedRevision = next
+            return outcome
+        }
+        if result.didChange { onWriteCommitted?() }
+        return result
+    }
     func statementImports() async throws -> [KMLocalRecord<KMStatementImport>] { try await access { try await $0.statementImports() } }
     func statementTransactions() async throws -> [KMStatementTransaction] { try await access { try await $0.statementTransactions() } }
     func importStatement(data: Data, provider: KMStatementProvider, at timestamp: Date) async throws -> KMStatementImportResult {

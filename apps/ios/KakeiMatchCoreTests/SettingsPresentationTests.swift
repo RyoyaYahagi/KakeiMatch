@@ -5,19 +5,19 @@ import Testing
 struct SettingsPresentationTests {
     /// The Muse export row exists only in the personal builds (KM_PERSONAL); the submitted Release build has none.
 #if KM_PERSONAL
-    private static let dataRowTitles = ["バックアップと復元", "AIアシスタント向けの書き出し"]
+    private static let dataRowTitles = ["バックアップと復元", "レシート写真の整理", "AIアシスタント向けの書き出し"]
 #else
-    private static let dataRowTitles = ["バックアップと復元"]
+    private static let dataRowTitles = ["バックアップと復元", "レシート写真の整理"]
 #endif
 
     @Test func familySettingsSeparatesEverydayAndAdvancedRoutesAndKeepsReleaseRelayHidden() {
         let baseline = KMSettingsPresentation.sections(theme: .system, supportId: "sup_fixture", relayStatusValue: "有効")
         let ordinary = KMSettingsPresentation.familySections(from: baseline, advanced: false).flatMap(\.rows)
         let advanced = KMSettingsPresentation.familySections(from: baseline, advanced: true).flatMap(\.rows)
-        #expect(ordinary.map(\.destination) == [.budget, .recurring, .categories, .accounts, .backup, .theme, .appInfo, .advanced])
+        #expect(ordinary.map(\.destination) == [.budget, .recurring, .categories, .accounts, .backup, .cleanup, .theme, .appInfo, .advanced])
         #expect(ordinary.first(where: { $0.destination == .accounts })?.detail == "口座の残高もここで見ます")
         #expect(advanced.prefix(5).map(\.destination) == [.photoPrivacy, .reconciliationAutoMatch, .categoryRules, .moneyForward, .copySupportId])
-        #expect(!advanced.contains { $0.destination == .backup })
+        #expect(!advanced.contains { $0.destination == .backup || $0.destination == .cleanup })
         #expect(!ordinary.contains { $0.destination == .relay || $0.destination == .ai || $0.destination == .receiptMasking })
 #if KM_PERSONAL
         #expect(advanced.contains { $0.destination == .relay && $0.value == "有効" })
@@ -54,9 +54,12 @@ struct SettingsPresentationTests {
             reconciliationAutoMatchValue: KMSettingsPresentation.reconciliationAutoMatchValue(requireSamePaymentSource: false))
         #expect(legacyMode[0].rows[3].value == "従来どおり")
         #expect(sections[1].rows[0].value == nil)
-#if KM_PERSONAL
-        #expect(sections[1].rows[1].destination == .museExport)
+        #expect(sections[1].rows[1].id == "settings.cleanup")
+        #expect(sections[1].rows[1].destination == .cleanup)
         #expect(!sections[1].rows[1].isDestructive)
+#if KM_PERSONAL
+        #expect(sections[1].rows[2].destination == .museExport)
+        #expect(!sections[1].rows[2].isDestructive)
         let analyticsSection = try #require(sections.first { $0.title == "分析用データ" })
         #expect(analyticsSection.rows.map(\.id) == [
             "settings.reconciliationAnalytics.recording",
@@ -67,8 +70,8 @@ struct SettingsPresentationTests {
         #expect(analyticsSection.rows[1].value == "記録中")
         #expect(analyticsSection.footer == "端末内だけに保存します。自動では送りません。")
 #endif
-        // 全削除・原本整理は未実装のため、動かない入口を出さない。
-        #expect(!sections.flatMap(\.rows).contains { $0.isDestructive || $0.id == "settings.cleanup" || $0.title.contains("全削除") })
+        // 端末データの全削除は未実装のため出さない。レシート写真の整理は写真だけを扱う非破壊の入口。
+        #expect(!sections.flatMap(\.rows).contains { $0.isDestructive || $0.title.contains("全削除") })
         let aiSection = try #require(sections.first { $0.title == "写真の読み取り" })
         #expect(aiSection.rows[0].destination == .ai)
         #expect(aiSection.rows[0].value == nil)
@@ -117,10 +120,10 @@ struct SettingsPresentationTests {
         let sections = KMSettingsPresentation.sections(theme: .system)
         let ids = sections[1].rows.map(\.id)
 #if KM_PERSONAL
-        #expect(ids == ["settings.backup", "settings.museExport"])
+        #expect(ids == ["settings.backup", "settings.cleanup", "settings.museExport"])
         #expect(sections.contains { $0.title == "分析用データ" })
 #else
-        #expect(ids == ["settings.backup"])
+        #expect(ids == ["settings.backup", "settings.cleanup"])
         #expect(!ids.contains("settings.museExport"))
         #expect(!sections.contains { $0.title == "分析用データ" })
 #endif
