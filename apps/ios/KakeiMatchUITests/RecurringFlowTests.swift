@@ -96,6 +96,22 @@ final class RecurringFlowTests: XCTestCase {
         app.buttons["recurring.catchUp.currentMonth"]
     }
 
+    @MainActor private func alertAction(_ confirmation: XCUIElement, identifier: String, label: String,
+                                        timeout: TimeInterval = 5) -> XCUIElement? {
+        let actions = confirmation.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", identifier, label
+        ))
+        guard actions.firstMatch.waitForExistence(timeout: timeout) else { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let hittable = actions.allElementsBoundByIndex.first(where: \.isHittable) {
+                return hittable
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return actions.allElementsBoundByIndex.first(where: \.isHittable)
+    }
+
     @MainActor func testRecurringInitialLightScreenshot() {
         continueAfterFailure = false
         let app = launchList("light")
@@ -205,11 +221,7 @@ final class RecurringFlowTests: XCTestCase {
         XCTAssertTrue(undo.waitForExistence(timeout: 5)); undo.tap()
         let confirmation = app.alerts["この回を取り消しますか？"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5), "確認アラートを経由して取り消す")
-        let actions = confirmation.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label == %@", "recurring.catchUp.confirmUndo", "取り消す"
-        ))
-        XCTAssertTrue(actions.firstMatch.waitForExistence(timeout: 5))
-        guard let confirmUndo = actions.allElementsBoundByIndex.first(where: \.isHittable) else {
+        guard let confirmUndo = alertAction(confirmation, identifier: "recurring.catchUp.confirmUndo", label: "取り消す") else {
             XCTFail("定期登録の取り消し確認アラートに操作できる確定ボタンがない")
             return
         }
@@ -232,10 +244,12 @@ final class RecurringFlowTests: XCTestCase {
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
         XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "1件（合計¥1,200）を削除します")).firstMatch.waitForExistence(timeout: 5),
             "確認なしに実行してはいけない。件数と合計を示す")
-        XCTAssertTrue(confirmation.buttons["取り消す"].isHittable, "破壊操作は確定ボタンに限る")
-        let cancel = confirmation.buttons["キャンセル"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        XCTAssertTrue(cancel.isHittable, "明示のキャンセルが必要")
+        let confirmUndo = alertAction(confirmation, identifier: "recurring.catchUp.confirmUndo", label: "取り消す")
+        XCTAssertTrue(confirmUndo?.isHittable == true, "破壊操作は確定ボタンに限る")
+        guard let cancel = alertAction(confirmation, identifier: "recurring.catchUp.cancelUndo", label: "キャンセル") else {
+            XCTFail("明示のキャンセルが必要")
+            return
+        }
         cancel.tap()
         XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["一括取り消し済みです。"].exists, "キャンセルでは取り消さない")
