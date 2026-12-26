@@ -90,6 +90,7 @@ let package = Package(
                 "App/ReconciliationBadgeCount.swift",
                 "Core/KMAmountFormatter.swift",
                 "Core/KMDeletionUndoPolicy.swift",
+                "Core/KMReceiptImageRetentionPolicy.swift",
                 "Core/KMReceiptPresentation.swift",
                 "Core/Diagnostics/ContactDiagnosticRecorder.swift",
                 "Core/Diagnostics/ContactPresentation.swift",

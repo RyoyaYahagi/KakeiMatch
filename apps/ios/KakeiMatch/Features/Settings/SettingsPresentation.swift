@@ -11,6 +11,7 @@ struct KMSettingsRow: Identifiable, Equatable {
         case accounts
         case reconciliationAutoMatch
         case backup
+        case cleanup
         case relay
 #if KM_PERSONAL
         case museExport
@@ -47,7 +48,7 @@ enum KMSettingsPresentation {
     static let backupReminderAge: TimeInterval = 30 * 24 * 60 * 60
 
     static let backupReminder = "△ 復旧に備えてバックアップを書き出してください。目安は最終書き出しから30日です。"
-    static let settingsFooter = "家計簿はこの端末に保存されます。レシート写真は登録後にアプリから削除します。"
+    static let settingsFooter = "家計簿はこの端末に保存されます。レシート写真は登録後に削除します（未登録も30日で自動削除）。"
     static let receiptMaskingFooter = "オフにすると、レシートの写真を送る前の黒塗りと検査をしません。カード番号などが写っていても、そのまま送られます。"
 
     static func themeLabel(_ preference: KMThemePreference) -> String {
@@ -146,7 +147,7 @@ enum KMSettingsPresentation {
             let info = KMSettingsRow(id: "settings.appInfo", title: "バージョン・お問い合わせ", destination: .appInfo)
             return [
                 .init(title: "いつもの設定", rows: [budget, recurring] + rows([.categories]) + [accounts]),
-                .init(title: "データを守る", rows: rows([.backup])),
+                .init(title: "データを守る", rows: rows([.backup, .cleanup])),
                 .init(title: "アプリ", rows: rows([.theme]) + [info]),
                 .init(title: "", rows: [.init(id: "settings.advanced", title: "詳しい設定（家族の管理用）", destination: .advanced)]),
             ]
@@ -180,9 +181,10 @@ enum KMSettingsPresentation {
             appRows.append(.init(id: "settings.supportId", title: "サポートID", value: supportId, destination: .copySupportId))
         }
         // The Muse export row exists only in the personal builds; Release has no entry for it.
-        // 「原本の整理・全削除」は処理が未実装なので出さない。動かない入口は誤操作と不信のもとになる。
+        // 端末データの「全削除」は未実装なので出さない。「レシート写真の整理」は写真だけを消す。
         var dataRows: [KMSettingsRow] = [
             .init(id: "settings.backup", title: "バックアップと復元", destination: .backup),
+            .init(id: "settings.cleanup", title: KMReceiptImageRetentionPolicy.entryTitle, destination: .cleanup),
         ]
         if let relayStatusValue {
             dataRows.append(.init(id: "settings.relay", title: "AI リレー連携", value: relayStatusValue, destination: .relay))

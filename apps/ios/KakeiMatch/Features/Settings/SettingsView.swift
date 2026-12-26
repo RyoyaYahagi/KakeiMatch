@@ -13,6 +13,7 @@ private enum KMSettingsPage: Equatable {
     case accounts
     case reconciliationAutoMatch
     case backup
+    case cleanup
     case relay
 #if KM_PERSONAL
     case museExport
@@ -34,6 +35,7 @@ struct SettingsView: View {
     var onOpenMoneyForward: () -> Void = {}
     var onOpenBudgetCategory: ((KMYearMonth, String) -> Void)? = nil
     var onDataRestored: () -> Void = {}
+    var onImagesCleaned: () -> Void = {}
     @Environment(\.repositories) private var repositories
     @State private var model = KMSettingsModel()
     @State private var auth = KMNativeAuthModel()
@@ -50,7 +52,8 @@ struct SettingsView: View {
          onRecurringBack: @escaping () -> Void = {},
          onOpenMoneyForward: @escaping () -> Void = {},
          onOpenBudgetCategory: ((KMYearMonth, String) -> Void)? = nil,
-         onDataRestored: @escaping () -> Void = {}) {
+         onDataRestored: @escaping () -> Void = {},
+         onImagesCleaned: @escaping () -> Void = {}) {
         self.initialBudgetMonth = initialBudgetMonth
         self.initialAccounts = initialAccounts
         self.initialBackup = initialBackup
@@ -62,6 +65,7 @@ struct SettingsView: View {
         self.onOpenMoneyForward = onOpenMoneyForward
         self.onOpenBudgetCategory = onOpenBudgetCategory
         self.onDataRestored = onDataRestored
+        self.onImagesCleaned = onImagesCleaned
         let initialPage: KMSettingsPage = initialAccounts ? .accounts
             : initialBackup ? .backup
             : initialRecurring ? .recurring
@@ -88,6 +92,7 @@ struct SettingsView: View {
                 Task { await model.load(repositories) }
                 onDataRestored()
             })
+            case .cleanup: KMReceiptImageCleanupView(onBack: { page = .root }, onImagesCleaned: onImagesCleaned)
             case .relay:
 #if KM_PERSONAL
                 KMRelayHubView(onBack: { page = .advanced })
@@ -322,6 +327,7 @@ struct SettingsView: View {
             case .categories: page = .categories
             case .accounts: page = .accounts
             case .backup: page = .backup
+            case .cleanup: page = .cleanup
             case .relay:
 #if KM_PERSONAL
                 page = .relay

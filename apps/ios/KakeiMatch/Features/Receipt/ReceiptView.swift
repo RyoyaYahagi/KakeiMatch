@@ -307,14 +307,23 @@ struct ReceiptView: View {
                 Text("レシート画像の原本はありません。原本の確認・再解析はできません。保存済みの内容は利用できます。")
                     .font(KMTypography.note).foregroundStyle(KMColor.muted)
             } else if !editing {
-                HStack {
-                    Button("レシートを撮る") { openCamera() }.accessibilityIdentifier("receipt.cameraButton")
-                    Button("写真から") { showsPhotos = true }.accessibilityIdentifier("receipt.imageInput")
-                }.buttonStyle(KMButtonStyle(role: .text))
+                VStack(alignment: .leading, spacing: KMSpacing.space2) {
+                    if model.receipt?.image?.retention == .removed {
+                        Text("アプリ内のレシート写真は削除されています。入力した内容や読み取り結果は残っています。必要なら写真を選び直してください。")
+                            .font(KMTypography.note)
+                            .foregroundStyle(KMColor.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("receipt.imageRemovedNotice")
+                    }
+                    HStack {
+                        Button("レシートを撮る") { openCamera() }.accessibilityIdentifier("receipt.cameraButton")
+                        Button("写真から") { showsPhotos = true }.accessibilityIdentifier("receipt.imageInput")
+                    }.buttonStyle(KMButtonStyle(role: .text))
+                }
             }
             if !editing { warningBand }
             if !editing, model.imageData != nil {
-                Text("写真は登録まで端末に保存し、登録後にアプリから削除します。")
+                Text("写真は登録まで端末に保存し、登録後にアプリから削除します（未登録も30日で自動削除）。")
                     .font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
                 if model.isReading { progress }
                 if !model.isReading && !isFailed {
