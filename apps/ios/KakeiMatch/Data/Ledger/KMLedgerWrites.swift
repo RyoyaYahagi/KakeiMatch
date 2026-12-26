@@ -298,6 +298,17 @@ import Foundation
         let row = try importMatch(prepared.0, matchImportedId: true)
         receipt.registration = .init(status: .applied, actualTransactionId: row.id, lastError: nil)
         receipt.updatedAt = timestamp
+        if let image = receipt.image, image.retention == .untilRegistration {
+            receipt.image?.retention = .removed
+            // A restored draft can share a blob. Only remove unreferenced receipt
+            // payloads, never a statement original referenced by malformed input.
+            if !image.blobId.hasPrefix("statement-source:"),
+               !receiptValues.contains(where: { $0.id != id && $0.availableImage?.blobId == image.blobId }) {
+                imageValues.removeValue(forKey: image.blobId)
+                artifactIds.remove(image.blobId)
+                pendingArtifacts.removeAll { $0.metadata.id == image.blobId }
+            }
+        }
         if row.payeeName == resolved.name { commitPayee(resolved) }
         replace([row]); receiptValues[receiptValues.firstIndex { $0.id == id }!] = receipt
         receiptDraftValues.removeValue(forKey: id)

@@ -186,7 +186,7 @@ final class KMReceiptModel {
         if let draft = try await repositories?.receipts.receiptDraft(receiptId: receipt.id), draft.isUseful {
             applyValues(draft)
         }
-        if let image = receipt.image {
+        if let image = receipt.availableImage {
             imageData = try await repositories?.receipts.receiptImage(blobId: image.blobId)
             imageIsSaved = imageData != nil
             await updatePreviewImage(for: imageData)
@@ -565,7 +565,7 @@ final class KMReceiptModel {
     @discardableResult
     func startReading() -> Task<Void, Never>? {
         guard !isReading, !saving, !didSave else { return nil }
-        guard imageIsSaved, let imageData, let image = receipt?.image else {
+        guard imageIsSaved, let imageData, let image = receipt?.availableImage else {
             error = "先にレシートの写真を選んでください。手で入力して続けられます。"; return nil
         }
         // A saved photo (up to 10 MiB) is shrunk before it is sent, so its stored size no longer decides whether
@@ -823,6 +823,7 @@ final class KMReceiptModel {
             var updated = receipt ?? KMReceipt(id: "receipt:\(UUID().uuidString)", createdAt: now, updatedAt: now,
                 aiSuggestion: .init(source: .unclassified), registration: .init(status: .pending))
             if receipt != nil { try await ensureCurrent(updated) }
+            updated.image?.retention = .untilRegistration
             updated.confirmedValue = confirmed
             updated.reviewedWarnings = reviewed; updated.updatedAt = now
             try await repositories.receipts.saveReceipt(updated)
@@ -830,7 +831,13 @@ final class KMReceiptModel {
             receipt = updated
             guard let pending = try await repositories.receipts.receipt(id: updated.id) else { throw KMDataError.notFound("レシートを再取得できませんでした。") }
             receipt = pending
-            _ = try await repositories.receipts.registerReceipt(id: updated.id, at: now)
+            let registered = try await repositories.receipts.registerReceipt(id: updated.id, at: now)
+            if registered.image?.retention == .removed {
+                imageData = nil
+                imageIsSaved = false
+                redactionPreview = nil
+                await updatePreviewImage(for: nil)
+            }
             guard let saved = try await repositories.receipts.receipt(id: updated.id), saved.registration.status == .applied else {
                 throw KMDataError.invalidData("登録結果を確認できませんでした。記録一覧を確認してください。")
             }
