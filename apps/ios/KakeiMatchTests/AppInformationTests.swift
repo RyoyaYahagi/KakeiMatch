@@ -32,10 +32,10 @@ struct AppInformationTests {
         #expect(!restored.isPresented)
     }
 
-    /// 版2の説明文（電話番号も隠すと読める文言）に同意した端末が、版を上げた後も同意済みのまま
+    /// 版3までの説明文（マスキング設定に連動していない文言）に同意した端末が、版を上げた後も同意済みのまま
     /// 送信できてしまわないことを固定する。
     @Test @MainActor func consentGivenForPreviousDisclosureVersionIsAskedAgain() throws {
-        let previousVersion = 2
+        let previousVersion = 3
         let suiteName = "KMNativeAIConsentTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -43,7 +43,7 @@ struct AppInformationTests {
         let consent = KMNativeAIConsent(defaults: defaults)
         var actionCount = 0
 
-        #expect(KMNativeAIConsent.disclosureVersion == 3)
+        #expect(KMNativeAIConsent.disclosureVersion == 4)
         #expect(!consent.hasConsented)
         consent.request { actionCount += 1 }
         #expect(consent.isPresented)
@@ -54,6 +54,37 @@ struct AppInformationTests {
         #expect(!consent.isPresented)
         #expect(consent.hasConsented)
         #expect(defaults.integer(forKey: KMNativeAIConsent.preferenceKey) == KMNativeAIConsent.disclosureVersion)
+    }
+
+    /// マスキング無効時の同意文は黒塗り済みと誤認させず、マスクON同意とは別管理で再確認を求める。
+    @Test @MainActor func unmaskedReceiptDisclosureExplainsUnmaskedSendAndRequiresSeparateConsent() throws {
+        let suiteName = "KMNativeAIConsentTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let consent = KMNativeAIConsent(defaults: defaults)
+        var maskedActions = 0
+        var unmaskedActions = 0
+
+        consent.request(receiptMaskingEnabled: true) { maskedActions += 1 }
+        #expect(consent.isPresented)
+        consent.accept()
+        #expect(maskedActions == 1)
+        #expect(consent.hasConsented)
+        #expect(!consent.hasConsentedUnmasked)
+
+        consent.request(receiptMaskingEnabled: false) { unmaskedActions += 1 }
+        #expect(consent.isPresented)
+        #expect(unmaskedActions == 0)
+        let disclosure = consent.currentDisclosure
+        #expect(disclosure.contains("マスキングはオフ"))
+        #expect(disclosure.contains("黒塗りと検査をせず"))
+        #expect(disclosure.contains("そのままGoogle Geminiへ送ります"))
+        #expect(!disclosure.contains("端末内で隠した写真をGoogle Geminiへ送り"))
+
+        consent.accept()
+        #expect(unmaskedActions == 1)
+        #expect(consent.hasConsentedUnmasked)
+        #expect(defaults.integer(forKey: KMNativeAIConsent.unmaskedPreferenceKey) == KMNativeAIConsent.disclosureVersion)
     }
 
     // KMNativeAIConsent is @MainActor, so reading `disclosure` from a nonisolated test fails to compile.

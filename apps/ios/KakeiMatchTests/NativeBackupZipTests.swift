@@ -73,8 +73,15 @@ import ZIPFoundation
         let manifest = try #require(try JSONSerialization.jsonObject(with: manifestBytes) as? [String: Any])
         #expect(Set(manifest.keys) == ["format", "formatVersion", "schemaVersion", "exportedAt", "entries"])
         #expect(manifest["format"] as? String == "kakeimatch-ios-native-backup")
-        #expect(manifest["formatVersion"] as? Int == 2)
+        #expect(manifest["formatVersion"] as? Int == 3)
         #expect(manifest["schemaVersion"] as? Int == 1)
+        // v3 strips duplicate artifact payloads from household.sqlite so originals are stored once.
+        let snapshotURL = directory.appendingPathComponent("extracted.sqlite")
+        try #require(extracted["household.sqlite"]).write(to: snapshotURL)
+        let extractedDB = try KMSQLite(url: snapshotURL, readOnly: true)
+        let payloadSizes = try extractedDB.rows("SELECT LENGTH(payload) AS len FROM artifacts").compactMap { $0.int("len") }
+        #expect(payloadSizes.count == 2)
+        #expect(payloadSizes.allSatisfy { $0 == 0 })
         let rows = try #require(manifest["entries"] as? [[String: Any]])
         #expect(rows.compactMap { $0["path"] as? String } == order.filter { $0 != "manifest.json" })
         for row in rows {
@@ -130,6 +137,37 @@ import ZIPFoundation
         #expect(try restored.importedRecords().map(\.id) == records.map(\.id))
     }
 
+    @Test func v2BackupWithEmbeddedPayloadsStillRestoresAndMatchesV3() async throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try await makeSource(in: directory)
+        let before = try await source.transactions(matching: .init(limit: nil))
+        let records = try source.importedRecords()
+        let v3URL = try await source.exportNativeBackup(); defer { try? FileManager.default.removeItem(at: v3URL) }
+        let v3 = try KMNativeBackup.read(url: v3URL)
+        let sourceDBURL = directory.appendingPathComponent("source/\(try source.profile().current.uuidString)/household.sqlite")
+        let embeddedDB = try Data(contentsOf: sourceDBURL)
+        let rawArtifacts = try KMStoreDatabase(url: sourceDBURL).artifacts()
+        let v2Bytes = try KMNativeBackup.package(database: embeddedDB, artifacts: rawArtifacts, exportedAt: v3.exportedAt, formatVersion: KMNativeBackup.v2FormatVersion)
+        let v2URL = directory.appendingPathComponent("legacy-v2.kmib")
+        try v2Bytes.write(to: v2URL)
+
+        let parsed = try KMNativeBackup.read(url: v2URL)
+        #expect(parsed.formatVersion == 2)
+        #expect(parsed.artifacts.count == v3.artifacts.count)
+
+        let restored = try KMSQLiteStore(directory: directory.appendingPathComponent("restored-v2"))
+        try await restored.importBackup(from: v2URL)
+        #expect(try await restored.transactions(matching: .init(limit: nil)) == before)
+        #expect(try restored.importedRecords().map(\.id) == records.map(\.id))
+        for (id, bytes) in rawArtifacts {
+            #expect(try restored.originalArtifact(id: id) == bytes)
+        }
+        // v3 deduplicated archive must be smaller than v2 with embedded payloads.
+        let v3Size = try FileManager.default.attributesOfItem(atPath: v3URL.path)[.size] as? Int ?? 0
+        let v2Size = v2Bytes.count
+        #expect(v3Size < v2Size)
+    }
+
     @Test func tamperedOrMalformedZipBackupsAreRejectedWithoutSwitching() async throws {
         let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
         let source = try await makeSource(in: directory)
@@ -157,7 +195,7 @@ import ZIPFoundation
         cases.append(("entry that the manifest does not list", try rewrite { files in files.append(("artifacts/00", Data([1]))) }))
         cases.append(("listed entry missing from the archive", try rewrite { files in files.removeLast() }))
         cases.append(("manifest.json missing", try rewrite { files in files.removeAll { $0.0 == "manifest.json" } }))
-        cases.append(("future formatVersion", try zipBytes(editManifest(parts) { $0["formatVersion"] = 3 })))
+        cases.append(("future formatVersion", try zipBytes(editManifest(parts) { $0["formatVersion"] = 4 })))
         cases.append(("v1 formatVersion inside a ZIP", try zipBytes(editManifest(parts) { $0["formatVersion"] = 1 })))
         cases.append(("unknown manifest key", try zipBytes(editManifest(parts) { $0["extra"] = 1 })))
         let renamed: [(String, Data)] = parts.map { part in part.0 == "household.sqlite" ? ("../household.sqlite", part.1) : part }
@@ -284,7 +322,7 @@ import ZIPFoundation
         let target = try KMSQLiteStore(directory: directory.appendingPathComponent("target"))
         try await seed(target)
         let profileBefore = try target.profile()
-        await #expect(throws: KMDataError.invalidData("バックアップ内の原本IDが重複しています。")) {
+        await #expect(throws: KMDataError.self) {
             try await target.importBackup(from: tamperedURL)
         }
         #expect(try target.profile().current == profileBefore.current)

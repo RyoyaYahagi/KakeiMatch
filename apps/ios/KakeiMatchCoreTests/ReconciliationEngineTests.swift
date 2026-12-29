@@ -47,6 +47,39 @@ struct ReconciliationEngineTests {
         #expect(optionOff.statementResults.first?.matchedReceiptId == "r")
     }
 
+    @Test func ambiguousMultiplePreferredAccountsDoNotAutoMatchDifferentMerchantsOrRequireSource() {
+        // Same company has two cards (card-a, card-b); statement card is undetermined.
+        let ambiguousDifferentMerchant = KMReconciliationEngine.run(
+            statements: [statement("s", merchant: "店A", amount: 1000, date: "2026-09-10")],
+            receipts: [receipt("r", merchant: "全く別の店B", amount: 1000, date: "2026-09-10", account: "card-b")],
+            preferredAccountIds: ["s": ["card-a", "card-b"]],
+            requireSamePaymentSourceForAutoMatch: false)
+        #expect(ambiguousDifferentMerchant.statementResults.first?.status == .needsReview)
+
+        // Even with identical merchant, requireSamePaymentSourceForAutoMatch must keep ambiguous sources in review.
+        let ambiguousSameMerchant = KMReconciliationEngine.run(
+            statements: [statement("s", merchant: "架空ストア新宿", amount: 1000, date: "2026-09-10")],
+            receipts: [receipt("r", merchant: "架空ストア新宿", amount: 1000, date: "2026-09-10", account: "card-b")],
+            preferredAccountIds: ["s": ["card-a", "card-b"]],
+            requireSamePaymentSourceForAutoMatch: true)
+        #expect(ambiguousSameMerchant.statementResults.first?.status == .needsReview)
+
+        // Once the statement card is uniquely determined (card-a), card-b stays in review and card-a matches.
+        let resolvedOther = KMReconciliationEngine.run(
+            statements: [statement("s", merchant: "店A", amount: 1000, date: "2026-09-10")],
+            receipts: [receipt("r", merchant: "全く別の店B", amount: 1000, date: "2026-09-10", account: "card-b")],
+            preferredAccountIds: ["s": ["card-a"]],
+            requireSamePaymentSourceForAutoMatch: true)
+        #expect(resolvedOther.statementResults.first?.status == .needsReview)
+
+        let resolvedSame = KMReconciliationEngine.run(
+            statements: [statement("s", merchant: "店A", amount: 1000, date: "2026-09-10")],
+            receipts: [receipt("r", merchant: "全く別の店B", amount: 1000, date: "2026-09-10", account: "card-a")],
+            preferredAccountIds: ["s": ["card-a"]],
+            requireSamePaymentSourceForAutoMatch: true)
+        #expect(resolvedSame.statementResults.first?.status == .matched)
+    }
+
     @Test func kanaVariantsStayInTopThreeWithoutAutomaticIdentity() {
         for (merchant, equivalent) in [("アオゾラストア", "あおぞらストア"), ("ｱｵｿﾞﾗｽﾄｱ", "あおぞらストア"), ("あおぞらストア", "アオゾラストア")] {
             let result = KMReconciliationEngine.run(
