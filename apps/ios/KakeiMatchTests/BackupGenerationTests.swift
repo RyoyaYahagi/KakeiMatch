@@ -202,4 +202,34 @@ import Testing
             #expect(try profileDirectories(targetDirectory) == directoriesBefore)
         }
     }
+
+    @Test func generationListIncludesTimestampsAndCountsAndDirectSwitchKeepsAllGenerations() async throws {
+        let directory = try temporary()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = try KMSQLiteStore(directory: directory.appendingPathComponent("target"))
+        try await seed(target, payee: "合成世代甲店", amountYen: 100)
+        let genA = try target.profile().current
+
+        let second = try await backup(in: directory, name: "src-b", payee: "合成世代乙店")
+        let third = try await backup(in: directory, name: "src-c", payee: "合成世代丙店")
+        try await target.importBackup(from: second)
+        try await target.importBackup(from: third)
+
+        let model = KMBackupModel()
+        let repos = KMRepositories(persistent: target)
+        await model.load(repos)
+        #expect(model.generations.count == 3)
+        #expect(model.switchableGenerations.count == 2)
+        let targetA = try #require(model.switchableGenerations.first { $0.id == genA })
+        #expect(targetA.transactionCount == 1)
+        #expect(targetA.lastUpdatedAt != nil)
+        let confirmText = KMBackupPresentation.switchConfirm(to: targetA)
+        #expect(confirmText.contains(KMBackupPresentation.generationTimestampText(targetA.lastUpdatedAt)))
+        #expect(confirmText.contains("取引 1件"))
+
+        #expect(await model.switchGeneration(id: genA, repositories: repos))
+        #expect(try await payees(target) == ["合成世代甲店"])
+        #expect(model.generations.count == 3)
+        #expect(model.switchableGenerations.count == 2)
+    }
 }

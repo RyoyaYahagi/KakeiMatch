@@ -132,7 +132,9 @@ import Testing
         let ok = await initialModel.importCSV(paypayCSV(), provider: .paypayCard, repositories: repos)
         #expect(!ok)
         #expect(initialModel.hasPendingReconciliation)
+        #expect(initialModel.importReconciliationFailed)
         #expect(initialModel.unreconciledStatementCount == 1)
+        #expect(initialModel.errorMessage?.contains("もう一度照合する") == true)
 
         // Simulate app restart with a fresh model instance.
         let restartedModel = KMReconciliationModel()
@@ -141,12 +143,42 @@ import Testing
         #expect(restartedModel.hasPendingReconciliation)
         #expect(restartedModel.unreconciledStatementCount == 1)
         #expect(restartedModel.canRerun)
+        // Badge count stays unaffected (no spike by raw statement count), while unreconciled count drives the Home notice.
+        let badge = KMReconciliationBadgeCount.familyInboxCount(
+            run: restartedModel.run, resolutions: [], suspected: [], receipts: restartedModel.receipts, statementIDs: []
+        )
+        #expect(badge == 0)
 
         failingRecon.shouldFailRun = false
         await restartedModel.rerun(repos)
         #expect(restartedModel.errorMessage == nil)
         #expect(!restartedModel.hasPendingReconciliation)
+        #expect(!restartedModel.importReconciliationFailed)
         #expect(restartedModel.unreconciledStatementCount == 0)
+    }
+
+    /// Opus UX #3: Missing card selection sets inline `importAccountError` instead of top `errorMessage`,
+    /// and invalid CSV populates inline `importFileError`.
+    @Test func importValidationErrorsAreScopedToTheirField() async throws {
+        let directory = try temporary()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try KMSQLiteStore(directory: directory)
+        try await store.saveAccount(.init(id: "card-a", name: "PayPayカード本人", accountType: .creditCard, statementProvider: .paypayCard))
+        try await store.saveAccount(.init(id: "card-b", name: "PayPayカード家族", accountType: .creditCard, statementProvider: .paypayCard))
+        let repos = KMRepositories(persistent: store)
+        let model = KMReconciliationModel()
+        await model.load(repos)
+
+        let missingCard = await model.importCSV(paypayCSV(), provider: .paypayCard, accountId: nil, repositories: repos)
+        #expect(!missingCard)
+        #expect(model.importAccountError == "取り込むカード（支払元）を選択してください。")
+        #expect(model.importFileError == nil)
+        #expect(model.errorMessage == nil)
+
+        let invalidCSV = await model.importCSV(Data("不正".utf8), provider: .paypayCard, accountId: "card-a", repositories: repos)
+        #expect(!invalidCSV)
+        #expect(model.importAccountError == nil)
+        #expect(model.importFileError != nil)
     }
 
     /// Item 7: Backup size estimate reports headroom accurately; packaging rejects entries/totals past limits
