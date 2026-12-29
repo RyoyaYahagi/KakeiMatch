@@ -5,16 +5,18 @@ import CryptoKit
 enum KMStatementDeduplication {
     struct Key: Hashable, Sendable {
         var provider: KMStatementProvider
+        var accountId: String? = nil
         var identity: String
         var ordinal: Int?
     }
     static func key(_ row: KMStatementTransaction) -> Key {
-        Key(provider: row.provider, identity: row.externalId ?? row.sourceFingerprint,
+        Key(provider: row.provider, accountId: row.accountId, identity: row.externalId ?? row.sourceFingerprint,
             ordinal: row.externalId?.isEmpty == false ? nil : row.duplicateOrdinal)
     }
     static func statementId(_ row: KMStatementTransaction) throws -> String {
         let key = key(row)
-        let fields: [Any] = [key.provider.rawValue, key.identity, key.ordinal.map { $0 as Any } ?? NSNull()]
+        var fields: [Any] = [key.provider.rawValue, key.identity, key.ordinal.map { $0 as Any } ?? NSNull()]
+        if let accountId = key.accountId { fields.append(accountId) }
         let data = try JSONSerialization.data(withJSONObject: fields, options: [.fragmentsAllowed, .withoutEscapingSlashes])
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }

@@ -87,7 +87,7 @@ struct KMPortableRecord: Sendable {
     static let maxEntry = 128 * 1024 * 1024, maxTotal = 256 * 1024 * 1024, maxEntries = 10_000
     static let emptyLocal = Data(#"{"format":"kakeimatch-local-data","schemaVersion":2,"exportedAt":"2026-01-01T00:00:00Z","records":[],"blobs":[]}"#.utf8)
     static func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
-    static func safePath(_ path: String) -> Bool {
+    nonisolated static func safePath(_ path: String) -> Bool {
         path.utf16.count <= 256 && !path.hasPrefix("/") && !path.contains("\\")
             && !path.split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
             && path.range(of: #"^[a-z0-9._/-]+$"#, options: .regularExpression) != nil
@@ -163,5 +163,5 @@ struct KMPortableRecord: Sendable {
         }
         return bytes
     }
-    static func invalid() -> KMDataError { .invalidData("バックアップの形式・名前・件数・長さ・原本の対応が不正です。") }
+    nonisolated static func invalid() -> KMDataError { .invalidData("バックアップの形式・名前・件数・長さ・原本の対応が不正です。") }
 }

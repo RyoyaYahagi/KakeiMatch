@@ -16,11 +16,11 @@ private struct KMBackupShareItem: Identifiable {
 /// an async export, so the export button opens this sheet itself once the file exists.
 private struct KMBackupShareSheet: UIViewControllerRepresentable {
     let url: URL
-    let onFinish: () -> Void
+    let onFinish: (Bool, (any Error)?) -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        controller.completionWithItemsHandler = { _, _, _, _ in onFinish() }
+        controller.completionWithItemsHandler = { _, completed, _, error in onFinish(completed, error) }
         return controller
     }
 
@@ -60,6 +60,20 @@ struct KMBackupView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("backup.lastExport")
 
+            Text(KMBackupPresentation.lastSavedText(model.lastBackupSavedAt))
+                .font(KMTypography.body(14))
+                .foregroundStyle(KMColor.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("backup.lastSaved")
+
+            if let estimate = model.backupSizeEstimate {
+                Text(KMBackupPresentation.sizeSummaryText(estimate))
+                    .font(KMTypography.note)
+                    .foregroundStyle(estimate.isOverLimit ? KMColor.danger : KMColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("backup.sizeSummary")
+            }
+
             if let copy = model.reconciledProtectionNoticeCopy {
                 KMReconciledProtectionNoticeCard(
                     copy: copy,
@@ -76,7 +90,8 @@ struct KMBackupView: View {
                 statusText(KMBackupPresentation.processing, isFailure: false, id: "backup.progress")
             }
             if let status = model.exportStatus {
-                statusText(status, isFailure: status != KMBackupPresentation.exported, id: "backup.status")
+                let isSuccess = status == KMBackupPresentation.exported || status == KMBackupPresentation.shareCompleted
+                statusText(status, isFailure: !isSuccess, id: "backup.status")
             }
             if let status = model.importStatus {
                 statusText(status, isFailure: status != KMBackupPresentation.restored, id: "backup.restoreStatus")
@@ -121,8 +136,13 @@ struct KMBackupView: View {
             handlePickedFile(result)
         }
         .sheet(item: $shareItem) { item in
-            KMBackupShareSheet(url: item.url) { shareItem = nil }
-                .presentationDetents([.medium, .large])
+            KMBackupShareSheet(url: item.url) { completed, error in
+                Task { @MainActor in
+                    shareItem = nil
+                    await model.handleShareCompletion(completed: completed, error: error, repositories: repositories)
+                }
+            }
+            .presentationDetents([.medium, .large])
         }
         .alert("復元の確認", isPresented: $showsRestoreConfirm, presenting: pendingImport) { item in
             Button("キャンセル", role: .cancel) { discardPendingImport() }

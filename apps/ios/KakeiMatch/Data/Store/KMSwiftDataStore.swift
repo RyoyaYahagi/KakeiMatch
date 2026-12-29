@@ -755,11 +755,13 @@ import SwiftData
             }
             let snapshotURL = tempDirectory.appendingPathComponent("snapshot.sqlite")
             try db.snapshot(to: snapshotURL)
-            let sqliteData = try Data(contentsOf: snapshotURL, options: [.mappedIfSafe])
-            let artifactPairs = snapshot.artifacts.map { ($0.metadata.id, $0.data) }
-            let archive = try KMNativeBackup.package(database: sqliteData, artifacts: artifactPairs, exportedAt: timestamp)
             let output = FileManager.default.temporaryDirectory.appendingPathComponent("KakeiMatch-\(UUID().uuidString).kmib")
-            try archive.write(to: output, options: .atomic)
+            try await Task.detached(priority: .userInitiated) {
+                let artifactPairs = try KMBackupSnapshotBuilder.stripArtifactsInPlace(at: snapshotURL)
+                let sqliteData = try Data(contentsOf: snapshotURL, options: [.mappedIfSafe])
+                let archive = try KMNativeBackup.package(database: sqliteData, artifacts: artifactPairs, exportedAt: timestamp)
+                try archive.write(to: output, options: .atomic)
+            }.value
 
             // Record lastExportAt in SwiftData.
             do {
@@ -791,6 +793,10 @@ import SwiftData
                 defer { try? FileManager.default.removeItem(at: tempDir) }
                 let dbURL = tempDir.appendingPathComponent("incoming.sqlite")
                 try backup.database.write(to: dbURL, options: [.atomic])
+                if backup.formatVersion == KMNativeBackup.formatVersion {
+                    let incoming = try KMStoreDatabase(url: dbURL)
+                    _ = try incoming.rehydrateArtifacts(from: backup.artifacts)
+                }
                 var snap = try KMLegacySQLiteReader.read(snapshotSQLiteURL: dbURL)
                 snap.settings.theme = currentDevice.theme
                 snap.settings.receiptMaskingEnabled = currentDevice.receiptMaskingEnabled
@@ -993,6 +999,9 @@ import SwiftData
     func statementTransactions() async throws -> [KMStatementTransaction] { try await access { try await $0.statementTransactions() } }
     func importStatement(data: Data, provider: KMStatementProvider, at timestamp: Date) async throws -> KMStatementImportResult {
         try await access(true) { try await $0.importStatement(data: data, provider: provider, at: timestamp) }
+    }
+    func importStatement(data: Data, provider: KMStatementProvider, accountId: String?, at timestamp: Date) async throws -> KMStatementImportResult {
+        try await access(true) { try await $0.importStatement(data: data, provider: provider, accountId: accountId, at: timestamp) }
     }
     func previewMoneyForward(rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice] = [:], at timestamp: Date) async throws -> [KMMoneyForwardPreview] {
         try await access { try await $0.previewMoneyForward(rows: rows, mappings: mappings, choices: choices, at: timestamp) }

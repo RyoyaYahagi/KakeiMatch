@@ -135,22 +135,25 @@ struct ReconciliationView: View {
 
     @ViewBuilder private var inbox: some View {
         accountLinkPromptSection
+        unreconciledBanner
         if model.familyInboxCount == 0 {
-            VStack(spacing: KMSpacing.space3) {
-                Image(systemName: "checkmark")
-                    .font(KMTypography.body(32, weight: .semibold))
-                    .foregroundStyle(KMColor.success)
-                    .frame(width: 76, height: 76)
-                    .background(KMColor.successSoft, in: Circle())
-                    .accessibilityHidden(true)
-                Text("確認することはありません").font(KMTypography.body(17, weight: .bold))
-                    .accessibilityIdentifier("reconciliation.empty")
-                Text("カード明細を取り込むと、記録と合わないものだけをここに出します。")
-                    .font(KMTypography.text).foregroundStyle(KMColor.muted)
+            if !model.hasPendingReconciliation {
+                VStack(spacing: KMSpacing.space3) {
+                    Image(systemName: "checkmark")
+                        .font(KMTypography.body(32, weight: .semibold))
+                        .foregroundStyle(KMColor.success)
+                        .frame(width: 76, height: 76)
+                        .background(KMColor.successSoft, in: Circle())
+                        .accessibilityHidden(true)
+                    Text("確認することはありません").font(KMTypography.body(17, weight: .bold))
+                        .accessibilityIdentifier("reconciliation.empty")
+                    Text("カード明細を取り込むと、記録と合わないものだけをここに出します。")
+                        .font(KMTypography.text).foregroundStyle(KMColor.muted)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, KMSpacing.space4)
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, KMSpacing.space4)
             importEntry(returnTo: .inbox)
             if model.errorMessage == nil,
                let day = KMReconciliationPresentation.lastNewStatementImportDay(model.imports.map(\.value)) {
@@ -192,6 +195,7 @@ struct ReconciliationView: View {
 
     private func operations(_ scroll: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
+            unreconciledBanner
             importEntry(returnTo: .operations)
             if model.canRerun { rerunButton }
             if let run = model.run {
@@ -279,9 +283,24 @@ struct ReconciliationView: View {
         }.buttonStyle(KMButtonStyle(role: .secondary))
             .accessibilityIdentifier("reconciliation.runAgain")
     }
+    @ViewBuilder private var unreconciledBanner: some View {
+        if model.hasPendingReconciliation {
+            KMBanner(
+                status: .warning,
+                title: model.unreconciledStatementCount > 0
+                    ? "未照合の明細が\(model.unreconciledStatementCount)件あります"
+                    : "未照合の明細があります",
+                detail: "明細の保存は終わっていますが、照合が完了していません。もう一度照合してください。",
+                actionTitle: "もう一度照合する",
+                action: { Task { await model.rerun(repositories) } }
+            )
+            .accessibilityIdentifier("reconciliation.unreconciledBanner")
+        }
+    }
+
     private var importer: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
-            if model.importAwaitingReconciliation {
+            if model.hasPendingReconciliation {
                 Button("明細の取り込みと履歴で再照合する") { page = .operations }
                     .buttonStyle(KMButtonStyle(role: .secondary))
                     .accessibilityIdentifier("reconciliation.importRecover")

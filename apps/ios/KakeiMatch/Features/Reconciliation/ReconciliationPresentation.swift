@@ -105,6 +105,22 @@ struct KMReconciliationPresentation {
     static func lastNewStatementImportDay(_ imports: [KMStatementImport]) -> String? {
         imports.lazy.map(\.createdAt).max().map(isoDay)
     }
+    /// Statements saved on device that have neither been evaluated by the latest run nor decided/flagged.
+    /// Used to reconstruct pending-reconciliation state after a crash or app restart without schema changes.
+    static func unreconciledStatementIds(
+        statements: [KMStatementTransaction],
+        run: KMReconciliationRun?,
+        resolutions: [KMReconciliationResolution],
+        suspected: [KMSuspectedStatement]
+    ) -> [String] {
+        guard !statements.isEmpty else { return [] }
+        let excluded = Set(resolutions.map(\.statementId)).union(suspected.map(\.statementId))
+        guard let run else {
+            return statements.map(\.id).filter { !excluded.contains($0) }
+        }
+        let processed = Set(run.statementResults.map(\.statementTransactionId))
+        return statements.map(\.id).filter { !processed.contains($0) && !excluded.contains($0) }
+    }
     static func runFeedback(before: Int, after: Int) -> String {
         after > before ? "照合しました。新しく\(after - before)件が一致しました。" : "照合しました。新しく一致したものはありません。"
     }

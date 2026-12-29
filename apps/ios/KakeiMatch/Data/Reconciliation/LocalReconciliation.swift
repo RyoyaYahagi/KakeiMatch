@@ -125,8 +125,14 @@ struct KMLocalReconciliation: Codable, Equatable, Sendable {
         let inputs = rows.map { row in KMReconciliationReceipt(receiptId: receiptId(for: row), actualTransactionId: row.id,
             merchant: row.payeeName ?? "", purchasedDate: row.date, amountYen: -row.amountYen, actualAccountId: row.accountId) }
         var preferred: [String: Set<String>] = [:]
+        let importsById = Dictionary(imports.map { ($0.id, $0.value) }, uniquingKeysWith: { first, _ in first })
         for statement in statements {
-            preferred[statement.id] = Set(accounts.filter { !$0.closed && $0.accountType != .cash && $0.statementProvider == statement.provider }.map(\.id))
+            if let assignedId = statement.accountId ?? importsById[statement.importId]?.accountId,
+               accounts.contains(where: { $0.id == assignedId && !$0.closed && $0.accountType != .cash }) {
+                preferred[statement.id] = [assignedId]
+            } else {
+                preferred[statement.id] = Set(accounts.filter { !$0.closed && $0.accountType != .cash && $0.statementProvider == statement.provider }.map(\.id))
+            }
         }
         var result = KMReconciliationEngine.run(statements: statements, receipts: inputs, preferredAccountIds: preferred,
             aliases: Set(aliases.map { KMReconciliationEngine.aliasKey($0.merchant, $0.aliasMerchant) }),

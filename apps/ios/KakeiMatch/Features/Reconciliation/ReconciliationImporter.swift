@@ -9,6 +9,11 @@ struct ReconciliationImporter: View {
     @Binding var filename: String?
     var onImported: () -> Void = {}
     @State private var showsFiles = false
+    @State private var selectedAccountId = ""
+
+    private var accountChoices: [KMAccount] {
+        model.importAccountChoices(for: provider)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -26,6 +31,33 @@ struct ReconciliationImporter: View {
                 .accessibilityIdentifier("statement-provider")
                 .padding(.horizontal, 12).background(KMColor.surface, in: RoundedRectangle(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).stroke(KMColor.borderStrong, lineWidth: 1) }
+            if accountChoices.count > 1 {
+                let selectedName = accountChoices.first { $0.id == selectedAccountId }?.name
+                Text("どの支払元（カード）？")
+                Text("同じ会社のカードが複数あります。別のカードの同じ日・同じ金額の買い物を区別するため、対象を選んでください。")
+                    .font(KMTypography.note).foregroundStyle(KMColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Menu {
+                    Picker("対象の支払元", selection: $selectedAccountId) {
+                        Text("カードを選択してください").tag("")
+                        ForEach(accountChoices) { account in Text(account.name).tag(account.id) }
+                    }
+                } label: {
+                    HStack {
+                        Text(selectedName ?? "カードを選択してください")
+                            .foregroundStyle(selectedName == nil ? KMColor.muted : KMColor.text)
+                            .lineLimit(1)
+                        Spacer()
+                        KMIcon(name: "chevronDown", size: 18)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .foregroundStyle(KMColor.text)
+                .accessibilityLabel("対象の支払元、\(selectedName ?? "未選択")")
+                .accessibilityIdentifier("statement-account")
+                .padding(.horizontal, 12).background(KMColor.surface, in: RoundedRectangle(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).stroke(KMColor.borderStrong, lineWidth: 1) }
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text("CSVをお持ちでない場合").foregroundStyle(KMColor.muted).font(KMTypography.body(14))
                 Link(destination: KMStatementDownload.help(provider).url) {
@@ -44,16 +76,18 @@ struct ReconciliationImporter: View {
                 .overlay { RoundedRectangle(cornerRadius: 12).stroke(KMColor.borderStrong, lineWidth: 1) }
             Button(model.isBusy ? "取り込み中…" : "取り込んで照合") {
                 guard let data = selectedData else { model.errorMessage = "CSVファイルを選択してください。"; return }
+                let accountId = accountChoices.count > 1 ? (selectedAccountId.isEmpty ? nil : selectedAccountId) : nil
                 Task {
-                    if await model.importCSV(data, provider: provider, repositories: repositories) {
+                    if await model.importCSV(data, provider: provider, accountId: accountId, repositories: repositories) {
                         selectedData = nil; filename = nil
                         onImported()
                     }
                 }
             }.buttonStyle(KMButtonStyle(role: .primary)).fixedSize(horizontal: true, vertical: false)
                 .accessibilityIdentifier("reconciliation.importButton")
-                .disabled(model.isBusy)
+                .disabled(model.isBusy || (accountChoices.count > 1 && selectedAccountId.isEmpty))
         }
+        .onChange(of: provider) { _, _ in selectedAccountId = "" }
         .foregroundStyle(KMColor.text).padding(.bottom, 16)
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: [.commaSeparatedText, .plainText, .data]) { result in
             do {

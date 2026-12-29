@@ -47,6 +47,8 @@ final class KMReceiptModel {
     var status: String?
     var needsGuestStart = false
     var startingGuest = false
+    /// Reflects the persisted masking toggle so the screen can warn right before an unmasked AI send.
+    var receiptMaskingEnabled = true
     /// Whether the failed read used the guest identity, so the band can add the sign-in hint.
     var failedAsGuest = false
     var startedReading = Date()
@@ -148,6 +150,7 @@ final class KMReceiptModel {
             let history = try await repositories.transactions.transactions(matching: KMTransactionQuery(limit: nil))
             categories = KMReceiptPresentation.categoryChoices(categories: visibleCategories, transactions: history)
             accounts = try await repositories.accounts.accounts(includeClosed: false)
+            receiptMaskingEnabled = (try? await repositories.settings.settings())?.receiptMaskingEnabled ?? true
             date = today.rawValue
             if let receiptID {
                 guard let existing = try await repositories.receipts.receipt(id: receiptID),
@@ -179,6 +182,7 @@ final class KMReceiptModel {
 
     func display(_ receipt: KMReceipt) async throws {
         if let extraction = receipt.extraction { try KMReceiptPresentation.validateExtraction(extraction) }
+        receiptMaskingEnabled = (try? await repositories?.settings.settings())?.receiptMaskingEnabled ?? true
         self.receipt = receipt
         reviewed = receipt.reviewedWarnings ?? []
         applyValues(receipt)

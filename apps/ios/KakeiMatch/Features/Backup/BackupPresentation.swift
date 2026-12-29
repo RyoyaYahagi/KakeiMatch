@@ -11,8 +11,11 @@ enum KMBackupPresentation {
     static let olderButton = "さらに前のデータに戻す"
     static let aboutSummary = "バックアップについて"
     static let noExport = "まだバックアップを書き出していません。"
+    static let noSavedBackup = "まだ保存操作の完了を確認していません。"
     static let processing = "処理しています。この画面を閉じずにお待ちください。"
-    static let exported = "バックアップを生成しました。Filesなどへの保存を確認してください。"
+    static let exported = "バックアップを生成しました。共有画面からFilesなどへ保存してください。"
+    static let shareCompleted = "共有・保存の操作を完了しました。保存先にファイルが残っているか確認してください。"
+    static let shareCancelled = "保存がキャンセルされました。通知の基準日時は更新していません。"
     static let restored = "バックアップを復元しました。"
     static let previousRestored = "変更前のデータに戻しました。"
     static let olderRestored = "さらに前のデータに戻しました。"
@@ -20,7 +23,7 @@ enum KMBackupPresentation {
 
     /// Empty-state copy and the exact PWA format: toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' }).
     static let exportedContent = "書き出す内容：家計簿の取引・支払元・カテゴリ、レシートの確認値と解析情報、明細の取込情報と取引行、照合結果と判断・再試行状態、店舗の対応・端末設定、残っている画像とCSV原本。削除済みの原本は含まれません。アカウント・ログイン情報・AI利用量・支払情報は含みません。"
-    static let formatNotice = "iOS用バックアップは暗号化されていない .kmib ファイルです。Filesなどへ保存し、他人に渡さないでください。生成日時は保存完了を保証しません。"
+    static let formatNotice = "iOS用バックアップは暗号化されていない .kmib ファイルです。Filesなどへ保存し、他人に渡さないでください。生成日時はファイルを作った日時、保存操作の完了日時は共有画面で操作が終わった日時です。保存先のアプリやクラウドへの永続保存まではアプリ側で保証できません。"
     static let iosOnlyNotice = "iOS用バックアップは、iOSのKakeiMatchでのみ復元できます。PWA（ブラウザー版）へは取り込めません。PWAのバックアップ（.kmb）は、この画面から取り込めます。"
     static let restoreNotice = "読み込みは新しい家計データとして復元します。現在のデータと合併しません。復元に成功した後に切り替え、元のデータも端末に残します。ほかのタブでの家計操作を終えてから実行してください。"
     static let restoreFormats = "復元できるファイルは、iOS用バックアップ（.kmib）とPWAのバックアップ（.kmb）です。壊れたファイルや未対応の形式は取り込まず、現在の家計データも変更しません。"
@@ -54,6 +57,34 @@ enum KMBackupPresentation {
         formatter.timeZone = TimeZone(identifier: "Asia/Tokyo")
         formatter.dateFormat = "yyyy/M/d H:mm:ss"
         return "最終書き出し生成日時：\(formatter.string(from: date))（日本時間）"
+    }
+
+    static func lastSavedText(_ date: Date?) -> String {
+        guard let date else { return noSavedBackup }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.timeZone = TimeZone(identifier: "Asia/Tokyo")
+        formatter.dateFormat = "yyyy/M/d H:mm:ss"
+        return "最終保存操作の完了日時：\(formatter.string(from: date))（日本時間）"
+    }
+
+    static func sizeSummaryText(_ estimate: KMBackupSizeEstimate) -> String {
+        let current = formatMegabytes(estimate.estimatedTotalBytes)
+        let limit = formatMegabytes(estimate.maxTotalBytes)
+        if estimate.isOverLimit {
+            return "現在のバックアップ目安容量：\(current)（上限 \(limit) を超えています。不要なレシート写真を整理してください）"
+        }
+        let remaining = formatMegabytes(estimate.remainingBytes)
+        return "現在のバックアップ目安容量：\(current)（上限 \(limit)・残り約 \(remaining)）"
+    }
+
+    private static func formatMegabytes(_ bytes: Int) -> String {
+        if bytes < 1024 * 1024 {
+            let kb = max(1, (bytes + 1023) / 1024)
+            return "\(kb) KB"
+        }
+        let mb = Double(bytes) / (1024.0 * 1024.0)
+        return String(format: mb >= 10 ? "%.0f MB" : "%.1f MB", mb)
     }
 
     /// PWA: `KakeiMatch-${new Date().toISOString().replace(/[:.]/g, '-')}.kmb`.

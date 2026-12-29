@@ -215,7 +215,7 @@ struct AppShell: View {
             Button("同意して続ける") { aiConsent.accept() }
             Button("同意しない", role: .cancel) { aiConsent.decline() }
         } message: {
-            Text(KMNativeAIConsent.disclosure)
+            Text(aiConsent.currentDisclosure)
         }
         // A transparent native modal host traps accessibility focus without changing
         // the PWA-shaped sheet or removing the underlying page from the screen.

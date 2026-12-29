@@ -118,6 +118,7 @@ extension ReceiptRepository {
     func statementImports() async throws -> [KMLocalRecord<KMStatementImport>]
     func statementTransactions() async throws -> [KMStatementTransaction]
     func importStatement(data: Data, provider: KMStatementProvider, at timestamp: Date) async throws -> KMStatementImportResult
+    func importStatement(data: Data, provider: KMStatementProvider, accountId: String?, at timestamp: Date) async throws -> KMStatementImportResult
     func previewMoneyForward(rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice], at timestamp: Date) async throws -> [KMMoneyForwardPreview]
     func importMoneyForward(id: String, rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice], rememberMappings: Bool, at timestamp: Date) async throws -> KMMoneyForwardBatch
     func moneyForwardHistory() async throws -> [KMMoneyForwardBatch]
@@ -126,6 +127,9 @@ extension ReceiptRepository {
 }
 
 @MainActor extension StatementRepository {
+    func importStatement(data: Data, provider: KMStatementProvider, accountId: String?, at timestamp: Date) async throws -> KMStatementImportResult {
+        try await importStatement(data: data, provider: provider, at: timestamp)
+    }
     func importMoneyForward(id: String, rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice], at timestamp: Date) async throws -> KMMoneyForwardBatch {
         try await importMoneyForward(id: id, rows: rows, mappings: mappings, choices: choices, rememberMappings: true, at: timestamp)
     }
