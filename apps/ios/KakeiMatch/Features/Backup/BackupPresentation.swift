@@ -37,6 +37,37 @@ enum KMBackupPresentation {
     static let previousConfirm = "変更前のデータに戻しますか？現在のデータも端末に残ります。"
     static let olderConfirm = "さらに前のデータに戻しますか？現在のデータも端末に残り、「変更前のデータに戻す」で戻せます。"
 
+    static func generationTimestampText(_ date: Date?) -> String {
+        guard let date else { return "日時不明" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.timeZone = TimeZone(identifier: "Asia/Tokyo")
+        formatter.dateFormat = "yyyy/M/d H:mm"
+        return formatter.string(from: date)
+    }
+
+    static func generationRowText(_ generation: KMBackupGenerationSummary) -> String {
+        "\(generationTimestampText(generation.lastUpdatedAt)) · 取引 \(generation.transactionCount)件 · レシート \(generation.receiptCount)件"
+    }
+
+    static func switchConfirm(to generation: KMBackupGenerationSummary?) -> String {
+        guard let generation else { return previousConfirm }
+        let when = generation.lastUpdatedAt.map { "\(generationTimestampText($0)) のデータ" } ?? "選択したデータ"
+        return "\(when)（取引 \(generation.transactionCount)件・レシート \(generation.receiptCount)件）に切り替えますか？現在のデータも端末に残ります。"
+    }
+
+    static func previousConfirm(target: KMBackupGenerationSummary?) -> String {
+        guard let target else { return previousConfirm }
+        let when = target.lastUpdatedAt.map { "\(generationTimestampText($0)) のデータ" } ?? "変更前のデータ"
+        return "\(when)（取引 \(target.transactionCount)件・レシート \(target.receiptCount)件）に戻しますか？現在のデータも端末に残ります。"
+    }
+
+    static func olderConfirm(target: KMBackupGenerationSummary?) -> String {
+        guard let target else { return olderConfirm }
+        let when = target.lastUpdatedAt.map { "\(generationTimestampText($0)) のデータ" } ?? "さらに前のデータ"
+        return "\(when)（取引 \(target.transactionCount)件・レシート \(target.receiptCount)件）に切り替えますか？現在のデータも端末に残ります。"
+    }
+
     /// 変更前のデータが既にあるとき、復元でそれが押し出されることを先に伝える。
     /// 「元の家計データは端末に残ります」だけでは、2回目の復元で最初のデータも残るかが読み取れない。
     static func restoreConfirm(hasPreviousProfile: Bool) -> String {

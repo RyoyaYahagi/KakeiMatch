@@ -15,6 +15,9 @@ import Observation
     var isLoading = true
     var isBusy = false
     var errorMessage: String?
+    var importFileError: String?
+    var importAccountError: String?
+    var importReconciliationFailed = false
     var message: String?
     var runFeedback: String?
     private(set) var importAwaitingReconciliation = false
@@ -246,6 +249,7 @@ import Observation
         self.unreconciledStatementCount = unreconciledCount
         if unreconciledCount == 0 {
             self.importAwaitingReconciliation = false
+            self.importReconciliationFailed = false
         }
         if let prompt = accountLinkPrompt,
            linkableAccounts.isEmpty || canResolveAccount(for: prompt.provider, importId: prompt.importId) {
@@ -265,6 +269,7 @@ import Observation
             try await reload(repositories)
             runFeedback = KMReconciliationPresentation.runFeedback(before: before, after: presentation.matched.count)
             importAwaitingReconciliation = false
+            importReconciliationFailed = false
         } catch {
             KMContactDiagnosticRecorder.shared.recordFailure(error, screen: .reconciliation)
             errorMessage = Self.errorText(error)
@@ -325,6 +330,9 @@ import Observation
     @discardableResult
     func importCSV(_ data: Data, provider: KMStatementProvider, accountId: String? = nil, repositories: KMRepositories?) async -> Bool {
         guard !isBusy else { return false }
+        importFileError = nil
+        importAccountError = nil
+        importReconciliationFailed = false
         guard let repositories else {
             errorMessage = "家計簿を読み込めません。アプリを開き直してください。"
             return false
@@ -333,7 +341,7 @@ import Observation
         let scopedAccountId: String?
         if choices.count > 1 {
             guard let accountId, choices.contains(where: { $0.id == accountId }) else {
-                errorMessage = "取り込むカード（支払元）を選択してください。"
+                importAccountError = "取り込むカード（支払元）を選択してください。"
                 return false
             }
             scopedAccountId = accountId
@@ -361,13 +369,19 @@ import Observation
             }
             message = KMReconciliationPresentation.importFeedback(result); runFeedback = nil
             importAwaitingReconciliation = false
+            importReconciliationFailed = false
             return true
         } catch {
             KMContactDiagnosticRecorder.shared.recordFailure(error, screen: saved ? .reconciliation : .statements)
             if saved {
+                importReconciliationFailed = true
                 try? await reload(repositories)
+                errorMessage = "明細は保存しましたが、照合結果を更新できませんでした。下の「もう一度照合する」から再試行してください。 " + Self.errorText(error)
+            } else {
+                let message = Self.errorText(error)
+                importFileError = message
+                errorMessage = message
             }
-            errorMessage = (saved ? "明細は保存しましたが、照合結果を更新できませんでした。「もう一度照合する」から再試行してください。 " : "") + Self.errorText(error)
             return false
         }
     }

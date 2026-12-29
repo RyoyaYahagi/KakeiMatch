@@ -42,9 +42,17 @@ struct ReconciliationView: View {
                 undoToast
                 failures
                 reconciledProtectionNoticeSection
-                if let error = model.errorMessage {
+                if let error = model.errorMessage,
+                   !(page == .importCSV && model.importFileError == error) {
                     KMBanner(status: .danger, title: "照合情報を確認してください", detail: error,
-                             actionTitle: "もう一度読み込む", action: { Task { await model.load(repositories) } })
+                             actionTitle: model.importReconciliationFailed ? "もう一度照合する" : "もう一度読み込む",
+                             action: {
+                                 Task {
+                                     if model.importReconciliationFailed { await model.rerun(repositories) }
+                                     else { await model.load(repositories) }
+                                 }
+                             })
+                        .id("reconciliation-error")
                         .accessibilityIdentifier("reconciliation.error")
                 }
                 if let message = model.message, page != .result {
@@ -70,6 +78,10 @@ struct ReconciliationView: View {
                     scroll.scrollTo(requestedRow ?? "reconciliation-top", anchor: .top)
                     requestedRow = nil
                 }
+            }
+            .onChange(of: model.errorMessage) { _, error in
+                guard error != nil else { return }
+                scroll.scrollTo("reconciliation-error", anchor: .top)
             }
             .onChange(of: model.undoNotice?.id) { _, id in
                 guard id != nil, let message = model.undoNotice?.message else { return }
@@ -300,11 +312,7 @@ struct ReconciliationView: View {
 
     private var importer: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
-            if model.hasPendingReconciliation {
-                Button("明細の取り込みと履歴で再照合する") { page = .operations }
-                    .buttonStyle(KMButtonStyle(role: .secondary))
-                    .accessibilityIdentifier("reconciliation.importRecover")
-            }
+            unreconciledBanner
             ReconciliationImporter(model: model, repositories: repositories, provider: $provider,
                 selectedData: $selectedData, filename: $filename, onImported: {
                     page = .result

@@ -277,6 +277,55 @@ import Foundation
                               next: ProfilePointer(current: target, previous: value.current, older: rest.isEmpty ? nil : rest))
         }
     }
+    /// Lists every retained household generation (current, previous, and older) with its timestamp and counts
+    /// so the user can pick the exact snapshot to restore instead of cycling blindly.
+    func backupGenerations() async -> [KMBackupGenerationSummary] {
+        do {
+            return try await serialized {
+                let value = try profile()
+                var entries: [(UUID, KMBackupGenerationSummary.Role)] = [(value.current, .current)]
+                if let previous = value.previous { entries.append((previous, .previous)) }
+                for id in value.older ?? [] { entries.append((id, .older)) }
+                var seen = Set<UUID>()
+                var result: [KMBackupGenerationSummary] = []
+                for (id, role) in entries where seen.insert(id).inserted {
+                    let dbURL = profileDirectory(id).appendingPathComponent("household.sqlite")
+                    guard FileManager.default.fileExists(atPath: dbURL.path) else { continue }
+                    let mtime = (try? dbURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                    let store: KMInMemoryStore
+                    if id == cachedProfileId, let cachedStore {
+                        store = cachedStore
+                    } else if let db = try? KMStoreDatabase(url: dbURL), let loaded = try? db.load() {
+                        store = loaded
+                    } else {
+                        result.append(KMBackupGenerationSummary(id: id, role: role, lastUpdatedAt: mtime, transactionCount: 0, receiptCount: 0))
+                        continue
+                    }
+                    let records = store.transactionValues.filter { $0.kind != .transfer || $0.amountYen < 0 }
+                    let receiptCount = store.receiptValues.count
+                    result.append(KMBackupGenerationSummary(id: id, role: role, lastUpdatedAt: mtime, transactionCount: records.count, receiptCount: receiptCount))
+                }
+                return result
+            }
+        } catch {
+            return []
+        }
+    }
+    /// Switches directly to a retained household generation by ID without dropping or overwriting any other generation.
+    func switchToProfile(id target: UUID) async throws {
+        try await serialized {
+            defer { discardCache() }
+            let value = try profile()
+            guard target != value.current else { return }
+            let retained = (value.previous.map { [$0] } ?? []) + (value.older ?? [])
+            guard retained.contains(target) else {
+                throw KMDataError.notFound("指定した家計簿が見つかりません。")
+            }
+            let remaining = retained.filter { $0 != target }
+            try switchProfile(to: target, from: value,
+                              next: ProfilePointer(current: target, previous: value.current, older: remaining.isEmpty ? nil : remaining))
+        }
+    }
     /// Moves the pointer to an existing household. Device-local appearance and masking settings follow the user,
     /// not the household, so they are copied onto the household being switched to before it is published.
     private func switchProfile(to target: UUID, from value: ProfilePointer, next: ProfilePointer) throws {

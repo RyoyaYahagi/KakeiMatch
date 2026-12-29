@@ -41,6 +41,7 @@ struct KMBackupView: View {
     @State private var showsRestoreConfirm = false
     @State private var showsPreviousConfirm = false
     @State private var showsOlderConfirm = false
+    @State private var pendingGeneration: KMBackupGenerationSummary?
     @State private var importError: String?
     @State private var shareItem: KMBackupShareItem?
 
@@ -110,7 +111,7 @@ struct KMBackupView: View {
                         }
                     }
                 } message: {
-                    Text(KMBackupPresentation.previousConfirm)
+                    Text(KMBackupPresentation.previousConfirm(target: model.previousGeneration))
                 }
 
             // 同じビューに alert を重ねると片方しか出ない版があるため、「さらに前」の確認は別のビューに付ける。
@@ -124,9 +125,25 @@ struct KMBackupView: View {
                         }
                     }
                 } message: {
-                    Text(KMBackupPresentation.olderConfirm)
+                    Text(KMBackupPresentation.olderConfirm(target: model.nextOlderGeneration))
                 }
             Spacer(minLength: 0)
+                .alert("データの切り替え", isPresented: Binding(
+                    get: { pendingGeneration != nil },
+                    set: { if !$0 { pendingGeneration = nil } }
+                ), presenting: pendingGeneration) { target in
+                    Button("キャンセル", role: .cancel) { pendingGeneration = nil }
+                    Button("切り替える") {
+                        let id = target.id
+                        pendingGeneration = nil
+                        Task {
+                            let restored = await model.switchGeneration(id: id, repositories: repositories)
+                            if restored { onDataRestored() }
+                        }
+                    }
+                } message: { target in
+                    Text(KMBackupPresentation.switchConfirm(to: target))
+                }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
@@ -205,33 +222,73 @@ struct KMBackupView: View {
 
     private var aboutSection: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space2) {
-            if model.canRestorePrevious {
-                Button {
-                    showsPreviousConfirm = true
-                } label: {
-                    HStack(spacing: KMSpacing.space1) {
-                        KMIcon(name: "repeat", size: 18)
-                        Text(KMBackupPresentation.previousButton)
+            if model.switchableGenerations.count >= 2 {
+                VStack(alignment: .leading, spacing: KMSpacing.space2) {
+                    Text("保存されている別のデータに切り替える")
+                        .font(KMTypography.body(14, weight: .bold))
+                        .foregroundStyle(KMColor.text)
+                    ForEach(model.switchableGenerations) { generation in
+                        Button {
+                            pendingGeneration = generation
+                        } label: {
+                            HStack(spacing: KMSpacing.space2) {
+                                KMIcon(name: "repeat", size: 16)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(generation.role == .previous ? "変更前のデータ" : "保存済みの別のデータ")
+                                        .font(KMTypography.body(14, weight: .bold))
+                                        .foregroundStyle(KMColor.text)
+                                    Text(KMBackupPresentation.generationRowText(generation))
+                                        .font(KMTypography.note)
+                                        .foregroundStyle(KMColor.muted)
+                                }
+                                Spacer(minLength: 0)
+                                Text("切り替える")
+                                    .font(KMTypography.note)
+                                    .foregroundStyle(KMColor.primary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit, alignment: .leading)
+                        }
+                        .buttonStyle(KMButtonStyle(role: .secondary))
+                        .disabled(model.isWorking)
+                        .accessibilityIdentifier(generation.role == .previous ? "backup.restorePrevious" : "backup.generation.\(generation.id.uuidString)")
                     }
-                    .frame(minHeight: KMLayout.minimumHit)
                 }
-                .buttonStyle(KMButtonStyle(role: .secondary))
-                .disabled(model.isWorking)
-                .accessibilityIdentifier("backup.restorePrevious")
-            }
-            if model.canRestoreOlder {
-                Button {
-                    showsOlderConfirm = true
-                } label: {
-                    HStack(spacing: KMSpacing.space1) {
-                        KMIcon(name: "repeat", size: 18)
-                        Text(KMBackupPresentation.olderButton)
+            } else {
+                if model.canRestorePrevious {
+                    Button {
+                        showsPreviousConfirm = true
+                    } label: {
+                        HStack(spacing: KMSpacing.space1) {
+                            KMIcon(name: "repeat", size: 18)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(KMBackupPresentation.previousButton)
+                                if let previous = model.previousGeneration {
+                                    Text(KMBackupPresentation.generationRowText(previous))
+                                        .font(KMTypography.note)
+                                        .foregroundStyle(KMColor.muted)
+                                }
+                            }
+                        }
+                        .frame(minHeight: KMLayout.minimumHit)
                     }
-                    .frame(minHeight: KMLayout.minimumHit)
+                    .buttonStyle(KMButtonStyle(role: .secondary))
+                    .disabled(model.isWorking)
+                    .accessibilityIdentifier("backup.restorePrevious")
                 }
-                .buttonStyle(KMButtonStyle(role: .secondary))
-                .disabled(model.isWorking)
-                .accessibilityIdentifier("backup.restoreOlder")
+                if model.canRestoreOlder {
+                    Button {
+                        showsOlderConfirm = true
+                    } label: {
+                        HStack(spacing: KMSpacing.space1) {
+                            KMIcon(name: "repeat", size: 18)
+                            Text(KMBackupPresentation.olderButton)
+                        }
+                        .frame(minHeight: KMLayout.minimumHit)
+                    }
+                    .buttonStyle(KMButtonStyle(role: .secondary))
+                    .disabled(model.isWorking)
+                    .accessibilityIdentifier("backup.restoreOlder")
+                }
             }
             if let status = model.previousStatus {
                 statusText(status, isFailure: status != KMBackupPresentation.previousRestored && status != KMBackupPresentation.olderRestored, id: "backup.previousStatus")

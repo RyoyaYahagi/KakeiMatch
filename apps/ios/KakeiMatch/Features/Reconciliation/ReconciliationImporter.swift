@@ -57,6 +57,13 @@ struct ReconciliationImporter: View {
                 .accessibilityIdentifier("statement-account")
                 .padding(.horizontal, 12).background(KMColor.surface, in: RoundedRectangle(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).stroke(KMColor.borderStrong, lineWidth: 1) }
+                if let accountError = model.importAccountError {
+                    Text(accountError)
+                        .font(KMTypography.note)
+                        .foregroundStyle(KMColor.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("statement-account.error")
+                }
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("CSVをお持ちでない場合").foregroundStyle(KMColor.muted).font(KMTypography.body(14))
@@ -74,8 +81,18 @@ struct ReconciliationImporter: View {
             }.buttonStyle(.plain).accessibilityIdentifier("statement-file")
                 .padding(.horizontal, 12).background(KMColor.surface, in: RoundedRectangle(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).stroke(KMColor.borderStrong, lineWidth: 1) }
+            if let fileError = model.importFileError {
+                Text(fileError)
+                    .font(KMTypography.note)
+                    .foregroundStyle(KMColor.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("statement-file.error")
+            }
             Button(model.isBusy ? "取り込み中…" : "取り込んで照合") {
-                guard let data = selectedData else { model.errorMessage = "CSVファイルを選択してください。"; return }
+                guard let data = selectedData else {
+                    model.importFileError = "CSVファイルを選択してください。"
+                    return
+                }
                 let accountId = accountChoices.count > 1 ? (selectedAccountId.isEmpty ? nil : selectedAccountId) : nil
                 Task {
                     if await model.importCSV(data, provider: provider, accountId: accountId, repositories: repositories) {
@@ -86,8 +103,22 @@ struct ReconciliationImporter: View {
             }.buttonStyle(KMButtonStyle(role: .primary)).fixedSize(horizontal: true, vertical: false)
                 .accessibilityIdentifier("reconciliation.importButton")
                 .disabled(model.isBusy || (accountChoices.count > 1 && selectedAccountId.isEmpty))
+            if model.importReconciliationFailed || model.hasPendingReconciliation {
+                Button("もう一度照合する") {
+                    Task { await model.rerun(repositories) }
+                }
+                .buttonStyle(KMButtonStyle(role: .secondary))
+                .disabled(model.isBusy)
+                .accessibilityIdentifier("reconciliation.importerRetryButton")
+            }
         }
-        .onChange(of: provider) { _, _ in selectedAccountId = "" }
+        .onChange(of: provider) { _, _ in
+            selectedAccountId = ""
+            model.importAccountError = nil
+        }
+        .onChange(of: selectedAccountId) { _, _ in
+            model.importAccountError = nil
+        }
         .foregroundStyle(KMColor.text).padding(.bottom, 16)
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: [.commaSeparatedText, .plainText, .data]) { result in
             do {
@@ -97,8 +128,11 @@ struct ReconciliationImporter: View {
                 let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 guard size <= KMStatementParser.maxBytes else { throw KMDataError.invalidData("CSVファイルが大きすぎます。ファイルを確認してください。") }
                 selectedData = try Data(contentsOf: url); filename = url.lastPathComponent
+                model.importFileError = nil
                 model.errorMessage = nil
-            } catch { model.errorMessage = "CSVファイルを読み込めませんでした。\(error.localizedDescription)" }
+            } catch {
+                model.importFileError = "CSVファイルを読み込めませんでした。\(error.localizedDescription)"
+            }
         }
     }
 }

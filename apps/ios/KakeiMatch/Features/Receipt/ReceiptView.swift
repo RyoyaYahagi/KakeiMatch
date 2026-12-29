@@ -212,7 +212,7 @@ struct ReceiptView: View {
         Task {
             let maskingEnabled = (try? await repositories?.settings.settings())?.receiptMaskingEnabled ?? true
             model.receiptMaskingEnabled = maskingEnabled
-            KMNativeAIConsent.shared.request(receiptMaskingEnabled: maskingEnabled) {
+            KMNativeAIConsent.shared.request(purpose: .receipt, receiptMaskingEnabled: maskingEnabled) {
                 model.startReading()
             }
         }

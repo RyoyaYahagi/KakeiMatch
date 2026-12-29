@@ -10,7 +10,18 @@ final class KMBackupModel {
     private(set) var lastExportAt: Date?
     private(set) var lastBackupSavedAt: Date?
     private(set) var backupSizeEstimate: KMBackupSizeEstimate?
+    private(set) var generations: [KMBackupGenerationSummary] = []
     private(set) var canRestorePrevious = false
+
+    var switchableGenerations: [KMBackupGenerationSummary] {
+        generations.filter { $0.role != .current }
+    }
+    var previousGeneration: KMBackupGenerationSummary? {
+        generations.first { $0.role == .previous }
+    }
+    var nextOlderGeneration: KMBackupGenerationSummary? {
+        generations.first { $0.role == .older }
+    }
     private(set) var canRestoreOlder = false
     private(set) var isLoading = true
     private(set) var isWorking = false
@@ -43,6 +54,7 @@ final class KMBackupModel {
             lastExportAt = settings.lastExportAt
             lastBackupSavedAt = settings.lastBackupSavedAt
             backupSizeEstimate = await repositories.backupStore?.backupSizeEstimate()
+            generations = await repositories.backupStore?.backupGenerations() ?? []
             refreshProfileAvailability(repositories)
         } catch {
             exportStatus = "保存状況を確認できません。\(error.localizedDescription)"
@@ -74,6 +86,7 @@ final class KMBackupModel {
             lastExportAt = settings?.lastExportAt ?? Date()
             lastBackupSavedAt = settings?.lastBackupSavedAt
             backupSizeEstimate = await store.backupSizeEstimate()
+            generations = await store.backupGenerations()
             exportStatus = KMBackupPresentation.exported
             return output
         } catch {
@@ -131,6 +144,7 @@ final class KMBackupModel {
             lastExportAt = settings?.lastExportAt
             lastBackupSavedAt = settings?.lastBackupSavedAt
             backupSizeEstimate = await store.backupSizeEstimate()
+            generations = await store.backupGenerations()
             refreshProfileAvailability(repositories)
             noticeStore.clear()
             reconciledImportImpact = await store.detectReconciledImportImpact()
@@ -159,6 +173,7 @@ final class KMBackupModel {
             lastExportAt = settings?.lastExportAt
             lastBackupSavedAt = settings?.lastBackupSavedAt
             backupSizeEstimate = await store.backupSizeEstimate()
+            generations = await store.backupGenerations()
             refreshProfileAvailability(repositories)
             noticeStore.clear()
             reconciledImportImpact = await store.detectReconciledImportImpact()
@@ -187,10 +202,39 @@ final class KMBackupModel {
             lastExportAt = settings?.lastExportAt
             lastBackupSavedAt = settings?.lastBackupSavedAt
             backupSizeEstimate = await store.backupSizeEstimate()
+            generations = await store.backupGenerations()
             refreshProfileAvailability(repositories)
             noticeStore.clear()
             reconciledImportImpact = await store.detectReconciledImportImpact()
             previousStatus = KMBackupPresentation.olderRestored
+            return true
+        } catch {
+            previousStatus = KMBackupPresentation.previousFailure(error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func switchGeneration(id: UUID, repositories: KMRepositories?) async -> Bool {
+        guard !isWorking else { return false }
+        guard let repositories, let store = repositories.backupStore else {
+            previousStatus = KMBackupPresentation.storeUnavailable
+            return false
+        }
+        isWorking = true
+        previousStatus = nil
+        defer { isWorking = false }
+        do {
+            try await store.switchToProfile(id: id)
+            let settings = try? await repositories.settings.settings()
+            lastExportAt = settings?.lastExportAt
+            lastBackupSavedAt = settings?.lastBackupSavedAt
+            backupSizeEstimate = await store.backupSizeEstimate()
+            generations = await store.backupGenerations()
+            refreshProfileAvailability(repositories)
+            noticeStore.clear()
+            reconciledImportImpact = await store.detectReconciledImportImpact()
+            previousStatus = KMBackupPresentation.previousRestored
             return true
         } catch {
             previousStatus = KMBackupPresentation.previousFailure(error)

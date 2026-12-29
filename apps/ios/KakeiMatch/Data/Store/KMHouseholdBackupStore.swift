@@ -1,5 +1,16 @@
 import Foundation
 
+struct KMBackupGenerationSummary: Identifiable, Equatable, Sendable {
+    enum Role: String, Sendable {
+        case current, previous, older
+    }
+    var id: UUID
+    var role: Role
+    var lastUpdatedAt: Date?
+    var transactionCount: Int
+    var receiptCount: Int
+}
+
 struct KMBackupSizeEstimate: Equatable, Sendable {
     var databaseBytes: Int
     var artifactBytes: Int
@@ -46,6 +57,8 @@ struct KMBackupSizeEstimate: Equatable, Sendable {
     func originalArtifact(id: String) throws -> Data?
     func detectReconciledImportImpact() async -> KMReconciledImportImpact?
     func backupSizeEstimate() async -> KMBackupSizeEstimate?
+    func backupGenerations() async -> [KMBackupGenerationSummary]
+    func switchToProfile(id: UUID) async throws
 }
 
 /// Only `KMSQLiteStore` retains more than one earlier household. The SwiftData store is a legacy path with a single
@@ -56,4 +69,8 @@ extension KMHouseholdBackupStore {
         throw KMDataError.notFound("さらに前の家計簿がありません。")
     }
     func backupSizeEstimate() async -> KMBackupSizeEstimate? { nil }
+    func backupGenerations() async -> [KMBackupGenerationSummary] { [] }
+    func switchToProfile(id: UUID) async throws {
+        throw KMDataError.notFound("指定した家計簿が見つかりません。")
+    }
 }

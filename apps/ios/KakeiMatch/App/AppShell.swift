@@ -19,6 +19,7 @@ struct AppShell: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.repositories) private var repositories
     @State private var reviewCount = 0
+    @State private var hasUnreconciledStatements = false
     @State private var reviewCountGeneration = 0
     @State private var reviewCountError: String?
     @State private var recurringFailure: String?
@@ -98,7 +99,9 @@ struct AppShell: View {
                                     }, onOpenMonthRecords: { month in
                                         recordsInitialRoute = .search(.forMonth(month))
                                         tab = .records
-                                    }, confirmationCount: reviewCount, onOpenRecord: { id in
+                                    }, confirmationCount: reviewCount,
+                                       hasUnreconciledStatements: hasUnreconciledStatements,
+                                       onOpenRecord: { id in
                                         recordsInitialRoute = .detail(id)
                                         tab = .records
                                     })
@@ -482,16 +485,16 @@ struct AppShell: View {
             let run = try await repositories.reconciliation.latestRun()
             let resolutions = try await repositories.reconciliation.resolutions()
             let suspected = try await repositories.reconciliation.suspectedStatements()
-            let statementIDs: Set<String>
-            if run == nil {
-                statementIDs = []
-            } else {
-                statementIDs = Set(try await repositories.statements.statementTransactions().map(\.id))
-            }
+            let allStatements = try await repositories.statements.statementTransactions()
+            let statementIDs: Set<String> = run == nil ? [] : Set(allStatements.map(\.id))
             let receipts = try await repositories.receipts.receipts()
+            let unreconciledCount = KMReconciliationPresentation.unreconciledStatementIds(
+                statements: allStatements, run: run, resolutions: resolutions, suspected: suspected
+            ).count
             guard !Task.isCancelled, generation == reviewCountGeneration else { return }
             reviewCount = KMReconciliationBadgeCount.familyInboxCount(
                 run: run, resolutions: resolutions, suspected: suspected, receipts: receipts, statementIDs: statementIDs)
+            hasUnreconciledStatements = unreconciledCount > 0
             reviewCountError = nil
         } catch {
             guard !Task.isCancelled, generation == reviewCountGeneration else { return }

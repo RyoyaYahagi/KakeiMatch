@@ -12,6 +12,9 @@ struct ReconciliationReviewBody: View {
     @State private var sourceAccount = ""
     @State private var excluded = false
     @State private var categorySheet = false
+    @State private var sourceError: String?
+    @State private var destinationError: String?
+    @State private var categoryError: String?
 
     private var sourceChoices: [KMAccount] { model.registrationChoices(for: row.id) }
 
@@ -76,6 +79,10 @@ struct ReconciliationReviewBody: View {
                                     ForEach(sourceChoices) { account in Text(account.name).tag(account.id) }
                                 }.labelsHidden().accessibilityIdentifier("source-\(row.id)")
                             }.frame(minHeight: 52)
+                            if let sourceError {
+                                Text(sourceError).font(KMTypography.note).foregroundStyle(KMColor.danger)
+                                    .accessibilityIdentifier("source-error-\(row.id)")
+                            }
                         }
                         if transfer {
                             HStack {
@@ -85,6 +92,10 @@ struct ReconciliationReviewBody: View {
                                     ForEach(model.accounts.filter { !$0.closed }) { account in Text(account.name).tag(account.id) }
                                 }.labelsHidden().accessibilityIdentifier("destination-\(row.id)")
                             }.frame(minHeight: 52)
+                            if let destinationError {
+                                Text(destinationError).font(KMTypography.note).foregroundStyle(KMColor.danger)
+                                    .accessibilityIdentifier("destination-error-\(row.id)")
+                            }
                         } else {
                             HStack {
                                 Text("カテゴリ").font(KMTypography.note).foregroundStyle(KMColor.muted)
@@ -93,12 +104,24 @@ struct ReconciliationReviewBody: View {
                                 Button("すべて ›") { categorySheet = true }.frame(minHeight: 44)
                                     .accessibilityIdentifier("category-\(row.id)")
                             }
+                            if let categoryError {
+                                Text(categoryError).font(KMTypography.note).foregroundStyle(KMColor.danger)
+                                    .accessibilityIdentifier("category-error-\(row.id)")
+                            }
                             Toggle("支出の計算に含めない", isOn: $excluded)
                                 .font(KMTypography.note).accessibilityIdentifier("excluded-\(row.id)")
                         }
                         Button(transfer ? "振替として登録" : "支出として登録") {
-                            guard !transfer || !destination.isEmpty else { model.errorMessage = "振替先を選択してください。"; return }
-                            guard sourceChoices.count < 2 || !sourceAccount.isEmpty else { model.errorMessage = "支払元を選択してください。"; return }
+                            sourceError = nil; destinationError = nil; categoryError = nil
+                            if sourceChoices.count > 1 && sourceAccount.isEmpty {
+                                sourceError = "支払元を選択してください。"
+                            }
+                            if transfer && destination.isEmpty {
+                                destinationError = "振替先を選択してください。"
+                            } else if !transfer && category.isEmpty {
+                                categoryError = "カテゴリを選択してください。"
+                            }
+                            guard sourceError == nil, destinationError == nil, categoryError == nil else { return }
                             perform(.register(statement: row.id, category: transfer ? nil : category,
                                               destination: transfer ? destination : nil, excluded: excluded,
                                               account: sourceChoices.count > 1 ? sourceAccount : nil))
@@ -123,6 +146,10 @@ struct ReconciliationReviewBody: View {
                     .font(KMTypography.note).foregroundStyle(KMColor.muted).frame(maxWidth: .infinity, alignment: .leading)
             }
         }.padding(.bottom, 16).foregroundStyle(KMColor.text)
+            .onChange(of: sourceAccount) { _, _ in sourceError = nil }
+            .onChange(of: destination) { _, _ in destinationError = nil }
+            .onChange(of: category) { _, _ in categoryError = nil }
+            .onChange(of: transfer) { _, _ in destinationError = nil; categoryError = nil }
             .onAppear {
                 if category.isEmpty {
                     category = KMReconciliationPresentation.suggestedCategory(merchant: row.statement.merchant,
