@@ -117,24 +117,33 @@ import ZIPFoundation
         let source = try await makeSource(in: directory)
         let before = try await source.transactions(matching: .init(limit: nil))
         let records = try source.importedRecords()
-        let v2 = try await source.exportNativeBackup(); defer { try? FileManager.default.removeItem(at: v2) }
-        let contents = try KMNativeBackup.read(url: v2)
+        let v3URL = try await source.exportNativeBackup(); defer { try? FileManager.default.removeItem(at: v3URL) }
+        let v3 = try KMNativeBackup.read(url: v3URL)
+        // Real v1 backups predate v3 deduplication, so household.sqlite carries embedded artifact payloads.
+        let sourceDBURL = directory.appendingPathComponent("source/\(try source.profile().current.uuidString)/household.sqlite")
+        let embeddedDB = try Data(contentsOf: sourceDBURL)
+        let rawArtifacts = try KMStoreDatabase(url: sourceDBURL).artifacts()
+        let v1Artifacts = rawArtifacts.map { ("artifacts/\(Data($0.0.utf8).map { String(format: "%02x", $0) }.joined())", $0.1) }
 
-        let v1Bytes = try LegacyNativeBackupV1.package(entries: [("household.sqlite", contents.database)] + contents.artifacts, exportedAt: contents.exportedAt)
+        let v1Bytes = try LegacyNativeBackupV1.package(entries: [("household.sqlite", embeddedDB)] + v1Artifacts, exportedAt: v3.exportedAt)
         #expect(v1Bytes.prefix(8) == Data("KMIOB001".utf8))
         #expect(v1Bytes.prefix(4) != zipSignature)
         let v1 = directory.appendingPathComponent("legacy.kmib")
         try v1Bytes.write(to: v1)
 
         let parsed = try KMNativeBackup.read(url: v1)
-        #expect(parsed.database == contents.database)
-        #expect(parsed.artifacts.map(\.0) == contents.artifacts.map(\.0))
-        #expect(parsed.artifacts.map(\.1) == contents.artifacts.map(\.1))
+        #expect(parsed.formatVersion == KMNativeBackup.legacyFormatVersion)
+        #expect(parsed.database == embeddedDB)
+        #expect(parsed.artifacts.map(\.0) == v3.artifacts.map(\.0))
+        #expect(parsed.artifacts.map(\.1) == v3.artifacts.map(\.1))
 
         let restored = try KMSQLiteStore(directory: directory.appendingPathComponent("restored"))
         try await restored.importBackup(from: v1)
         #expect(try await restored.transactions(matching: .init(limit: nil)) == before)
         #expect(try restored.importedRecords().map(\.id) == records.map(\.id))
+        for (id, bytes) in rawArtifacts {
+            #expect(try restored.originalArtifact(id: id) == bytes)
+        }
     }
 
     @Test func v2BackupWithEmbeddedPayloadsStillRestoresAndMatchesV3() async throws {
