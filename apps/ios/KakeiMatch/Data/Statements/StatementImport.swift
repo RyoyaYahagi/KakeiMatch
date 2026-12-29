@@ -32,7 +32,13 @@ private struct StatementIdentityKey: Hashable, Sendable {
         }
         let hash = Self.sha256(data)
         let scopedAccountId = accountId?.isEmpty == false ? accountId : nil
-        let old = importValues.first { $0.value.provider == provider && $0.value.fileHash == hash && $0.value.accountId == scopedAccountId }
+        // When `scopedAccountId == nil` (single-card or legacy retry), match any existing import of the same
+        // provider and file hash so legacy metadata is refreshed instead of creating a duplicate import record.
+        let old = importValues.first {
+            $0.value.provider == provider
+                && $0.value.fileHash == hash
+                && (scopedAccountId == nil || $0.value.accountId == scopedAccountId)
+        }
         let importId = old?.id ?? UUID().uuidString
         var current = statementValues
         var identityKeys = Set<StatementIdentityKey>()
@@ -44,7 +50,7 @@ private struct StatementIdentityKey: Hashable, Sendable {
                 provider: value.provider, accountId: existingAccountId, externalId: value.externalId,
                 fingerprint: value.sourceFingerprint, ordinal: value.duplicateOrdinal
             ))
-            if value.provider == provider, existingAccountId == scopedAccountId,
+            if value.provider == provider, (scopedAccountId == nil || existingAccountId == scopedAccountId),
                let externalId = value.externalId, externalById[externalId] == nil {
                 externalById[externalId] = value
             }

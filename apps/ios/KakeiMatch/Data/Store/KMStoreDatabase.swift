@@ -329,15 +329,15 @@ import SQLite3
     }
 }
 
-/// Performs SQLite snapshot, v3 payload deduplication, ZIP packaging, and atomic write off the main thread.
-/// Opens its own temporary C handles and never shares connections across threads or mutates the live database.
+/// Performs SQLite snapshot (Online Backup API), v3 payload deduplication, ZIP packaging, and atomic write
+/// off the main thread. Opens its own temporary C handles and never modifies the live database.
 nonisolated enum KMBackupSnapshotBuilder {
     static func export(sourceDatabaseURL: URL, outputURL: URL, exportedAt: Date) throws {
         let tempDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: tempDirectory) }
         let snapshotURL = tempDirectory.appendingPathComponent("snapshot.sqlite")
-        try vacuumInto(sourceURL: sourceDatabaseURL, destinationURL: snapshotURL)
+        try copyDatabase(sourceURL: sourceDatabaseURL, destinationURL: snapshotURL)
         let artifacts = try extractAndStripArtifacts(at: snapshotURL)
         let snapshotData = try Data(contentsOf: snapshotURL, options: [.mappedIfSafe])
         let archive = try KMNativeBackup.package(database: snapshotData, artifacts: artifacts, exportedAt: exportedAt)
@@ -348,27 +348,38 @@ nonisolated enum KMBackupSnapshotBuilder {
         try extractAndStripArtifacts(at: snapshotURL)
     }
 
-    private static func vacuumInto(sourceURL: URL, destinationURL: URL) throws {
-        var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW
-        guard sqlite3_open_v2(KMSQLite.openPath(sourceURL), &handle, flags, nil) == SQLITE_OK, let handle else {
-            if let handle { sqlite3_close(handle) }
+    /// Uses SQLite's Online Backup API so the source connection stays strictly read-only (`query_only=ON`).
+    /// (`VACUUM INTO` fails with SQLITE_READONLY when `query_only=ON`.)
+    private static func copyDatabase(sourceURL: URL, destinationURL: URL) throws {
+        var sourceHandle: OpaquePointer?
+        let sourceFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(KMSQLite.openPath(sourceURL), &sourceHandle, sourceFlags, nil) == SQLITE_OK, let sourceHandle else {
+            if let sourceHandle { sqlite3_close(sourceHandle) }
             throw KMDataError.invalidData("端末DBを開けません。保存済みデータは削除しないでください。")
         }
-        defer { sqlite3_close(handle) }
-        sqlite3_busy_timeout(handle, 3000)
-        sqlite3_limit(handle, SQLITE_LIMIT_LENGTH, 258 * 1024 * 1024)
-        try execSimple(handle, "PRAGMA trusted_schema=OFF")
-        try execSimple(handle, "PRAGMA query_only=ON")
+        defer { sqlite3_close(sourceHandle) }
+        sqlite3_busy_timeout(sourceHandle, 3000)
+        sqlite3_limit(sourceHandle, SQLITE_LIMIT_LENGTH, 258 * 1024 * 1024)
+        try execSimple(sourceHandle, "PRAGMA trusted_schema=OFF")
+        try execSimple(sourceHandle, "PRAGMA query_only=ON")
 
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, "VACUUM INTO ?", -1, &statement, nil) == SQLITE_OK, let statement else {
+        var destHandle: OpaquePointer?
+        let destFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(KMSQLite.openPath(destinationURL), &destHandle, destFlags, nil) == SQLITE_OK, let destHandle else {
+            if let destHandle { sqlite3_close(destHandle) }
             throw KMDataError.invalidData("バックアップ用の複製に失敗しました。")
         }
-        defer { sqlite3_finalize(statement) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        guard destinationURL.path.withCString({ sqlite3_bind_text(statement, 1, $0, -1, transient) }) == SQLITE_OK,
-              sqlite3_step(statement) == SQLITE_DONE else {
+        defer { sqlite3_close(destHandle) }
+        sqlite3_busy_timeout(destHandle, 3000)
+        sqlite3_limit(destHandle, SQLITE_LIMIT_LENGTH, 258 * 1024 * 1024)
+        try execSimple(destHandle, "PRAGMA trusted_schema=OFF")
+
+        guard let backup = sqlite3_backup_init(destHandle, "main", sourceHandle, "main") else {
+            throw KMDataError.invalidData("バックアップ用の複製に失敗しました。")
+        }
+        let stepCode = sqlite3_backup_step(backup, -1)
+        let finishCode = sqlite3_backup_finish(backup)
+        guard stepCode == SQLITE_DONE, finishCode == SQLITE_OK else {
             throw KMDataError.invalidData("バックアップ用の複製に失敗しました。")
         }
     }
