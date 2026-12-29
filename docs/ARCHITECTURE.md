@@ -32,14 +32,14 @@ iOSのAPI層は、App Attestで検証する専用 `/api/native/*` を使いま�
 
 Issue #38のクラウド保存は、明示同意後の暗号文のみを端末外へ送る追加経路として段階的に実装します。端末側の共通暗号形式と復旧コードは[暗号化クラウド保存の共通形式](ENCRYPTED_HOUSEHOLD_STORAGE.md)に定義します。現段階では送信・保存先・同意UIは未実装で、通常の端末内利用には影響しません。将来の保存先へ平文家計データ、復旧コード、復号鍵を送らず、Cloud accountと復号鍵を分けます。
 
-旧 PWA の `.kmb` は iOS へ取り込めます。iOS のバックアップ形式は `.kmib` です。
+旧 PWA の `.kmb` は iOS へ取り込めます。iOS のバックアップ形式は `.kmib` です（v3 は標準 ZIP で原本を一度だけ格納し、v1/v2 の旧形式も復元互換を維持します）。
 
 旧Next.js環境から移行する場合、Actual ZIPにはActual Budgetの取引だけが含まれます。legacy Next.jsには `.kmb` export機能がありません。`.kmb` はlocal-first PWAで作成した場合に限り、KakeiMatchの端末記録や残っているreceipt/statement原本も含みます。旧 PWA は legacy server SQLite を直接読み込みませんでした。旧Next.js環境のreceipt/statement metadataは自動移行されず、Actual ZIPにも含まれません。これらの記録が必要な場合は別途手動移行してください。Actual孤児データの特殊な整理制約はIssue #58で管理します。
 
 
 ## legacy実装
 
-旧 Next.js アプリとサーバーアダプターは移行時の参照として残します。旧 PWA のリポジトリ上の最終状態は `pwa-final` タグにあります。過去の構成は [legacy 文書](legacy/README.md) を参照してください。
+`apps/pwa` はリポジトリから撤去済みです。旧 PWA の最終状態は git tag `pwa-final` に保存されています（iOS 移植開始時の基準は `pwa-swift-migration-baseline` / `ae8c9b6`）。過去の構成は [legacy 文書](legacy/README.md) を参照してください。現在のアプリ開発は `apps/ios` と [UX](UX.md)・[デザイン](DESIGN.md) を基準にします。
 
 ## お問い合わせと管理画面
 
