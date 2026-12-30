@@ -22,7 +22,7 @@ struct KMBalanceForm: View {
         return value
     }
 
-    static func yen(_ amount: Int) -> String {
+    nonisolated static func yen(_ amount: Int) -> String {
         "\(amount < 0 ? "−" : "")¥\(amount.magnitude.formatted())"
     }
 

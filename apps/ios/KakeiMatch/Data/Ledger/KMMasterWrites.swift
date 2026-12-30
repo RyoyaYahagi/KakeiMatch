@@ -62,7 +62,7 @@ import Foundation
             throw KMDataError.invalidData("将来の記録に残高があります。日付と金額を確認してください。")
         }
         if delta != 0 {
-            masterWriteState.balanceEntries.append(.init(id: UUID().uuidString, accountId: account.id, date: date, amountYen: delta))
+            masterWriteState.balanceEntries.append(.init(id: UUID().uuidString, accountId: account.id, date: date, amountYen: delta, label: "残高の調整"))
             do {
                 _ = try accountBalance(id: account.id, through: date)
                 _ = try accountBalance(id: account.id)

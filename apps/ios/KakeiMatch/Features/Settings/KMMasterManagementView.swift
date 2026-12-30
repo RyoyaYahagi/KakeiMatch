@@ -50,7 +50,7 @@ final class KMMasterManagementModel {
         do {
             if isNew { try await repositories.accounts.createAccount(value, startingBalanceYen: startingBalance, startingDate: KMDate(instant: repositories.currentDate)) }
             else { try await repositories.accounts.saveAccount(value) }
-            try await reload(); message = "支払元を保存しました。"
+            try await reload(); message = isNew ? "支払元を追加しました。" : "支払元を保存しました。"
         } catch let caught { message = nil; error = "支払元を保存できませんでした。\(caught.localizedDescription)" }
     }
 
@@ -321,7 +321,7 @@ struct KMMasterManagementView: View {
     private var accountList: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
             let open = model.accounts.filter { !$0.closed }
-            let total = open.reduce(0) { $0 + $1.balanceYen }
+            let total = open.reduce(Decimal.zero) { $0 + Decimal($1.balanceYen) }
             VStack(alignment: .leading, spacing: 4) {
                 Text("利用中の口座の合計").font(KMTypography.note).foregroundStyle(KMColor.muted)
                 Text("\(total < 0 ? "−" : "")¥\(abs(total).formatted())").font(KMTypography.body(18, weight: .bold)).foregroundStyle(KMColor.text)
@@ -331,7 +331,7 @@ struct KMMasterManagementView: View {
                 if !rows.isEmpty {
                     Text(type.label).font(KMTypography.body(13, weight: .bold)).foregroundStyle(KMColor.muted).padding(.top, KMSpacing.space2)
                     ForEach(rows) { accountRow($0) }
-                    if type == .creditCard { Text("差引額は登録した利用と支払いの差です。確定した請求額ではありません。").font(KMTypography.note).foregroundStyle(KMColor.muted) }
+                    if type == .creditCard { Text("未払い額は登録した利用と支払いの差です。確定した請求額ではありません。").font(KMTypography.note).foregroundStyle(KMColor.muted) }
                 }
             }
             if open.isEmpty { Text("利用中の支払元がありません。").font(KMTypography.note).foregroundStyle(KMColor.muted) }
@@ -527,7 +527,7 @@ struct KMMasterManagementView: View {
                     statementProvider: accountType == .cash ? nil : statementProvider, offbudget: current?.offbudget)
                 Task {
                     await model.saveAccount(value, isNew: current == nil, startingBalance: accountType == .creditCard ? -initial : initial)
-                    if model.error == nil { editingAccount = nil; isAddingAccount = false; selectedAccount = model.accounts.first { $0.id == value.id } }
+                    if model.error == nil { editingAccount = nil; isAddingAccount = false; selectedAccount = current == nil ? nil : model.accounts.first { $0.id == value.id } }
                 }
             }
         } else if page == .accounts, let account {

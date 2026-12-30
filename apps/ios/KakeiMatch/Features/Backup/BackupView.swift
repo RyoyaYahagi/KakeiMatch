@@ -63,6 +63,7 @@ struct KMBackupView: View {
     @State private var model = KMBackupModel()
     @State private var showsAbout = false
     @State private var showsImporter = false
+    @State private var reselecting = false
     @State private var pendingImport: KMBackupPendingImport?
     @State private var completion: String?
     @State private var showsGenerations = false
@@ -84,13 +85,12 @@ struct KMBackupView: View {
             Text("最後に書き出した日").font(KMTypography.note)
             if let date = model.lastExportAt {
                 Text(KMBackupPresentation.generationTimestampText(date)).font(KMTypography.heading)
+                    .accessibilityIdentifier("backup.lastExport")
                 Text("月に1回を目安に書き出してください。").font(KMTypography.note)
+            } else {
+                Text(KMBackupPresentation.noExport).font(KMTypography.text)
+                    .accessibilityIdentifier("backup.lastExport")
             }
-            Text(KMBackupPresentation.lastExportText(model.lastExportAt))
-                .font(KMTypography.body(14))
-                .foregroundStyle(KMColor.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("backup.lastExport")
 
             Text(KMBackupPresentation.lastSavedText(model.lastBackupSavedAt))
                 .font(KMTypography.body(14))
@@ -134,7 +134,7 @@ struct KMBackupView: View {
                 statusText(status, isFailure: !isSuccess, id: "backup.status")
             }
             if let status = model.importStatus, status != KMBackupPresentation.restored {
-                statusText(status, isFailure: status != KMBackupPresentation.restored, id: "backup.restoreStatus")
+                statusText(status, isFailure: true, id: "backup.restoreStatus")
             }
             if let summary = model.restoreSummary, model.previousStatus == nil {
                 statusText(summary, isFailure: false, id: "backup.restoreSummary")
@@ -161,6 +161,9 @@ struct KMBackupView: View {
                     }
                 } message: { target in
                     Text(KMBackupPresentation.switchConfirm(to: target))
+                    if let current = model.generations.first(where: { $0.role == .current }) {
+                        Text("使用中　" + KMBackupPresentation.generationRowText(current))
+                    }
                 }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -179,10 +182,12 @@ struct KMBackupView: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $pendingImport) { item in
+        .sheet(item: $pendingImport, onDismiss: {
+            if reselecting { reselecting = false; showsImporter = true }
+        }) { item in
             ScrollView {
                 VStack(alignment: .leading, spacing: KMSpacing.space4) {
-                    Button("ファイルを選び直す") { discardPendingImport(); showsImporter = true }
+                    Button("ファイルを選び直す") { reselecting = true; discardPendingImport() }
                         .accessibilityIdentifier("backup.reselect")
                     Text("\(item.timestamp)のデータに復元しますか？").font(KMTypography.heading)
                     Text(item.displayName).font(KMTypography.note)
@@ -264,7 +269,7 @@ struct KMBackupView: View {
             }
             .buttonStyle(KMButtonStyle(role: .secondary))
             .disabled(model.isWorking)
-            .accessibilityLabel("バックアップを復元する")
+            .accessibilityLabel(importError == nil ? "バックアップを復元する" : "別のファイルを選ぶ")
             .accessibilityIdentifier("backup.import")
         }
     }
@@ -279,7 +284,7 @@ struct KMBackupView: View {
                     }.frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit, alignment: .leading)
                 }.accessibilityIdentifier("backup.generations")
             }
-            if showsGenerations || completion != nil {
+            if showsGenerations && !model.switchableGenerations.isEmpty {
                 VStack(alignment: .leading, spacing: KMSpacing.space2) {
                     Text("保存されている別のデータに切り替える")
                         .font(KMTypography.body(14, weight: .bold))

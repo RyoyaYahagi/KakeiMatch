@@ -906,12 +906,20 @@ import SwiftData
             }
             let prevDir = try retainedDirectory(previousId)
             let currentDevice = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext).settings
-            var prevSnapshot = try Self.readStagingSnapshot(from: prevDir)
-            if prevSnapshot.settings.theme != currentDevice.theme
-                || prevSnapshot.settings.receiptMaskingEnabled != currentDevice.receiptMaskingEnabled {
-                prevSnapshot.settings.theme = currentDevice.theme
-                prevSnapshot.settings.receiptMaskingEnabled = currentDevice.receiptMaskingEnabled
-                try Self.writeStagingSnapshot(prevSnapshot, legacyProfileId: storageState.legacyProfileId, to: prevDir)
+            let previous = try Self.readStagingSnapshot(from: prevDir)
+            if previous.settings.theme != currentDevice.theme
+                || previous.settings.receiptMaskingEnabled != currentDevice.receiptMaskingEnabled {
+                // Never rewrite a retained household just to carry over device preferences.
+                let config = KMCloudKitGate.makeLocalConfiguration(storeDirectory: prevDir)
+                let local = try ModelContainer(for: KMSwiftDataSchema.localSchema, configurations: [config])
+                let context = local.mainContext
+                let existing = try context.fetch(FetchDescriptor<SDLocalDeviceSettings>()).first
+                let device = existing ?? SDLocalDeviceSettings()
+                if existing == nil { context.insert(device) }
+                device.themeRaw = currentDevice.theme.rawValue
+                device.receiptMaskingEnabled = currentDevice.receiptMaskingEnabled
+                device.updatedAt = Date()
+                try context.save()
             }
             let nextState = storageState.switchingSwiftDataStore(to: previousId)
             try switchActiveContainers(to: previousId, state: nextState)

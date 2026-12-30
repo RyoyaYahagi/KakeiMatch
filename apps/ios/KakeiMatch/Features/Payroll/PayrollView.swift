@@ -30,11 +30,11 @@ struct PayrollView: View {
                         if model.hasPhoto {
                             photoStep
                         } else if !model.showsForm {
-                            photoControls
+                            photoControls.disabled(photo != nil)
                         } else if model.manual && !model.hasPendingRecord {
                             Button("戻る") { model.manual = false }.accessibilityIdentifier("payroll.back")
                         }
-                        feedback
+                        if !model.hasPhoto || model.comparing { feedback }
                         if model.showsForm { form }
                     }
                 }
@@ -70,19 +70,20 @@ struct PayrollView: View {
             }
         }
         .task(id: photo) {
-            let item = photo
+            guard let item = photo else { return }
+            defer { if photo == item { photo = nil } }
             do {
-                    guard let item, let data = try await item.loadTransferable(type: Data.self), !Task.isCancelled else { return }
-                    let type = item.supportedContentTypes.first?.preferredMIMEType ?? ""
-                    guard ["image/jpeg", "image/png", "image/webp"].contains(type) else {
-                        model.error = "写真を開けませんでした。JPEG・PNG・WebPを選んでください。"
-                        return
-                    }
-                    model.selectImage(data, contentType: type)
-                } catch {
-                    model.error = "写真を開けませんでした。JPEG・PNG・WebPを選んでください。"
+                let type = item.supportedContentTypes.first?.preferredMIMEType ?? ""
+                guard ["image/jpeg", "image/png", "image/webp"].contains(type),
+                      let data = try await item.loadTransferable(type: Data.self) else {
+                    throw KMAPIError.invalidRequest
                 }
-            photo = nil
+                guard !Task.isCancelled, photo == item else { return }
+                model.selectImage(data, contentType: type)
+            } catch {
+                guard !Task.isCancelled else { return }
+                model.error = "写真を開けませんでした。JPEG・PNG・WebPを選んでください。"
+            }
         }
         .fullScreenCover(isPresented: $showsCamera) {
             KMReceiptCamera { data in
@@ -125,6 +126,7 @@ struct PayrollView: View {
                 else { model.chooseAgain() }
             }.disabled(model.reading || model.saving).accessibilityIdentifier("payroll.changePhoto")
         }
+        if !model.comparing { feedback }
         if let image = model.previewImage {
             maskingPreview(image)
             if model.comparing {
@@ -209,7 +211,7 @@ struct PayrollView: View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
             fields
                 .disabled(model.hasPendingRecord || model.saved)
-            Text(model.manual ? "手取りだけを収入に登録します。控除から支出は作りません。" : "手取りだけを収入に登録します。控除から支出は作りません。写真と照らし合わせて、違うところを直してください。")
+            Text(model.manual || model.hasPendingRecord ? "手取りだけを収入に登録します。控除から支出は作りません。" : "手取りだけを収入に登録します。控除から支出は作りません。写真と照らし合わせて、違うところを直してください。")
                 .font(KMTypography.body(14)).foregroundStyle(KMColor.muted).fixedSize(horizontal: false, vertical: true)
             checkbox("勤務先・支給日・手取りと内訳を確認しました", isOn: model.reviewed, toggle: { model.reviewed.toggle() }, id: "payroll.reviewed")
                 .disabled(model.hasPendingRecord || model.saved)

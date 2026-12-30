@@ -13,6 +13,7 @@ struct KMBalanceEntry: Codable, Equatable, Sendable {
     var accountId: String
     var date: KMDate
     var amountYen: Int
+    var label: String? = nil
 }
 struct KMExternalTransactionInput: Equatable, Sendable {
     var accountId: String

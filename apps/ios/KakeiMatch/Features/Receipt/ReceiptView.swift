@@ -99,8 +99,6 @@ struct ReceiptView: View {
                         if model.accounts.isEmpty {
                             Text("支払元を追加すると登録できます。").font(KMTypography.note)
                                 .accessibilityIdentifier("receipt.accountRequired")
-                        } else if model.accountId.isEmpty {
-                            Text("支払元を選ぶと登録できます。").font(KMTypography.note)
                         }
                         saveButton
                     }
@@ -437,8 +435,7 @@ struct ReceiptView: View {
                         Text(model.accounts.isEmpty ? "まだありません" : "選択してください").tag("")
                         ForEach(model.accounts) { Text($0.name).tag($0.id) }
                     }.accessibilityIdentifier("receipt-account")
-                    Button("＋ 追加") { focusedField = nil; addingAccount = true }
-                        .frame(minHeight: KMLayout.minimumHit).accessibilityIdentifier("receipt.addAccount")
+                    if !dynamicTypeSize.isAccessibilitySize { addAccountButton }
                 }
                 DisclosureGroup("時刻・メモ", isExpanded: $optionalExpanded) {
                     row("時刻", field: .purchasedTime, id: "receipt-time") {
@@ -895,12 +892,18 @@ struct ReceiptView: View {
         )
     }
 
+    private var addAccountButton: some View {
+        Button("＋ 追加") { focusedField = nil; addingAccount = true }
+            .frame(minHeight: KMLayout.minimumHit).accessibilityIdentifier("receipt.addAccount")
+    }
+
     private func row<Content: View>(_ title: String, field: KMReceiptExtraction.WarningField? = nil, id: String, @ViewBuilder content: () -> Content) -> some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: KMSpacing.space1) {
                     HStack(spacing: KMSpacing.space2) {
                         rowTitle(title)
+                        if id == "receipt-account" { Spacer(); addAccountButton }
                         if let field, model.warnings.contains(where: { $0.field == field }) {
                             warningMark
                         }
