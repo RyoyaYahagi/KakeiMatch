@@ -40,7 +40,7 @@ import SQLite3
     /// Only the parent is resolved: the final component is passed through untouched, so NOFOLLOW
     /// still refuses a database file that was swapped for a symbolic link. `realpath(3)` is used
     /// because `URL.resolvingSymlinksInPath()` leaves the `/var` spelling in place on Darwin.
-    private static func openPath(_ url: URL) -> String {
+    nonisolated static func openPath(_ url: URL) -> String {
         let parent = url.deletingLastPathComponent()
         guard parent.path != "/", !parent.path.isEmpty else { return url.path }
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))

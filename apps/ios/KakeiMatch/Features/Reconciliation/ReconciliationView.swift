@@ -42,9 +42,17 @@ struct ReconciliationView: View {
                 undoToast
                 failures
                 reconciledProtectionNoticeSection
-                if let error = model.errorMessage {
+                if let error = model.errorMessage,
+                   !(page == .importCSV && model.importFileError == error) {
                     KMBanner(status: .danger, title: "照合情報を確認してください", detail: error,
-                             actionTitle: "もう一度読み込む", action: { Task { await model.load(repositories) } })
+                             actionTitle: model.importReconciliationFailed ? "もう一度照合する" : "もう一度読み込む",
+                             action: {
+                                 Task {
+                                     if model.importReconciliationFailed { await model.rerun(repositories) }
+                                     else { await model.load(repositories) }
+                                 }
+                             })
+                        .id("reconciliation-error")
                         .accessibilityIdentifier("reconciliation.error")
                 }
                 if let message = model.message, page != .result {
@@ -70,6 +78,10 @@ struct ReconciliationView: View {
                     scroll.scrollTo(requestedRow ?? "reconciliation-top", anchor: .top)
                     requestedRow = nil
                 }
+            }
+            .onChange(of: model.errorMessage) { _, error in
+                guard error != nil else { return }
+                scroll.scrollTo("reconciliation-error", anchor: .top)
             }
             .onChange(of: model.undoNotice?.id) { _, id in
                 guard id != nil, let message = model.undoNotice?.message else { return }
@@ -135,22 +147,25 @@ struct ReconciliationView: View {
 
     @ViewBuilder private var inbox: some View {
         accountLinkPromptSection
+        unreconciledBanner
         if model.familyInboxCount == 0 {
-            VStack(spacing: KMSpacing.space3) {
-                Image(systemName: "checkmark")
-                    .font(KMTypography.body(32, weight: .semibold))
-                    .foregroundStyle(KMColor.success)
-                    .frame(width: 76, height: 76)
-                    .background(KMColor.successSoft, in: Circle())
-                    .accessibilityHidden(true)
-                Text("確認することはありません").font(KMTypography.body(17, weight: .bold))
-                    .accessibilityIdentifier("reconciliation.empty")
-                Text("カード明細を取り込むと、記録と合わないものだけをここに出します。")
-                    .font(KMTypography.text).foregroundStyle(KMColor.muted)
+            if !model.hasPendingReconciliation {
+                VStack(spacing: KMSpacing.space3) {
+                    Image(systemName: "checkmark")
+                        .font(KMTypography.body(32, weight: .semibold))
+                        .foregroundStyle(KMColor.success)
+                        .frame(width: 76, height: 76)
+                        .background(KMColor.successSoft, in: Circle())
+                        .accessibilityHidden(true)
+                    Text("確認することはありません").font(KMTypography.body(17, weight: .bold))
+                        .accessibilityIdentifier("reconciliation.empty")
+                    Text("カード明細を取り込むと、記録と合わないものだけをここに出します。")
+                        .font(KMTypography.text).foregroundStyle(KMColor.muted)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, KMSpacing.space4)
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, KMSpacing.space4)
             importEntry(returnTo: .inbox)
             if model.errorMessage == nil,
                let day = KMReconciliationPresentation.lastNewStatementImportDay(model.imports.map(\.value)) {
@@ -192,6 +207,7 @@ struct ReconciliationView: View {
 
     private func operations(_ scroll: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
+            unreconciledBanner
             importEntry(returnTo: .operations)
             if model.canRerun { rerunButton }
             if let run = model.run {
@@ -279,13 +295,24 @@ struct ReconciliationView: View {
         }.buttonStyle(KMButtonStyle(role: .secondary))
             .accessibilityIdentifier("reconciliation.runAgain")
     }
+    @ViewBuilder private var unreconciledBanner: some View {
+        if model.hasPendingReconciliation {
+            KMBanner(
+                status: .warning,
+                title: model.unreconciledStatementCount > 0
+                    ? "未照合の明細が\(model.unreconciledStatementCount)件あります"
+                    : "未照合の明細があります",
+                detail: "明細の保存は終わっていますが、照合が完了していません。もう一度照合してください。",
+                actionTitle: "もう一度照合する",
+                action: { Task { await model.rerun(repositories) } }
+            )
+            .accessibilityIdentifier("reconciliation.unreconciledBanner")
+        }
+    }
+
     private var importer: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
-            if model.importAwaitingReconciliation {
-                Button("明細の取り込みと履歴で再照合する") { page = .operations }
-                    .buttonStyle(KMButtonStyle(role: .secondary))
-                    .accessibilityIdentifier("reconciliation.importRecover")
-            }
+            unreconciledBanner
             ReconciliationImporter(model: model, repositories: repositories, provider: $provider,
                 selectedData: $selectedData, filename: $filename, onImported: {
                     page = .result

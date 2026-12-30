@@ -144,11 +144,13 @@ enum KMReconciliationEngine {
                     // Ignore alias keys when either normalized merchant is empty so legacy empty-key aliases cannot false-match.
                     let alias = !statementMerchant.isEmpty && !receiptMerchant.isEmpty
                         && aliases.contains(aliasKey(statement.merchant, receipt.merchant))
-                    let sameSource = preferredAccountIds[statement.id]?.contains(receipt.actualAccountId) ?? false
+                    let preferredIds = preferredAccountIds[statement.id]
+                    let sameSource = preferredIds?.contains(receipt.actualAccountId) ?? false
+                    let uniquePreferredSource = preferredIds?.count == 1 && sameSource
                     let uniqueExactAmountPair = delta == 0
                         && exactCount(receiptAmountCounts, day: sday, amount: statement.amountYen) == 1
                         && exactCount(statementAmountCounts, day: rday, amount: receipt.amountYen) == 1
-                    let autoSimilarity = sameSource && uniqueExactAmountPair ? KMJSNumber(1) : merchantAutoSimilarity
+                    let autoSimilarity = uniquePreferredSource && uniqueExactAmountPair ? KMJSNumber(1) : merchantAutoSimilarity
                     let dateScore = KMJSNumber(1) - KMJSNumber(distance) / 8
                     let amountScore = delta == 0 ? KMJSNumber(1) : max(0, KMJSNumber(1) - KMJSNumber(delta) / tolerance)
                     let merchantScore = alias ? KMJSNumber(1) : similarity
@@ -175,9 +177,10 @@ enum KMReconciliationEngine {
             guard let top = choices.first, !manualStatementIds.contains(statement.id) else { continue }
             let receiptChoices = byReceipt[top.receiptId] ?? []
             guard let receiptTop = receiptChoices.first else { continue }
-            // Opt-in: the setting narrows automatic matches to pairs whose payment sources agree.
+            // Opt-in: the setting narrows automatic matches to pairs whose payment source is uniquely determined and agrees.
             // Candidate generation, scores, and review ordering are unchanged.
-            let sourceAllowsAuto = !requireSamePaymentSourceForAutoMatch || top.sameSource
+            let hasUniquePreferredSource = (preferredAccountIds[statement.id]?.count == 1) && top.sameSource
+            let sourceAllowsAuto = !requireSamePaymentSourceForAutoMatch || hasUniquePreferredSource
             let strong = top.delta == 0 && top.days <= autoWindow && (top.autoSimilarity >= autoMerchantThreshold || top.aliasMatch) && top.autoScore >= autoScoreThreshold && sourceAllowsAuto
             if receiptTop.statementId == statement.id && margin(top, choices.dropFirst().first) >= marginThreshold && margin(receiptTop, receiptChoices.dropFirst().first) >= marginThreshold && strong {
                 matchedStatements[statement.id] = top.receiptId

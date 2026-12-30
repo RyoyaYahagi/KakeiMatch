@@ -146,4 +146,18 @@ struct ReconciliationPresentationTests {
         #expect(value.pending[1].candidates.isEmpty)
         #expect(value.pending[1].hasCandidates)
     }
+
+    @Test func unreconciledStatementsAreReconstructedWithoutRunOrWhenMissingFromRun() {
+        let s1 = statement("s1")
+        let s2 = statement("s2")
+        #expect(KMReconciliationPresentation.unreconciledStatementIds(statements: [], run: nil, resolutions: [], suspected: []).isEmpty)
+        #expect(KMReconciliationPresentation.unreconciledStatementIds(statements: [s1, s2], run: nil, resolutions: [], suspected: []) == ["s1", "s2"])
+        let partialRun = run([("s1", .unmatchedStatement)])
+        #expect(KMReconciliationPresentation.unreconciledStatementIds(statements: [s1, s2], run: partialRun, resolutions: [], suspected: []) == ["s2"])
+        #expect(KMReconciliationPresentation.unreconciledStatementIds(
+            statements: [s1, s2], run: partialRun, resolutions: [decision("s2", kind: .ignored)], suspected: []
+        ).isEmpty)
+        let fullRun = run([("s1", .matched), ("s2", .needsReview)])
+        #expect(KMReconciliationPresentation.unreconciledStatementIds(statements: [s1, s2], run: fullRun, resolutions: [], suspected: []).isEmpty)
+    }
 }

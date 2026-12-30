@@ -18,6 +18,7 @@ struct HomeView: View {
     var onOpenBudget: (KMYearMonth) -> Void = { _ in }
     var onOpenMonthRecords: (KMYearMonth) -> Void = { _ in }
     var confirmationCount: Int? = nil
+    var hasUnreconciledStatements = false
     var onOpenRecord: ((String) -> Void)? = nil
 
     private static let categoryPageSize = 10
@@ -46,6 +47,9 @@ struct HomeView: View {
                 } else if let dashboard, dashboard.snapshot.summary.yearMonth == selectedMonth {
                     totals(dashboard.snapshot.summary)
                     budget(dashboard.snapshot.budget, scale: dashboard.budgetScale)
+                    if hasUnreconciledStatements {
+                        unreconciledNotice
+                    }
                     attentionSection(dashboard.attention)
                     categoryBreakdown(dashboard)
                     monthRecords(dashboard.snapshot)
@@ -188,6 +192,31 @@ struct HomeView: View {
             return "今日は\(scale.elapsedDayCount)日。目安より \(KMAmountFormatter.yen(gap)) \(gap > 0 ? "多め" : "少なめ")です。"
         }
         return "この月の支出は \(KMAmountFormatter.yen(summary.spentYen)) です。"
+    }
+
+    private var unreconciledNotice: some View {
+        Button { onNavigate(.reconciliation) } label: {
+            HStack(spacing: KMSpacing.space2) {
+                KMIcon(name: "warning", size: 18)
+                    .foregroundStyle(KMColor.warning)
+                    .accessibilityHidden(true)
+                Text("照合が終わっていません")
+                    .font(KMTypography.body(15, weight: .bold))
+                    .foregroundStyle(KMColor.text)
+                Spacer(minLength: 0)
+                Text("確認する")
+                    .font(KMTypography.note)
+                    .foregroundStyle(KMColor.primary)
+            }
+            .frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit, alignment: .leading)
+            .padding(.horizontal, KMSpacing.space3)
+            .padding(.vertical, KMSpacing.space2)
+            .background(KMColor.warningSoft, in: RoundedRectangle(cornerRadius: KMRadius.md))
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("照合が終わっていません。確認する")
+        .accessibilityIdentifier("home.unreconciledNotice")
     }
 
     @ViewBuilder private func attentionSection(_ attention: KMHomeAttention) -> some View {

@@ -31,7 +31,7 @@ struct PayrollView: View {
                             maskingPreview(image)
                             checkbox("不要な個人情報を隠しました。必要な部分をAIへ送信します", isOn: model.reviewed, toggle: { model.reviewed.toggle() }, id: "payroll.maskingConsent")
                             Button(model.reading ? "読み取り中…" : "AIで読み取る") {
-                                KMNativeAIConsent.shared.request { model.readImage() }
+                                KMNativeAIConsent.shared.request(purpose: .payroll) { model.readImage() }
                             }
                                 .buttonStyle(KMButtonStyle(role: .secondary))
                                 .disabled(model.reading)

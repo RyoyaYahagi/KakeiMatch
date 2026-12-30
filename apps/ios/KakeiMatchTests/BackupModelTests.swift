@@ -38,7 +38,36 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: output.path))
         #expect(try KMNativeBackup.read(url: output).exportedAt <= Date())
         #expect(model.lastExportAt != nil)
+        #expect(model.lastBackupSavedAt == nil)
         #expect(try await repositories.settings.settings().lastExportAt != nil)
+        #expect(try await repositories.settings.settings().lastBackupSavedAt == nil)
+    }
+
+    @Test func cancellingBackupShareDoesNotUpdateSavedTimestampOrSuppressReminder() async throws {
+        let directory = try temporary()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try KMSQLiteStore(directory: directory)
+        try await seed(store, payee: "合成共有確認店", amountYen: 500)
+        let repositories = KMRepositories(persistent: store)
+        let model = KMBackupModel()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        await model.load(repositories)
+        _ = await model.export(repositories)
+        #expect(model.lastExportAt != nil)
+        #expect(model.lastBackupSavedAt == nil)
+
+        await model.handleShareCompletion(completed: false, error: nil, repositories: repositories, now: now)
+        #expect(model.exportStatus == KMBackupPresentation.shareCancelled)
+        #expect(model.lastBackupSavedAt == nil)
+        #expect(try await repositories.settings.settings().lastBackupSavedAt == nil)
+        #expect(KMSettingsPresentation.shouldRemindBackup(lastExportAt: model.lastBackupSavedAt, now: now))
+
+        await model.handleShareCompletion(completed: true, error: nil, repositories: repositories, now: now)
+        #expect(model.exportStatus == KMBackupPresentation.shareCompleted)
+        #expect(model.lastBackupSavedAt == now)
+        #expect(try await repositories.settings.settings().lastBackupSavedAt == now)
+        #expect(!KMSettingsPresentation.shouldRemindBackup(lastExportAt: model.lastBackupSavedAt, now: now.addingTimeInterval(60)))
     }
 
     @Test func restoreWithoutConfirmationDoesNotReplaceCurrentHousehold() async throws {

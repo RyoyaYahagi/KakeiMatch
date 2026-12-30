@@ -153,10 +153,12 @@ struct ReceiptView: View {
             UIAccessibility.post(notification: .announcement, argument: message)
         }
         .alert("もう一度読み取りますか？", isPresented: $confirmsReread) {
-            Button("読み取る") { KMNativeAIConsent.shared.request { model.startReading() } }
+            Button("読み取る") { requestReceiptAIReading() }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("もう一度読み取るとAIの利用枠を消費し、入力内容を読み取り結果で置き換えます。続けますか？")
+            Text(model.receiptMaskingEnabled
+                ? "もう一度読み取るとAIの利用枠を消費し、入力内容を読み取り結果で置き換えます。続けますか？"
+                : "現在マスキングはオフのため、個人情報を隠さず写真をそのまま送信します。AIの利用枠を消費し、入力内容を読み取り結果で置き換えます。続けますか？")
         }
         .overlay {
             if model.needsGuestStart { guestStartDialog }
@@ -206,6 +208,16 @@ struct ReceiptView: View {
         return error
     }
 
+    private func requestReceiptAIReading() {
+        Task {
+            let maskingEnabled = (try? await repositories?.settings.settings())?.receiptMaskingEnabled ?? true
+            model.receiptMaskingEnabled = maskingEnabled
+            KMNativeAIConsent.shared.request(purpose: .receipt, receiptMaskingEnabled: maskingEnabled) {
+                model.startReading()
+            }
+        }
+    }
+
     private func readingFailureActions(_ failure: KMAPIError) -> some View {
         let presentation = KMReceiptPresentation.readingFailure(failure, guest: model.failedAsGuest)
         return VStack(alignment: .leading, spacing: KMSpacing.space2) {
@@ -220,7 +232,7 @@ struct ReceiptView: View {
             if KMReceiptPresentation.retryable(failure) {
                 Button("もう一度読み取る") {
                     confirmsReread = model.receipt?.extraction != nil
-                    if !confirmsReread { KMNativeAIConsent.shared.request { model.startReading() } }
+                    if !confirmsReread { requestReceiptAIReading() }
                 }
                 .buttonStyle(KMButtonStyle(role: .secondary)).accessibilityIdentifier("receipt.retryButton")
             }
@@ -327,9 +339,16 @@ struct ReceiptView: View {
                     .font(KMTypography.body(14)).foregroundStyle(KMColor.muted)
                 if model.isReading { progress }
                 if !model.isReading && !isFailed {
+                    if !model.receiptMaskingEnabled {
+                        Text("△ マスキングがオフのため、個人情報を隠さずに写真をそのまま送信します。")
+                            .font(KMTypography.note)
+                            .foregroundStyle(KMColor.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("receipt.maskingOffWarning")
+                    }
                     Button(model.receipt?.extraction == nil ? "AIで読み取る" : "再読み取り") {
                         if model.receipt?.extraction != nil { confirmsReread = true }
-                        else { KMNativeAIConsent.shared.request { model.startReading() } }
+                        else { requestReceiptAIReading() }
                     }
                         .buttonStyle(KMButtonStyle(role: .text)).accessibilityIdentifier("receipt.aiButton")
                         .disabled(!model.imageIsSaved || model.didSave)

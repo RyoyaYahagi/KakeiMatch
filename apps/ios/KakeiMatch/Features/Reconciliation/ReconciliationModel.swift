@@ -15,10 +15,15 @@ import Observation
     var isLoading = true
     var isBusy = false
     var errorMessage: String?
+    var importFileError: String?
+    var importAccountError: String?
+    var importReconciliationFailed = false
     var message: String?
     var runFeedback: String?
     private(set) var importAwaitingReconciliation = false
-    var canRerun: Bool { run != nil || !imports.isEmpty || importAwaitingReconciliation }
+    private(set) var unreconciledStatementCount = 0
+    var hasPendingReconciliation: Bool { importAwaitingReconciliation || unreconciledStatementCount > 0 }
+    var canRerun: Bool { run != nil || !imports.isEmpty || hasPendingReconciliation }
     // This acknowledgement intentionally lasts only for this screen. Repository has no persistence API.
     var acknowledgedAttention: Set<String> = []
     var categoryRules: [KMCategoryLearningRule] = []
@@ -100,7 +105,7 @@ import Observation
     }
 
     func entryInitialValues(for statement: KMStatementTransaction, repositories: KMRepositories?) async -> KMEntryInitialValues {
-        let importedAccount = imports.first { $0.id == statement.importId }?.value.accountId
+        let importedAccount = statement.accountId ?? imports.first { $0.id == statement.importId }?.value.accountId
         let accountId: String?
         if let importedId = importedAccount, accounts.contains(where: { !$0.closed && $0.id == importedId }) {
             accountId = importedId
@@ -143,6 +148,11 @@ import Observation
     func registrationChoices(for statementId: String) -> [KMAccount] {
         guard let provider = statements.first(where: { $0.id == statementId })?.provider else { return [] }
         return KMReconciliationPresentation.registrationCandidates(provider: provider, accounts: accounts)
+    }
+
+    /// Accounts mapped to a statement provider for scoping CSV imports when a company has multiple cards.
+    func importAccountChoices(for provider: KMStatementProvider) -> [KMAccount] {
+        KMReconciliationPresentation.registrationCandidates(provider: provider, accounts: accounts)
     }
 
     enum Action {
@@ -228,11 +238,19 @@ import Observation
                                                           statements: statements, receipts: receipts, transactions: transactions)
         let attention = try KMReconciliationReview.attention(statements: statements,
             unresolvedIds: Set(projection.pending.map(\.id) + suspected.map(\.statementId)))
+        let unreconciledCount = KMReconciliationPresentation.unreconciledStatementIds(
+            statements: statements, run: run, resolutions: resolutions, suspected: suspected
+        ).count
         self.run = run; self.statements = statements; self.imports = imports; self.receipts = receipts
         self.accounts = accounts; self.transactions = transactions
         self.categories = KMReconciliationPresentation.categoryChoices(categories, groups: groups)
         self.categoryRules = categoryRules
         self.presentation = projection; self.attention = attention
+        self.unreconciledStatementCount = unreconciledCount
+        if unreconciledCount == 0 {
+            self.importAwaitingReconciliation = false
+            self.importReconciliationFailed = false
+        }
         if let prompt = accountLinkPrompt,
            linkableAccounts.isEmpty || canResolveAccount(for: prompt.provider, importId: prompt.importId) {
             accountLinkPrompt = nil
@@ -251,6 +269,7 @@ import Observation
             try await reload(repositories)
             runFeedback = KMReconciliationPresentation.runFeedback(before: before, after: presentation.matched.count)
             importAwaitingReconciliation = false
+            importReconciliationFailed = false
         } catch {
             KMContactDiagnosticRecorder.shared.recordFailure(error, screen: .reconciliation)
             errorMessage = Self.errorText(error)
@@ -309,18 +328,32 @@ import Observation
         }
     }
     @discardableResult
-    func importCSV(_ data: Data, provider: KMStatementProvider, repositories: KMRepositories?) async -> Bool {
+    func importCSV(_ data: Data, provider: KMStatementProvider, accountId: String? = nil, repositories: KMRepositories?) async -> Bool {
         guard !isBusy else { return false }
+        importFileError = nil
+        importAccountError = nil
+        importReconciliationFailed = false
         guard let repositories else {
             errorMessage = "家計簿を読み込めません。アプリを開き直してください。"
             return false
+        }
+        let choices = importAccountChoices(for: provider)
+        let scopedAccountId: String?
+        if choices.count > 1 {
+            guard let accountId, choices.contains(where: { $0.id == accountId }) else {
+                importAccountError = "取り込むカード（支払元）を選択してください。"
+                return false
+            }
+            scopedAccountId = accountId
+        } else {
+            scopedAccountId = accountId?.isEmpty == false ? accountId : nil
         }
         isBusy = true; errorMessage = nil
         defer { isBusy = false }
         var saved = false
         KMContactDiagnosticRecorder.shared.recordAction(.statementImportStarted, screen: .statements)
         do {
-            let result = try await repositories.statements.importStatement(data: data, provider: provider, at: now(repositories))
+            let result = try await repositories.statements.importStatement(data: data, provider: provider, accountId: scopedAccountId, at: now(repositories))
             saved = true
             importAwaitingReconciliation = true
             // Including duplicate-only reimports. Import alone does not update the run.
@@ -336,10 +369,19 @@ import Observation
             }
             message = KMReconciliationPresentation.importFeedback(result); runFeedback = nil
             importAwaitingReconciliation = false
+            importReconciliationFailed = false
             return true
         } catch {
             KMContactDiagnosticRecorder.shared.recordFailure(error, screen: saved ? .reconciliation : .statements)
-            errorMessage = (saved ? "明細は保存しましたが、照合結果を更新できませんでした。「明細の取り込みと履歴」で、もう一度照合してください。 " : "") + Self.errorText(error)
+            if saved {
+                importReconciliationFailed = true
+                try? await reload(repositories)
+                errorMessage = "明細は保存しましたが、照合結果を更新できませんでした。下の「もう一度照合する」から再試行してください。 " + Self.errorText(error)
+            } else {
+                let message = Self.errorText(error)
+                importFileError = message
+                errorMessage = message
+            }
             return false
         }
     }

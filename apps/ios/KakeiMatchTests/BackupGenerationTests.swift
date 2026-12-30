@@ -170,4 +170,66 @@ import Testing
         // 今のデータ、今の「変更前」、それぞれの行き先が読み取れること。
         #expect(message.contains("変更前のデータ") && message.contains("さらに前のデータ"))
     }
+
+    @Test func fourAndFiveGenerationsAreAllReachableWithoutDeletingAny() async throws {
+        let labels = ["合成世代甲店", "合成世代乙店", "合成世代丙店", "合成世代丁店", "合成世代戊店"]
+        for count in [4, 5] {
+            let directory = try temporary()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let targetDirectory = directory.appendingPathComponent("target")
+            let target = try KMSQLiteStore(directory: targetDirectory)
+            try await seed(target, payee: labels[0], amountYen: 100)
+            var expectedIDs: Set<UUID> = [try target.profile().current]
+
+            for index in 1..<count {
+                let archive = try await backup(in: directory, name: "src-\(count)-\(index)", payee: labels[index])
+                try await target.importBackup(from: archive)
+                expectedIDs.insert(try target.profile().current)
+            }
+            let directoriesBefore = try profileDirectories(targetDirectory)
+            #expect(expectedIDs.count == count)
+
+            var visited: Set<String> = [try await payees(target).first ?? ""]
+            for _ in 0..<count {
+                try await target.returnToOlderProfile()
+                let payee = try #require(try await payees(target).first)
+                visited.insert(payee)
+                let pointer = try target.profile()
+                let retained = Set([pointer.current, pointer.previous].compactMap { $0 } + (pointer.older ?? []))
+                #expect(retained == expectedIDs)
+            }
+            #expect(visited == Set(labels.prefix(count)))
+            #expect(try profileDirectories(targetDirectory) == directoriesBefore)
+        }
+    }
+
+    @Test func generationListIncludesTimestampsAndCountsAndDirectSwitchKeepsAllGenerations() async throws {
+        let directory = try temporary()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = try KMSQLiteStore(directory: directory.appendingPathComponent("target"))
+        try await seed(target, payee: "合成世代甲店", amountYen: 100)
+        let genA = try target.profile().current
+
+        let second = try await backup(in: directory, name: "src-b", payee: "合成世代乙店")
+        let third = try await backup(in: directory, name: "src-c", payee: "合成世代丙店")
+        try await target.importBackup(from: second)
+        try await target.importBackup(from: third)
+
+        let model = KMBackupModel()
+        let repos = KMRepositories(persistent: target)
+        await model.load(repos)
+        #expect(model.generations.count == 3)
+        #expect(model.switchableGenerations.count == 2)
+        let targetA = try #require(model.switchableGenerations.first { $0.id == genA })
+        #expect(targetA.transactionCount == 1)
+        #expect(targetA.lastUpdatedAt != nil)
+        let confirmText = KMBackupPresentation.switchConfirm(to: targetA)
+        #expect(confirmText.contains(KMBackupPresentation.generationTimestampText(targetA.lastUpdatedAt)))
+        #expect(confirmText.contains("取引 1件"))
+
+        #expect(await model.switchGeneration(id: genA, repositories: repos))
+        #expect(try await payees(target) == ["合成世代甲店"])
+        #expect(model.generations.count == 3)
+        #expect(model.switchableGenerations.count == 2)
+    }
 }

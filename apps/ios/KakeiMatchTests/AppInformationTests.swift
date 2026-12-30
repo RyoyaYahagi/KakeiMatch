@@ -32,10 +32,10 @@ struct AppInformationTests {
         #expect(!restored.isPresented)
     }
 
-    /// 版2の説明文（電話番号も隠すと読める文言）に同意した端末が、版を上げた後も同意済みのまま
-    /// 送信できてしまわないことを固定する。
+    /// 版4までの説明文（全機能共通・マスク往復時の再確認なし）に同意した端末が、版を上げた後も
+    /// 同意済みのまま送信できてしまわないことを固定する。
     @Test @MainActor func consentGivenForPreviousDisclosureVersionIsAskedAgain() throws {
-        let previousVersion = 2
+        let previousVersion = 4
         let suiteName = "KMNativeAIConsentTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -43,17 +43,87 @@ struct AppInformationTests {
         let consent = KMNativeAIConsent(defaults: defaults)
         var actionCount = 0
 
-        #expect(KMNativeAIConsent.disclosureVersion == 3)
-        #expect(!consent.hasConsented)
-        consent.request { actionCount += 1 }
+        #expect(KMNativeAIConsent.disclosureVersion == 5)
+        #expect(!consent.hasConsented(purpose: .receipt, receiptMaskingEnabled: true))
+        consent.request(purpose: .receipt, receiptMaskingEnabled: true) { actionCount += 1 }
         #expect(consent.isPresented)
         #expect(actionCount == 0)
 
         consent.accept()
         #expect(actionCount == 1)
         #expect(!consent.isPresented)
-        #expect(consent.hasConsented)
+        #expect(consent.hasConsented(purpose: .receipt, receiptMaskingEnabled: true))
         #expect(defaults.integer(forKey: KMNativeAIConsent.preferenceKey) == KMNativeAIConsent.disclosureVersion)
+    }
+
+    /// マスキング無効時の同意文は黒塗り済みと誤認させず、ON→OFF→ON の切り替えのたびに再確認する。
+    @Test @MainActor func unmaskedReceiptDisclosureExplainsUnmaskedSendAndRequiresSeparateConsent() throws {
+        let suiteName = "KMNativeAIConsentTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let consent = KMNativeAIConsent(defaults: defaults)
+        var maskedActions = 0
+        var unmaskedActions = 0
+
+        consent.request(purpose: .receipt, receiptMaskingEnabled: true) { maskedActions += 1 }
+        #expect(consent.isPresented)
+        consent.accept()
+        #expect(maskedActions == 1)
+        #expect(consent.hasConsented(purpose: .receipt, receiptMaskingEnabled: true))
+        #expect(!consent.hasConsented(purpose: .receipt, receiptMaskingEnabled: false))
+
+        consent.request(purpose: .receipt, receiptMaskingEnabled: false) { unmaskedActions += 1 }
+        #expect(consent.isPresented)
+        #expect(unmaskedActions == 0)
+        let disclosure = consent.currentDisclosure
+        #expect(disclosure.contains("マスキングはオフ"))
+        #expect(disclosure.contains("黒塗りと検査をせず"))
+        #expect(disclosure.contains("そのままGoogle Geminiへ送ります"))
+        #expect(!disclosure.contains("端末内で隠した写真をGoogle Geminiへ送り"))
+
+        consent.accept()
+        #expect(unmaskedActions == 1)
+        #expect(consent.hasConsented(purpose: .receipt, receiptMaskingEnabled: false))
+        #expect(defaults.integer(forKey: KMNativeAIConsent.unmaskedPreferenceKey) == KMNativeAIConsent.disclosureVersion)
+
+        // Switching back from OFF to ON must ask again so behavior matches "設定が変わったときは改めて確認します".
+        #expect(!consent.hasConsented(purpose: .receipt, receiptMaskingEnabled: true))
+        consent.request(purpose: .receipt, receiptMaskingEnabled: true) { maskedActions += 1 }
+        #expect(consent.isPresented)
+        #expect(maskedActions == 1)
+    }
+
+    /// 給与明細・MoneyForwardの同意文はそれぞれの送信内容だけを示し、レシート同意を流用しない。
+    @Test @MainActor func payrollAndMoneyForwardDisclosuresDescribeOnlyTheirOwnPayload() throws {
+        let suiteName = "KMNativeAIConsentTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let consent = KMNativeAIConsent(defaults: defaults)
+
+        consent.request(purpose: .receipt, receiptMaskingEnabled: false) {}
+        consent.accept()
+
+        var payrollActions = 0
+        consent.request(purpose: .payroll) { payrollActions += 1 }
+        #expect(consent.isPresented)
+        #expect(payrollActions == 0)
+        let payrollText = consent.currentDisclosure
+        #expect(payrollText.contains("給与明細"))
+        #expect(!payrollText.contains("レシート"))
+        #expect(!payrollText.contains("カード番号"))
+        consent.accept()
+        #expect(payrollActions == 1)
+
+        var mfActions = 0
+        consent.request(purpose: .moneyForward) { mfActions += 1 }
+        #expect(consent.isPresented)
+        #expect(mfActions == 0)
+        let mfText = consent.currentDisclosure
+        #expect(mfText.contains("取込元カテゴリ名"))
+        #expect(mfText.contains("写真や取引の金額・店名は送りません"))
+        #expect(!mfText.contains("カード番号"))
+        consent.accept()
+        #expect(mfActions == 1)
     }
 
     // KMNativeAIConsent is @MainActor, so reading `disclosure` from a nonisolated test fails to compile.

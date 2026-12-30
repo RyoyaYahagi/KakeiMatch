@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 /// Native schema v4. Collection rows are domain snapshots, not Actual's CRDT tables.
 /// Original portable records and artifacts are retained losslessly, independently of projections.
@@ -262,6 +263,172 @@ import Foundation
     func snapshot(to url: URL) throws {
         guard !FileManager.default.fileExists(atPath: url.path) else { throw KMPortableBackup.invalid() }
         try sql.execute("VACUUM INTO ?", [.text(url.path)])
+    }
+    /// Reads artifact metadata rows without loading blob payloads (used when rehydrating v3 backups).
+    func artifactMetadataRows() throws -> [(String, KMBackupManifest.Raw)] {
+        try sql.rows("SELECT id,metadata FROM artifacts ORDER BY id").map {
+            let id = try $0.required("id")
+            guard let metadata = $0.data("metadata") else {
+                throw KMDataError.invalidData("端末DBの原本メタデータが不正です。")
+            }
+            return (id, try KMJSON.decoder().decode(KMBackupManifest.Raw.self, from: metadata))
+        }
+    }
+    /// Validates and writes payloads from a deduplicated v3 backup back into `artifacts`.
+    func rehydrateArtifacts(from archiveArtifacts: [(String, Data)]) throws -> [KMBackupArtifact] {
+        let metadataRows = try artifactMetadataRows()
+        let metadataById = try Dictionary(
+            kmUniqueKeysWithValues: metadataRows,
+            onDuplicate: KMDataError.invalidData("バックアップ内の原本IDが重複しています。")
+        )
+        let payloadPairs: [(String, Data)] = try archiveArtifacts.map { path, bytes in
+            guard let encoded = path.split(separator: "/").last,
+                  let id = KMNativeBackup.decodeArtifactPath(String(encoded)) else {
+                throw KMDataError.invalidData("バックアップ内の原本パスが不正です。")
+            }
+            return (id, bytes)
+        }
+        let payloadById = try Dictionary(
+            kmUniqueKeysWithValues: payloadPairs,
+            onDuplicate: KMDataError.invalidData("バックアップ内の原本IDが重複しています。")
+        )
+        guard metadataById.count == payloadById.count else {
+            throw KMDataError.invalidData("バックアップ内の原本件数とSQLiteの原本件数が一致しません。")
+        }
+        var reconstructed: [KMBackupArtifact] = []
+        reconstructed.reserveCapacity(metadataRows.count)
+        for (id, metadata) in metadataRows {
+            guard let payload = payloadById[id] else {
+                throw KMDataError.invalidData("バックアップ内の原本とSQLiteの原本を照合できません。")
+            }
+            let sizeMatches = metadata.size.map { payload.count == $0 } ?? true
+            let hashMatches = metadata.sha256.map { $0.isEmpty || KMNativeBackup.sha256(payload) == $0 } ?? true
+            guard sizeMatches, hashMatches else {
+                throw KMDataError.invalidData("バックアップ内の原本とSQLiteの原本を照合できません。")
+            }
+            reconstructed.append(KMBackupArtifact(metadata: metadata, data: payload))
+        }
+        try saveArtifacts(reconstructed)
+        return reconstructed
+    }
+    func backupSizeEstimate(databaseURL: URL) throws -> KMBackupSizeEstimate {
+        let fileSize = (try? databaseURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let stats = try sql.rows("SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(payload)), 0) AS total, COALESCE(MAX(LENGTH(payload)), 0) AS largest FROM artifacts").first
+        let artifactCount = stats?.int("cnt") ?? 0
+        let artifactBytes = stats?.int("total") ?? 0
+        let largestArtifactBytes = stats?.int("largest") ?? 0
+        // v3 strips artifact payloads from household.sqlite, so the DB entry omits them.
+        let strippedDBBytes = max(0, fileSize - artifactBytes)
+        return KMBackupSizeEstimate(
+            databaseBytes: strippedDBBytes,
+            artifactBytes: artifactBytes,
+            artifactCount: artifactCount,
+            estimatedTotalBytes: strippedDBBytes + artifactBytes,
+            largestEntryBytes: max(strippedDBBytes, largestArtifactBytes)
+        )
+    }
+}
+
+/// Performs SQLite snapshot (Online Backup API), v3 payload deduplication, ZIP packaging, and atomic write
+/// off the main thread. Opens its own temporary C handles and never modifies the live database.
+nonisolated enum KMBackupSnapshotBuilder {
+    static func export(sourceDatabaseURL: URL, outputURL: URL, exportedAt: Date) throws {
+        let tempDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+        let snapshotURL = tempDirectory.appendingPathComponent("snapshot.sqlite")
+        try copyDatabase(sourceURL: sourceDatabaseURL, destinationURL: snapshotURL)
+        let artifacts = try extractAndStripArtifacts(at: snapshotURL)
+        let snapshotData = try Data(contentsOf: snapshotURL, options: [.mappedIfSafe])
+        let archive = try KMNativeBackup.package(database: snapshotData, artifacts: artifacts, exportedAt: exportedAt)
+        try archive.write(to: outputURL, options: .atomic)
+    }
+
+    static func stripArtifactsInPlace(at snapshotURL: URL) throws -> [(String, Data)] {
+        try extractAndStripArtifacts(at: snapshotURL)
+    }
+
+    /// Uses SQLite's Online Backup API so the source connection stays strictly read-only (`query_only=ON`).
+    /// (`VACUUM INTO` fails with SQLITE_READONLY when `query_only=ON`.)
+    private static func copyDatabase(sourceURL: URL, destinationURL: URL) throws {
+        var sourceHandle: OpaquePointer?
+        let sourceFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(KMSQLite.openPath(sourceURL), &sourceHandle, sourceFlags, nil) == SQLITE_OK, let sourceHandle else {
+            if let sourceHandle { sqlite3_close(sourceHandle) }
+            throw KMDataError.invalidData("端末DBを開けません。保存済みデータは削除しないでください。")
+        }
+        defer { sqlite3_close(sourceHandle) }
+        sqlite3_busy_timeout(sourceHandle, 3000)
+        sqlite3_limit(sourceHandle, SQLITE_LIMIT_LENGTH, 258 * 1024 * 1024)
+        try execSimple(sourceHandle, "PRAGMA trusted_schema=OFF")
+        try execSimple(sourceHandle, "PRAGMA query_only=ON")
+
+        var destHandle: OpaquePointer?
+        let destFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(KMSQLite.openPath(destinationURL), &destHandle, destFlags, nil) == SQLITE_OK, let destHandle else {
+            if let destHandle { sqlite3_close(destHandle) }
+            throw KMDataError.invalidData("バックアップ用の複製に失敗しました。")
+        }
+        defer { sqlite3_close(destHandle) }
+        sqlite3_busy_timeout(destHandle, 3000)
+        sqlite3_limit(destHandle, SQLITE_LIMIT_LENGTH, 258 * 1024 * 1024)
+        try execSimple(destHandle, "PRAGMA trusted_schema=OFF")
+
+        guard let backup = sqlite3_backup_init(destHandle, "main", sourceHandle, "main") else {
+            throw KMDataError.invalidData("バックアップ用の複製に失敗しました。")
+        }
+        let stepCode = sqlite3_backup_step(backup, -1)
+        let finishCode = sqlite3_backup_finish(backup)
+        guard stepCode == SQLITE_DONE, finishCode == SQLITE_OK else {
+            throw KMDataError.invalidData("バックアップ用の複製に失敗しました。")
+        }
+    }
+
+    private static func extractAndStripArtifacts(at snapshotURL: URL) throws -> [(String, Data)] {
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(KMSQLite.openPath(snapshotURL), &handle, flags, nil) == SQLITE_OK, let handle else {
+            if let handle { sqlite3_close(handle) }
+            throw KMDataError.invalidData("バックアップ用の複製を開けません。")
+        }
+        defer { sqlite3_close(handle) }
+        sqlite3_busy_timeout(handle, 3000)
+        sqlite3_limit(handle, SQLITE_LIMIT_LENGTH, 258 * 1024 * 1024)
+        try execSimple(handle, "PRAGMA trusted_schema=OFF")
+
+        var artifacts: [(String, Data)] = []
+        do {
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, "SELECT id,payload FROM artifacts ORDER BY id", -1, &statement, nil) == SQLITE_OK,
+                  let statement else {
+                throw KMDataError.invalidData("バックアップ用の原本読み込みに失敗しました。")
+            }
+            defer { sqlite3_finalize(statement) }
+            while true {
+                let code = sqlite3_step(statement)
+                if code == SQLITE_DONE { break }
+                guard code == SQLITE_ROW,
+                      let idPtr = sqlite3_column_text(statement, 0),
+                      let id = String(bytes: UnsafeBufferPointer(start: idPtr, count: Int(sqlite3_column_bytes(statement, 0))), encoding: .utf8),
+                      !id.isEmpty,
+                      sqlite3_column_type(statement, 1) == SQLITE_BLOB else {
+                    throw KMDataError.invalidData("端末DBの原本が不正です。")
+                }
+                let count = Int(sqlite3_column_bytes(statement, 1))
+                let data = sqlite3_column_blob(statement, 1).map { Data(bytes: $0, count: count) } ?? Data()
+                artifacts.append((id, data))
+            }
+        }
+        // Strip duplicate payloads from the temporary snapshot only; keep id and metadata intact.
+        try execSimple(handle, "UPDATE artifacts SET payload = X''")
+        try execSimple(handle, "VACUUM")
+        return artifacts
+    }
+
+    private static func execSimple(_ handle: OpaquePointer, _ sql: String) throws {
+        guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else {
+            throw KMDataError.invalidData("バックアップ処理に失敗しました。")
+        }
     }
 }
 

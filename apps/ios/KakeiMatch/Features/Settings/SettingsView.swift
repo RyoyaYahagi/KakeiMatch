@@ -226,7 +226,7 @@ struct SettingsView: View {
                 }
 
                 if section.rows.contains(where: { $0.destination == .backup }),
-                   KMSettingsPresentation.shouldRemindBackup(lastExportAt: model.settings.lastExportAt, now: Date()) {
+                   KMSettingsPresentation.shouldRemindBackup(lastExportAt: model.settings.lastBackupSavedAt, now: Date()) {
                     Text(KMSettingsPresentation.backupReminder)
                         .font(KMTypography.body(14))
                         .foregroundStyle(KMColor.warning)

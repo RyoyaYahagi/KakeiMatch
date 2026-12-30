@@ -8,6 +8,9 @@ enum KMThemePreference: String, Codable, CaseIterable, Sendable { case system, l
 struct KMAppSettings: Codable, Equatable, Sendable {
     var theme: KMThemePreference = .system
     var lastExportAt: Date? = nil
+    /// Timestamp when the share/save sheet reported completion (not guaranteed durable storage).
+    /// Separate from `lastExportAt` (generation time) so cancelling share never suppresses the reminder.
+    var lastBackupSavedAt: Date? = nil
     /// On (the default) limits automatic matches to pairs whose payment sources agree. Off keeps the legacy behavior.
     var requireSamePaymentSourceForAutoMatch = true
     /// Marks whether this household has already applied the one-time default migration to `true`.
@@ -28,6 +31,7 @@ extension KMAppSettings {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         theme = try container.decode(KMThemePreference.self, forKey: .theme)
         lastExportAt = try container.decodeIfPresent(Date.self, forKey: .lastExportAt)
+        lastBackupSavedAt = try container.decodeIfPresent(Date.self, forKey: .lastBackupSavedAt)
         let migrated = try container.decodeIfPresent(Bool.self, forKey: .requireSamePaymentSourceForAutoMatchDefaultMigrated) ?? false
         if migrated {
             requireSamePaymentSourceForAutoMatch = try container.decodeIfPresent(Bool.self, forKey: .requireSamePaymentSourceForAutoMatch) ?? true

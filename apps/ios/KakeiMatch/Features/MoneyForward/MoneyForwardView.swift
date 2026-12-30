@@ -341,7 +341,7 @@ struct KMMoneyForwardView: View {
             }
             if tag == "unresolved" {
                 Button("AIで候補を確認") {
-                    KMNativeAIConsent.shared.request { model.startCategorySuggestion(for: group.key) }
+                    KMNativeAIConsent.shared.request(purpose: .moneyForward) { model.startCategorySuggestion(for: group.key) }
                 }
                     .buttonStyle(KMButtonStyle(role: .text))
                     .frame(minHeight: KMLayout.minimumHit, alignment: .leading)

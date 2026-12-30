@@ -170,34 +170,44 @@ import Foundation
             } catch { try cleanup(target, after: error) }
         }
     }
-    /// Creates a complete native-only backup in a temporary .kmib file and returns its URL.
-    /// Export time means generation completed; the caller still owns saving/sharing the file.
+    /// Creates a complete native-only v3 backup (deduplicated originals) off the main thread.
+    /// Records `lastExportAt` (generation time); `lastBackupSavedAt` is updated only when share completes.
     func exportNativeBackup() async throws -> URL {
         try await serialized {
-            // Export records the export time in SQLite, so the cached settings are superseded.
+            // Export records the generation time in SQLite, so the cached settings are superseded.
             defer { discardCache() }
             let profileId = try profile().current
+            let sourceDatabaseURL = profileDirectory(profileId).appendingPathComponent("household.sqlite")
+            guard FileManager.default.fileExists(atPath: sourceDatabaseURL.path) else {
+                throw KMDataError.notFound("有効な家計簿がありません。保存済みデータを削除しないでください。")
+            }
             let timestamp = Date()
-            let tempDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: false)
-            defer { try? FileManager.default.removeItem(at: tempDirectory) }
-            let snapshotURL = tempDirectory.appendingPathComponent("snapshot.sqlite")
-            try database(profileId: profileId).snapshot(to: snapshotURL)
-            let snapshot = try Data(contentsOf: snapshotURL, options: [.mappedIfSafe])
-            let artifacts = try KMStoreDatabase(url: snapshotURL).artifacts()
-            let archive = try KMNativeBackup.package(database: snapshot, artifacts: artifacts, exportedAt: timestamp)
             let output = FileManager.default.temporaryDirectory.appendingPathComponent("KakeiMatch-\(UUID().uuidString).kmib")
-            try archive.write(to: output, options: .atomic)
+            try await Task.detached(priority: .userInitiated) {
+                try KMBackupSnapshotBuilder.export(sourceDatabaseURL: sourceDatabaseURL, outputURL: output, exportedAt: timestamp)
+            }.value
             do {
                 let db = try database(profileId: profileId)
                 let current = try db.load()
                 current.settingsValue.lastExportAt = timestamp
                 try db.save(current, ifActive: { try self.profile().current == profileId })
             } catch {
-                try FileManager.default.removeItem(at: output)
+                try? FileManager.default.removeItem(at: output)
                 throw error
             }
             return output
+        }
+    }
+
+    func backupSizeEstimate() async -> KMBackupSizeEstimate? {
+        do {
+            return try await serialized {
+                let profileId = try profile().current
+                let dbURL = profileDirectory(profileId).appendingPathComponent("household.sqlite")
+                return try activeDatabase(profileId: profileId).backupSizeEstimate(databaseURL: dbURL)
+            }
+        } catch {
+            return nil
         }
     }
 
@@ -208,8 +218,14 @@ import Foundation
             let databaseURL = target.appendingPathComponent("household.sqlite")
             try backup.database.write(to: databaseURL, options: [.atomic])
             let incoming = try KMStoreDatabase(url: databaseURL)
+            let preservedArtifacts: [KMBackupArtifact]
+            if backup.formatVersion == KMNativeBackup.formatVersion {
+                // v3 stores each original payload once in artifacts/<hex>; rehydrate into the new DB before loading.
+                preservedArtifacts = try incoming.rehydrateArtifacts(from: backup.artifacts)
+            } else {
+                preservedArtifacts = try incoming.backupArtifacts()
+            }
             let imported = try incoming.load()
-            let preservedArtifacts = try incoming.backupArtifacts()
             let currentStore = try database().load()
             imported.settingsValue.theme = currentStore.settingsValue.theme
             imported.settingsValue.receiptMaskingEnabled = currentStore.settingsValue.receiptMaskingEnabled
@@ -226,7 +242,7 @@ import Foundation
             )
             for (path, bytes) in backup.artifacts {
                 guard let encoded = path.split(separator: "/").last,
-                      let artifactId = Self.decodeArtifactPath(String(encoded)), expected[artifactId] == bytes else {
+                      let artifactId = KMNativeBackup.decodeArtifactPath(String(encoded)), expected[artifactId] == bytes else {
                     throw KMDataError.invalidData("バックアップ内の原本とSQLiteの原本を照合できません。")
                 }
             }
@@ -235,17 +251,6 @@ import Foundation
             guard try fingerprint(imported) == fingerprint(verified) else { throw KMDataError.invalidData("復元した記録の読み戻しに失敗しました。") }
             try publish(ProfilePointer(current: id, previous: old.current, older: Self.olderAfterRestore(from: old)))
         } catch { try cleanup(target, after: error) }
-    }
-    private static func decodeArtifactPath(_ component: String) -> String? {
-        guard component.count.isMultiple(of: 2) else { return nil }
-        var bytes: [UInt8] = []
-        var index = component.startIndex
-        while index < component.endIndex {
-            let next = component.index(index, offsetBy: 2)
-            guard let byte = UInt8(component[index..<next], radix: 16) else { return nil }
-            bytes.append(byte); index = next
-        }
-        return String(data: Data(bytes), encoding: .utf8)
     }
     /// Profile switches take the same turn as repository operations, so no scene can write
     /// through a connection opened before the pointer moves.
@@ -259,17 +264,66 @@ import Foundation
                               next: ProfilePointer(current: previous, previous: value.current, older: value.older))
         }
     }
-    /// Brings back the newest household that is older than `previous`. The households rotate instead of being
-    /// dropped: the one being left becomes `previous` and the old `previous` joins the front of `older`,
-    /// so repeating this (or `returnToPreviousProfile`) visits every retained household without deleting any.
+    /// Brings back the newest household that is older than `previous`. The previous household moves to the
+    /// end of `older` (instead of the front), so repeating this performs a single cycle visiting every
+    /// retained household regardless of how many generations exist.
     func returnToOlderProfile() async throws {
         try await serialized {
             defer { discardCache() }
             let value = try profile()
             guard let target = value.older?.first else { throw KMDataError.notFound("さらに前の家計簿がありません。") }
-            let rest: [UUID] = (value.previous.map { [$0] } ?? []) + Array((value.older ?? []).dropFirst())
+            let rest: [UUID] = Array((value.older ?? []).dropFirst()) + (value.previous.map { [$0] } ?? [])
             try switchProfile(to: target, from: value,
                               next: ProfilePointer(current: target, previous: value.current, older: rest.isEmpty ? nil : rest))
+        }
+    }
+    /// Lists every retained household generation (current, previous, and older) with its timestamp and counts
+    /// so the user can pick the exact snapshot to restore instead of cycling blindly.
+    func backupGenerations() async -> [KMBackupGenerationSummary] {
+        do {
+            return try await serialized {
+                let value = try profile()
+                var entries: [(UUID, KMBackupGenerationSummary.Role)] = [(value.current, .current)]
+                if let previous = value.previous { entries.append((previous, .previous)) }
+                for id in value.older ?? [] { entries.append((id, .older)) }
+                var seen = Set<UUID>()
+                var result: [KMBackupGenerationSummary] = []
+                for (id, role) in entries where seen.insert(id).inserted {
+                    let dbURL = profileDirectory(id).appendingPathComponent("household.sqlite")
+                    guard FileManager.default.fileExists(atPath: dbURL.path) else { continue }
+                    let mtime = (try? dbURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                    let store: KMInMemoryStore
+                    if id == cachedProfileId, let cachedStore {
+                        store = cachedStore
+                    } else if let db = try? KMStoreDatabase(url: dbURL), let loaded = try? db.load() {
+                        store = loaded
+                    } else {
+                        result.append(KMBackupGenerationSummary(id: id, role: role, lastUpdatedAt: mtime, transactionCount: 0, receiptCount: 0))
+                        continue
+                    }
+                    let records = store.transactionValues.filter { $0.kind != .transfer || $0.amountYen < 0 }
+                    let receiptCount = store.receiptValues.count
+                    result.append(KMBackupGenerationSummary(id: id, role: role, lastUpdatedAt: mtime, transactionCount: records.count, receiptCount: receiptCount))
+                }
+                return result
+            }
+        } catch {
+            return []
+        }
+    }
+    /// Switches directly to a retained household generation by ID without dropping or overwriting any other generation.
+    func switchToProfile(id target: UUID) async throws {
+        try await serialized {
+            defer { discardCache() }
+            let value = try profile()
+            guard target != value.current else { return }
+            let retained = (value.previous.map { [$0] } ?? []) + (value.older ?? [])
+            guard retained.contains(target) else {
+                throw KMDataError.notFound("指定した家計簿が見つかりません。")
+            }
+            let remaining = retained.filter { $0 != target }
+            try switchProfile(to: target, from: value,
+                              next: ProfilePointer(current: target, previous: value.current, older: remaining.isEmpty ? nil : remaining))
         }
     }
     /// Moves the pointer to an existing household. Device-local appearance and masking settings follow the user,
@@ -469,6 +523,9 @@ import Foundation
     func statementTransactions() async throws -> [KMStatementTransaction] { try await access { try await $0.statementTransactions() } }
     func importStatement(data: Data, provider: KMStatementProvider, at timestamp: Date) async throws -> KMStatementImportResult {
         try await access(true) { try await $0.importStatement(data: data, provider: provider, at: timestamp) }
+    }
+    func importStatement(data: Data, provider: KMStatementProvider, accountId: String?, at timestamp: Date) async throws -> KMStatementImportResult {
+        try await access(true) { try await $0.importStatement(data: data, provider: provider, accountId: accountId, at: timestamp) }
     }
     func previewMoneyForward(rows: [KMMoneyForwardRow], mappings: KMMoneyForwardMappings, choices: [String: KMMoneyForwardRecordChoice] = [:], at timestamp: Date) async throws -> [KMMoneyForwardPreview] {
         try await access { try await $0.previewMoneyForward(rows: rows, mappings: mappings, choices: choices, at: timestamp) }

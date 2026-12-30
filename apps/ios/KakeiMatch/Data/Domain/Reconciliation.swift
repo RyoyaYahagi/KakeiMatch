@@ -36,6 +36,9 @@ struct KMStatementTransaction: Codable, Equatable, Sendable, Identifiable {
     var paymentMethod: String?
     var sourceFingerprint: String
     var duplicateOrdinal: Int
+    /// Target account chosen at import time when a provider has multiple open cards.
+    /// Optional so statements saved before per-card scoping decode cleanly as `nil`.
+    var accountId: String? = nil
 }
 
 // TS: src/lib/local-backup-format.ts — reconciliationRun schema
