@@ -116,6 +116,7 @@ export const durations = {
   'UXExplorationTests/testU3EditsRegisteredRecordCategory': 36,
   'UXExplorationTests/testU4ReconciliationEmptyAndPopulatedStates': 34,
   'UXExplorationTests/testU5SettingsRowsAndBudgetDiscovery': 24,
+  'UXRevisionFlowTests/testReceiptQuickAccountCanCancelWithoutLeavingDraft': 30, // no measurement yet: default
 };
 // END generated weights
 

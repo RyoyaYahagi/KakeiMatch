@@ -36,6 +36,7 @@ final class KMReceiptModel {
     var loading = true
     var saving = false
     var didSave = false
+    var posting: KMReceiptPosting?
     struct RedactionPreview: Identifiable {
         let id = UUID()
         let data: Data
@@ -835,7 +836,8 @@ final class KMReceiptModel {
             receipt = updated
             guard let pending = try await repositories.receipts.receipt(id: updated.id) else { throw KMDataError.notFound("レシートを再取得できませんでした。") }
             receipt = pending
-            let registered = try await repositories.receipts.registerReceipt(id: updated.id, at: now)
+            let result = try await repositories.receipts.postReceipt(id: updated.id, at: now)
+            let registered = result.receipt
             if registered.image?.retention == .removed {
                 imageData = nil
                 imageIsSaved = false
@@ -845,9 +847,11 @@ final class KMReceiptModel {
             guard let saved = try await repositories.receipts.receipt(id: updated.id), saved.registration.status == .applied else {
                 throw KMDataError.invalidData("登録結果を確認できませんでした。記録一覧を確認してください。")
             }
-            receipt = saved; didSave = true; status = "登録しました。"
+            receipt = saved; status = "登録しました。"
             await saveLearning(receiptId: saved.id, fallback: fallback, repositories: repositories,
                 successMessage: "レシートは登録しましたが、カテゴリの学習を保存できませんでした。")
+            posting = result
+            didSave = true
         } catch {
             KMContactDiagnosticRecorder.shared.recordFailure(error, screen: .records)
             self.error = error.localizedDescription

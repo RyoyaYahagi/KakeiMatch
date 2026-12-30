@@ -24,6 +24,7 @@ struct KMStorageState: Codable, Equatable, Sendable {
     var legacyProfileId: UUID? = nil
     var swiftDataStoreId: UUID? = nil
     var previousSwiftDataStoreId: UUID? = nil
+    var olderSwiftDataStoreIds: [UUID]? = nil
     var verificationPassed: Bool = false
     var cloudKitGate: KMCloudKitGateState = .disabled
     var migratedAt: Date? = nil
@@ -67,6 +68,8 @@ struct KMStorageState: Codable, Equatable, Sendable {
     func switchingSwiftDataStore(to newStoreId: UUID, at timestamp: Date = Date()) -> KMStorageState {
         var next = self
         next.previousSwiftDataStoreId = self.swiftDataStoreId
+        let retained = [previousSwiftDataStoreId].compactMap { $0 } + (olderSwiftDataStoreIds ?? [])
+        next.olderSwiftDataStoreIds = retained.filter { $0 != newStoreId && $0 != swiftDataStoreId }
         next.swiftDataStoreId = newStoreId
         next.updatedAt = timestamp
         return next

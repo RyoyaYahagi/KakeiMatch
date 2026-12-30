@@ -49,6 +49,31 @@ import Foundation
         payeeValues.append(.init(id: UUID().uuidString, name: name, transferAccountId: value.id))
         if amount != 0 { masterWriteState.balanceEntries.append(.init(id: UUID().uuidString, accountId: value.id, date: startingDate, amountYen: amount)) }
     }
+    /// Starting balances and adjustments share the ledger's non-income balance entries.
+    func adjustBalance(account: KMAccount, to target: Int, on date: KMDate, close: Bool) async throws {
+        guard let index = accountValues.firstIndex(where: { $0.id == account.id }),
+              !accountValues[index].closed, accountValues[index].accountType == account.accountType,
+              try accountBalance(id: account.id, through: date) == account.balanceYen else {
+            throw KMDataError.invalidData("支払元が変更されました。最新の残高を確認してください。")
+        }
+        let delta = try KMYen.add(target, -account.balanceYen)
+        let finalBalance = try KMYen.add(accountBalance(id: account.id), delta)
+        guard !close || (target == 0 && finalBalance == 0) else {
+            throw KMDataError.invalidData("将来の記録に残高があります。日付と金額を確認してください。")
+        }
+        if delta != 0 {
+            masterWriteState.balanceEntries.append(.init(id: UUID().uuidString, accountId: account.id, date: date, amountYen: delta, label: "残高の調整"))
+            do {
+                _ = try accountBalance(id: account.id, through: date)
+                _ = try accountBalance(id: account.id)
+            } catch {
+                masterWriteState.balanceEntries.removeLast()
+                throw error
+            }
+        }
+        if close { accountValues[index].closed = true }
+    }
+
     func saveAccount(_ account: KMAccount) async throws {
         let name = try masterName(account.name)
         guard !account.id.isEmpty else { throw KMDataError.invalidData("口座を確認してください。") }

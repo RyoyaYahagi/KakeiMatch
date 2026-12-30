@@ -287,8 +287,11 @@ import Foundation
         return (row, resolved)
     }
     func registerReceipt(id: String, at timestamp: Date) async throws -> KMReceipt {
+        try await postReceipt(id: id, at: timestamp).receipt
+    }
+    func postReceipt(id: String, at timestamp: Date) async throws -> KMReceiptPosting {
         guard var receipt = receiptValues.first(where: { $0.id == id }) else { throw KMDataError.notFound("レシートがありません。") }
-        if receipt.registration.status == .applied { return receipt }
+        if receipt.registration.status == .applied { return .init(receipt: receipt, inserted: nil) }
         guard receipt.registration.status != .deleted, let value = receipt.confirmedValue else {
             throw KMDataError.invalidData("登録内容を確認してください。削除済みの支出は元に戻してください。")
         }
@@ -312,7 +315,8 @@ import Foundation
         if row.payeeName == resolved.name { commitPayee(resolved) }
         replace([row]); receiptValues[receiptValues.firstIndex { $0.id == id }!] = receipt
         receiptDraftValues.removeValue(forKey: id)
-        return receipt
+        // A matched import reuses an existing row. Undo must never delete it.
+        return .init(receipt: receipt, inserted: row.id == prepared.0.id ? row : nil)
     }
     func editReceipt(id: String, value: KMConfirmedReceipt, expectedUpdatedAt: Date, at timestamp: Date) async throws -> KMReceipt {
         guard let index = receiptValues.firstIndex(where: { $0.id == id }) else { throw KMDataError.notFound("レシートがありません。") }

@@ -32,6 +32,7 @@ final class KMEntryFormModel {
     var loading = true
     var busy = false
     var didSave = false
+    var posting: KMReceiptPosting?
     var error: String?
     var status: String?
     var sheetError: String?
@@ -97,7 +98,7 @@ final class KMEntryFormModel {
             self.categories = KMEntryPresentation.sortedCategories(categories.filter { $0.isIncome == kind.categoryIsIncome })
             self.accounts = KMEntryPresentation.orderedAccounts(accounts, for: kind)
             self.date = initialValues?.date.rawValue ?? today.rawValue
-            self.amount = initialValues.map { String($0.amountYen) } ?? ""
+            self.amount = initialValues.map { $0.amountYen == 0 ? "" : String($0.amountYen) } ?? ""
             self.payee = initialValues?.payee ?? ""
             self.lastUsedCategoryId = KMEntryPresentation.lastUsedCategory(kind: kind, recent: recent,
                 availableIds: Set(self.categories.map(\.id)))
@@ -209,7 +210,6 @@ final class KMEntryFormModel {
                     destinationAccountId: entry.destinationAccountId!, memo: entry.memo,
                     importedId: "kakeimatch:transfer:\(UUID().uuidString)"), id: nil)
             }
-            didSave = true
             status = "登録しました。"
 
             if let scheduleInput {
@@ -226,6 +226,7 @@ final class KMEntryFormModel {
                     status = "登録しました。定期登録は作れませんでした（\(error.localizedDescription)）。設定の「定期登録」から作ってください。"
                 }
             }
+            didSave = true
         } catch {
             self.error = error.localizedDescription
         }
@@ -247,6 +248,6 @@ final class KMEntryFormModel {
                 attemptedAt: nil, flowId: nil, categoryRules: nil), confirmedValue: value,
             registration: .init(status: .pending, actualTransactionId: nil, lastError: nil))
         try await repositories.receipts.saveReceipt(receipt)
-        _ = try await repositories.receipts.registerReceipt(id: receiptId, at: timestamp)
+        posting = try await repositories.receipts.postReceipt(id: receiptId, at: timestamp)
     }
 }

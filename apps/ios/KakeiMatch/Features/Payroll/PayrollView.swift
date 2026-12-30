@@ -4,6 +4,8 @@ import SwiftUI
 struct PayrollView: View {
     var onCancel: () -> Void = {}
     var onSaved: () -> Void = {}
+    var onPosted: ((KMTransaction?) -> Void)?
+    @State private var addingAccount = false
     @Environment(\.repositories) private var repositories
     @Environment(\.unsavedWork) private var unsavedWork
     @State private var model = KMPayrollModel()
@@ -17,7 +19,7 @@ struct PayrollView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: KMSpacing.space3) {
-                    Text("給与明細から入力")
+                    Text(model.comparing ? "写真と見比べてください" : model.hasPhoto ? "見せたくない所を隠す" : model.manual ? "給与を入力" : "給与明細から入力")
                         .font(KMTypography.body(22, weight: .bold)).foregroundStyle(KMColor.text)
                         .accessibilityAddTraits(.isHeader)
                     Text("写真は保存しません。氏名・社員番号・マイナンバー・住所・生年月日・口座番号・支店番号・QRコードを隠してから読み取ります。")
@@ -25,23 +27,15 @@ struct PayrollView: View {
                     if model.loading {
                         ProgressView("給与明細を読み込んでいます。")
                     } else {
-                        photoControls
                         if model.hasPhoto {
-                          if let image = model.previewImage {
-                            maskingPreview(image)
-                            checkbox("不要な個人情報を隠しました。必要な部分をAIへ送信します", isOn: model.reviewed, toggle: { model.reviewed.toggle() }, id: "payroll.maskingConsent")
-                            Button(model.reading ? "読み取り中…" : "AIで読み取る") {
-                                KMNativeAIConsent.shared.request(purpose: .payroll) { model.readImage() }
-                            }
-                                .buttonStyle(KMButtonStyle(role: .secondary))
-                                .disabled(model.reading)
-                                .accessibilityIdentifier("payroll.aiButton")
-                          } else {
-                            ProgressView("写真を開いています。").frame(maxWidth: .infinity)
-                          }
+                            photoStep
+                        } else if !model.showsForm {
+                            photoControls.disabled(photo != nil)
+                        } else if model.manual && !model.hasPendingRecord {
+                            Button("戻る") { model.manual = false }.accessibilityIdentifier("payroll.back")
                         }
-                        feedback
-                        if !model.hasPhoto { form }
+                        if !model.hasPhoto || model.comparing { feedback }
+                        if model.showsForm { form }
                     }
                 }
                 .foregroundStyle(KMColor.text)
@@ -66,20 +60,29 @@ struct PayrollView: View {
         .onChange(of: model.reviewFingerprint) { _, _ in
             if !model.hasPendingRecord && !model.saved && !model.isDraftPreview { model.reviewed = false }
         }
-        .onChange(of: photo) { _, item in
-            Task {
-                do {
-                    guard let item, let data = try await item.loadTransferable(type: Data.self) else { return }
-                    let type = item.supportedContentTypes.first?.preferredMIMEType ?? ""
-                    guard ["image/jpeg", "image/png", "image/webp"].contains(type) else {
-                        model.error = "写真を開けませんでした。JPEG・PNG・WebPを選んでください。"
-                        return
-                    }
-                    model.selectImage(data, contentType: type)
-                } catch {
-                    model.error = "写真を開けませんでした。JPEG・PNG・WebPを選んでください。"
+        .onChange(of: model.saved) { _, saved in
+            if saved { onPosted?(model.savedTransaction) }
+        }
+        .sheet(isPresented: $addingAccount) {
+            KMQuickAccountForm(bankOnly: true) { account in
+                model.accounts.append(account)
+                model.accountId = account.id
+            }
+        }
+        .task(id: photo) {
+            guard let item = photo else { return }
+            defer { if photo == item { photo = nil } }
+            do {
+                let type = item.supportedContentTypes.first?.preferredMIMEType ?? ""
+                guard ["image/jpeg", "image/png", "image/webp"].contains(type),
+                      let data = try await item.loadTransferable(type: Data.self) else {
+                    throw KMAPIError.invalidRequest
                 }
-                photo = nil
+                guard !Task.isCancelled, photo == item else { return }
+                model.selectImage(data, contentType: type)
+            } catch {
+                guard !Task.isCancelled else { return }
+                model.error = "写真を開けませんでした。JPEG・PNG・WebPを選んでください。"
             }
         }
         .fullScreenCover(isPresented: $showsCamera) {
@@ -96,18 +99,58 @@ struct PayrollView: View {
     }
 
     private var photoControls: some View {
-        HStack(spacing: KMSpacing.space4) {
+        VStack(spacing: KMSpacing.space3) {
+            Text("写真は登録すると消えます。").font(KMTypography.note)
             Button("給与明細を撮る") { showsCamera = true }
-                .buttonStyle(KMButtonStyle(role: .text)).accessibilityIdentifier("payroll.cameraButton")
+                .buttonStyle(KMButtonStyle(role: .primary)).accessibilityIdentifier("payroll.cameraButton")
             PhotosPicker(selection: $photo, matching: .images, photoLibrary: .shared()) {
                 Text("写真を選ぶ").font(KMTypography.body(16, weight: .bold)).foregroundStyle(KMColor.primary)
                     .frame(minHeight: KMLayout.minimumHit)
             }
+            .buttonStyle(KMButtonStyle(role: .secondary))
             .accessibilityIdentifier("payroll.photoButton")
+            manualButton
         }
     }
 
-    /// PWA shows every read/registration message in one muted status slot above the form.
+    private var manualButton: some View {
+        Button(model.error == nil ? "写真を使わず入力する" : "手で入力する") {
+            model.chooseAgain(manual: true)
+        }.buttonStyle(KMButtonStyle(role: .text)).accessibilityIdentifier("payroll.manual")
+    }
+
+    @ViewBuilder private var photoStep: some View {
+        if !model.hasPendingRecord {
+            Button(model.comparing ? "隠す所を直す" : "写真を選び直す") {
+                if model.comparing { model.comparing = false; model.reviewed = false }
+                else { model.chooseAgain() }
+            }.disabled(model.reading || model.saving).accessibilityIdentifier("payroll.changePhoto")
+        }
+        if !model.comparing { feedback }
+        if let image = model.previewImage {
+            maskingPreview(image)
+            if model.comparing {
+                Text("この写真は端末の中だけにあり、登録すると消えます。").font(KMTypography.note)
+            } else {
+                HStack {
+                    Button("1つ戻す") { model.changeMasks(Array(model.masks.dropLast())) }
+                        .accessibilityIdentifier("payroll.undoMask")
+                    Button("すべて消す") { model.changeMasks([]) }
+                        .accessibilityIdentifier("payroll.clearMasks")
+                }.buttonStyle(KMButtonStyle(role: .secondary)).disabled(model.masks.isEmpty || !model.canMask)
+                Text(model.masks.isEmpty ? "まだ隠していません。" : "\(model.masks.count)か所を隠しています。")
+                checkbox("不要な個人情報を隠しました。必要な部分をAIへ送信します", isOn: model.reviewed,
+                         toggle: { model.reviewed.toggle() }, id: "payroll.maskingConsent").disabled(!model.canMask)
+                Button(model.reading ? "読み取り中…" : model.error == nil ? "AIで読み取る" : "もう一度読み取る") {
+                    KMNativeAIConsent.shared.request(purpose: .payroll) { model.readImage() }
+                }.buttonStyle(KMButtonStyle(role: .primary))
+                    .disabled(!model.canMask || !model.reviewed || model.firstMaskPoint != nil)
+                    .accessibilityIdentifier("payroll.aiButton")
+                manualButton.disabled(!model.canMask)
+            }
+        } else { ProgressView("写真を開いています。").frame(maxWidth: .infinity) }
+    }
+
     @ViewBuilder private var feedback: some View {
         if let warning = model.warningText {
             Text(warning).font(KMTypography.note).foregroundStyle(KMColor.warning)
@@ -125,14 +168,16 @@ struct PayrollView: View {
 
     private func maskingPreview(_ image: UIImage) -> some View {
         VStack(alignment: .leading, spacing: KMSpacing.space2) {
-            Text("隠す範囲の左上と右下を順にタップしてください。複数箇所を隠せます。")
+            if !model.comparing {
+                Text("氏名・社員番号・住所・口座番号などを、指で囲んでください。")
                 .font(KMTypography.note).foregroundStyle(KMColor.muted).fixedSize(horizontal: false, vertical: true)
+            }
             GeometryReader { geometry in
                 ZStack(alignment: .topLeading) {
                     Image(uiImage: image).resizable().scaledToFit()
                     ForEach(Array(model.masks.enumerated()), id: \.offset) { _, rect in
                         Rectangle().fill(.black)
-                            .frame(width: max(4, rect.width * geometry.size.width), height: max(4, rect.height * geometry.size.height))
+                            .frame(width: max(0.005, rect.width) * geometry.size.width, height: max(0.005, rect.height) * geometry.size.height)
                             .offset(x: rect.minX * geometry.size.width, y: rect.minY * geometry.size.height)
                     }
                     if let point = model.firstMaskPoint {
@@ -142,11 +187,17 @@ struct PayrollView: View {
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .clipped().contentShape(Rectangle())
-                .gesture(SpatialTapGesture().onEnded { value in
-                    model.addMaskPoint(CGPoint(x: min(1, max(0, value.location.x / geometry.size.width)),
-                                               y: min(1, max(0, value.location.y / geometry.size.height))))
+                .highPriorityGesture(DragGesture(minimumDistance: 2).onEnded { value in
+                    guard model.canMask, geometry.size.width > 0, geometry.size.height > 0 else { return }
+                    func normalized(_ p: CGPoint) -> CGPoint {
+                        CGPoint(x: min(1, max(0, p.x / geometry.size.width)), y: min(1, max(0, p.y / geometry.size.height)))
+                    }
+                    model.addMaskPoint(normalized(value.startLocation))
+                    model.addMaskPoint(normalized(value.location))
+                    model.status = nil
                 })
-                .accessibilityLabel("給与明細の写真。隠す範囲の左上と右下を順にタップ")
+                .allowsHitTesting(model.canMask)
+                .accessibilityLabel(model.comparing ? "読み取った給与明細の写真" : "給与明細の写真。隠す範囲を指で囲む")
                 .accessibilityIdentifier("payroll.maskingImage")
             }
             .aspectRatio(image.size, contentMode: .fit)
@@ -160,7 +211,7 @@ struct PayrollView: View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
             fields
                 .disabled(model.hasPendingRecord || model.saved)
-            Text("手取りだけを収入に登録します。控除から支出は作りません。写真と照らし合わせて、違うところを直してください。")
+            Text(model.manual || model.hasPendingRecord ? "手取りだけを収入に登録します。控除から支出は作りません。" : "手取りだけを収入に登録します。控除から支出は作りません。写真と照らし合わせて、違うところを直してください。")
                 .font(KMTypography.body(14)).foregroundStyle(KMColor.muted).fixedSize(horizontal: false, vertical: true)
             checkbox("勤務先・支給日・手取りと内訳を確認しました", isOn: model.reviewed, toggle: { model.reviewed.toggle() }, id: "payroll.reviewed")
                 .disabled(model.hasPendingRecord || model.saved)
@@ -180,7 +231,7 @@ struct PayrollView: View {
                     }
                 }
                 .buttonStyle(KMButtonStyle(role: .primary))
-                .disabled(model.saving || model.loading || model.reading || model.hasPhoto || !model.reviewed)
+                .disabled(model.saving || model.loading || model.reading || !model.reviewed)
                 .accessibilityIdentifier("payroll.saveButton")
             }
         }
@@ -205,6 +256,8 @@ struct PayrollView: View {
             KMInputRow(label: "手取り（円）", value: $model.netPay, identifier: "payroll.netPayYen", hint: "必須", isAmount: true)
             pickerRow("カテゴリ", selection: $model.categoryId, choices: model.categories.map { ($0.id, $0.name) }, prompt: "選択してください", id: "payroll.category")
             pickerRow("入金先", selection: $model.accountId, choices: model.accounts.map { ($0.id, $0.name) }, prompt: "銀行口座を選んでください", id: "payroll.account")
+            Button("＋ 入金先を追加") { addingAccount = true }
+                .frame(minHeight: KMLayout.minimumHit).accessibilityIdentifier("payroll.addAccount")
 
             DisclosureGroup("内訳", isExpanded: $showsDetails) {
                 VStack(spacing: 0) {

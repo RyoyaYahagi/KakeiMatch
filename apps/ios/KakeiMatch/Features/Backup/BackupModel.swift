@@ -134,6 +134,7 @@ final class KMBackupModel {
         }
         isWorking = true
         importStatus = nil
+        previousStatus = nil
         restoreSummary = nil
         defer { isWorking = false }
         let scoped = url.startAccessingSecurityScopedResource()
@@ -226,6 +227,8 @@ final class KMBackupModel {
         defer { isWorking = false }
         do {
             try await store.switchToProfile(id: id)
+            importStatus = nil
+            restoreSummary = nil
             let settings = try? await repositories.settings.settings()
             lastExportAt = settings?.lastExportAt
             lastBackupSavedAt = settings?.lastBackupSavedAt
