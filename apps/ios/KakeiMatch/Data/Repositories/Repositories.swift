@@ -67,8 +67,15 @@ extension ReceiptRepository {
     func accounts(includeClosed: Bool) async throws -> [KMAccount]
     func accounts(asOf date: KMDate, includeClosed: Bool) async throws -> [KMAccount]
     func createAccount(_ account: KMAccount, startingBalanceYen: Int, startingDate: KMDate) async throws
+    func adjustBalance(account: KMAccount, to target: Int, on date: KMDate, close: Bool) async throws
     func saveAccount(_ account: KMAccount) async throws
     func deleteAccount(id: String) async throws
+}
+
+extension AccountRepository {
+    func adjustBalance(account: KMAccount, to target: Int, on date: KMDate, close: Bool) async throws {
+        throw KMDataError.invalidData("この保存先では残高を変更できません。")
+    }
 }
 
 @MainActor protocol CategoryRepository {
@@ -86,7 +93,13 @@ extension ReceiptRepository {
     func payees() async throws -> [KMPayee]
 }
 
+struct KMReceiptPosting: Sendable {
+    let receipt: KMReceipt
+    let inserted: KMTransaction?
+}
+
 @MainActor protocol ReceiptRepository {
+    func postReceipt(id: String, at timestamp: Date) async throws -> KMReceiptPosting
     func receipts() async throws -> [KMReceipt]
     func receipt(id: String) async throws -> KMReceipt?
     /// Draft/confirmed snapshot storage only; this does not extract, classify or post to the ledger.
@@ -109,6 +122,9 @@ extension ReceiptRepository {
 }
 
 @MainActor extension ReceiptRepository {
+    func postReceipt(id: String, at timestamp: Date) async throws -> KMReceiptPosting {
+        KMReceiptPosting(receipt: try await registerReceipt(id: id, at: timestamp), inserted: nil)
+    }
     func saveReceiptImage(data: Data, contentType: String, at timestamp: Date) async throws -> KMReceipt {
         try await saveReceiptImage(data: data, contentType: contentType, replacingReceiptId: nil, at: timestamp)
     }

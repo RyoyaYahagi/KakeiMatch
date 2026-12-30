@@ -438,6 +438,9 @@ import Foundation
     func undoTransactionDeletion(id: String, at timestamp: Date) async throws {
         try await access(true) { try await $0.undoTransactionDeletion(id: id, at: timestamp) }
     }
+    func postReceipt(id: String, at timestamp: Date) async throws -> KMReceiptPosting {
+        try await access(true) { try await $0.postReceipt(id: id, at: timestamp) }
+    }
     func registerReceipt(id: String, at timestamp: Date) async throws -> KMReceipt {
         try await access(true) { try await $0.registerReceipt(id: id, at: timestamp) }
     }
@@ -460,6 +463,9 @@ import Foundation
         try await access(true) { try await $0.createAccount(account, startingBalanceYen: startingBalanceYen, startingDate: startingDate) }
     }
     func accounts(includeClosed: Bool = true) async throws -> [KMAccount] { try await access { try await $0.accounts(includeClosed: includeClosed) } }
+    func adjustBalance(account: KMAccount, to target: Int, on date: KMDate, close: Bool) async throws {
+        try await access(true) { try await $0.adjustBalance(account: account, to: target, on: date, close: close) }
+    }
     func saveAccount(_ account: KMAccount) async throws { try await access(true) { try await $0.saveAccount(account) } }
     func deleteAccount(id: String) async throws { try await access(true) { try await $0.deleteAccount(id: id) } }
     func categories(includeHidden: Bool = true) async throws -> [KMCategory] { try await access { try await $0.categories(includeHidden: includeHidden) } }

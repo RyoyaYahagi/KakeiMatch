@@ -18,6 +18,28 @@ final class KMPayrollModel {
     var categories: [KMCategory] = []
     var accounts: [KMAccount] = []
     var imageData: Data?
+    var comparing = false
+    var manual = false
+    var savedTransaction: KMTransaction?
+    var showsForm: Bool { comparing || manual || hasPendingRecord || isDraftPreview }
+    var canMask: Bool { !reading && !needsGuestStart && !comparing && !saving }
+
+    func changeMasks(_ newMasks: [CGRect]) {
+        guard canMask else { return }
+        masks = newMasks
+        firstMaskPoint = nil
+        reviewed = false
+        status = nil
+    }
+
+    func chooseAgain(manual: Bool = false) {
+        guard !reading, !saving, !hasPendingRecord else { return }
+        discardPhoto()
+        self.manual = manual
+        reviewed = false
+        error = nil
+        status = nil
+    }
     var contentType = ""
     var masks: [CGRect] = []
     var firstMaskPoint: CGPoint?
@@ -134,6 +156,9 @@ final class KMPayrollModel {
     }
 
     func selectImage(_ data: Data, contentType: String) {
+        guard !reading, !saving, !hasPendingRecord else { return }
+        manual = false
+        comparing = false
         imageData = data
         self.contentType = contentType
         masks = []
@@ -171,6 +196,8 @@ final class KMPayrollModel {
     }
 
     func addMaskPoint(_ point: CGPoint) {
+        guard canMask else { return }
+        reviewed = false
         guard firstMaskPoint == nil else {
             let first = firstMaskPoint!
             masks.append(CGRect(x: min(first.x, point.x), y: min(first.y, point.y),
@@ -191,11 +218,11 @@ final class KMPayrollModel {
     @ObservationIgnored private var heldMasked: KMMaskedPayrollImage?
     @ObservationIgnored private var startingGuest = false
 
-    private static let discardNote = "写真は破棄しました。写真を選び直すか、手で入力してください。"
+    private static let retryNote = "送信用の写真は破棄しました。元の写真と隠した所はこの画面に残っています。"
 
     @discardableResult
     func readImage() -> Task<Void, Never>? {
-        guard !reading, let imageData else { return nil }
+        guard canMask, let imageData else { return nil }
         guard reviewed, firstMaskPoint == nil else {
             error = "隠す範囲を確定し、個人情報を隠したことを確認してください。"
             return nil
@@ -216,24 +243,22 @@ final class KMPayrollModel {
                 await send(masked)
             } catch {
                 reading = false
-                discardPhoto()
                 guard !Task.isCancelled else { return }
-                self.error = "写真を読み込めませんでした。\(Self.discardNote)"
+                self.error = "写真を読み込めませんでした。写真と隠した所は残っています。"
                 status = nil
             }
         }
         return readTask
     }
 
-    /// Every end of a reading drops the photo; only the guest-check dialog keeps the masked copy, and only in memory.
     private func discardPhoto() {
+        comparing = false
         imageData = nil; previewImage = nil; masks = []; firstMaskPoint = nil
         photoGeneration += 1
     }
 
     private func send(_ masked: KMMaskedPayrollImage) async {
-        var holding = false
-        defer { reading = false; if !holding { discardPhoto() } }
+        defer { reading = false }
         do {
             let client = try workerClient()
             let result = try await client.readPayroll(image: masked, flowID: UUID())
@@ -241,21 +266,21 @@ final class KMPayrollModel {
             guard result.extraction.documentKind == .paySlip else { throw KMAPIError.invalidResponse }
             populate(result.extraction, model: result.model, promptVersion: result.promptVersion)
             pendingRecord = nil
+            comparing = true
             reviewed = false
         } catch let failure as KMAPIError where KMAIFailureMessage.needsGuestStart(failure) {
             guard !Task.isCancelled else { return }
-            holding = true
             heldMasked = masked
             needsGuestStart = true
             status = nil
         } catch let failure as KMAPIError {
             guard !Task.isCancelled else { return }
             let guest = await api?.isGuest() ?? false
-            error = "\(KMAIFailureMessage.message(failure, isGuest: guest)) \(Self.discardNote)"
+            error = "\(KMAIFailureMessage.message(failure, isGuest: guest)) \(Self.retryNote)"
             status = nil
         } catch {
             guard !Task.isCancelled else { return }
-            self.error = "給与明細を読み取れませんでした。\(Self.discardNote)"
+            self.error = "給与明細を読み取れませんでした。\(Self.retryNote)"
             status = nil
         }
     }
@@ -278,21 +303,22 @@ final class KMPayrollModel {
             await task.value
         } catch let failure as KMAPIError {
             guard needsGuestStart else { return }
-            needsGuestStart = false; heldMasked = nil; discardPhoto()
-            error = "\(KMAIFailureMessage.message(failure)) \(Self.discardNote)"
+            needsGuestStart = false; heldMasked = nil
+            error = "\(KMAIFailureMessage.message(failure)) \(Self.retryNote)"
             status = nil
         } catch {
             guard needsGuestStart else { return }
-            needsGuestStart = false; heldMasked = nil; discardPhoto()
-            self.error = "AI機能を準備できませんでした。家計簿の利用は続けられます。\(Self.discardNote)"
+            needsGuestStart = false; heldMasked = nil
+            self.error = "AI機能を準備できませんでした。家計簿の利用は続けられます。\(Self.retryNote)"
             status = nil
         }
     }
 
-    /// "やめる": the photo is dropped, like every other end of a reading.
     func cancelGuestStart() {
-        needsGuestStart = false; heldMasked = nil; discardPhoto()
-        status = Self.discardNote
+        needsGuestStart = false; heldMasked = nil
+        discardPhoto()
+        reviewed = false
+        status = "写真を破棄しました。"
     }
 
     private func workerClient() throws -> KMWorkerAPI {
@@ -356,6 +382,8 @@ final class KMPayrollModel {
                 throw KMDataError.invalidData("給与の登録結果を読み戻せませんでした。")
             }
             pendingRecord = applied
+            savedTransaction = previousPending == nil ? transaction : nil
+            discardPhoto()
             saved = true
             status = "登録しました。"
         } catch {
@@ -377,10 +405,7 @@ final class KMPayrollModel {
         readTask?.cancel()
         readTask = nil
         needsGuestStart = false; heldMasked = nil; reading = false
-        photoGeneration += 1; previewImage = nil
-        imageData = nil
-        masks = []
-        firstMaskPoint = nil
+        discardPhoto()
     }
 
     private func hasDuplicate(_ value: KMPayrollRecord.Confirmed, ownID: String, repositories: KMRepositories) async throws -> Bool {

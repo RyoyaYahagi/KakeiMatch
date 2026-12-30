@@ -45,13 +45,26 @@ final class KMMasterManagementModel {
         catch let caught { message = nil; error = "カテゴリを削除できませんでした。\(caught.localizedDescription)" }
     }
 
-    func saveAccount(_ value: KMAccount, isNew: Bool) async {
+    func saveAccount(_ value: KMAccount, isNew: Bool, startingBalance: Int = 0) async {
         guard let repositories else { return }
         do {
-            if isNew { try await repositories.accounts.createAccount(value, startingBalanceYen: 0, startingDate: KMDate(instant: repositories.currentDate)) }
+            if isNew { try await repositories.accounts.createAccount(value, startingBalanceYen: startingBalance, startingDate: KMDate(instant: repositories.currentDate)) }
             else { try await repositories.accounts.saveAccount(value) }
             try await reload(); message = "支払元を保存しました。"
         } catch let caught { message = nil; error = "支払元を保存できませんでした。\(caught.localizedDescription)" }
+    }
+
+    func adjust(_ account: KMAccount, to amount: Int, close: Bool) async {
+        guard let repositories else { return }
+        do {
+            try await repositories.accounts.adjustBalance(account: account, to: amount,
+                on: KMDate(instant: repositories.currentDate), close: close)
+            try await reload()
+            message = close ? "利用を終えました。" : "残高を合わせました。"
+        } catch {
+            message = nil
+            self.error = error.localizedDescription
+        }
     }
 
     func deleteAccount(_ value: KMAccount) async {
@@ -105,6 +118,9 @@ struct KMMasterManagementView: View {
     @State private var ruleToDelete: KMCategoryLearningRule?
     @State private var categoryName = ""
     @State private var categoryIncome = false
+    @State private var startingBalance = ""
+    @State private var adjusting: KMAccount?
+    @State private var ending: KMAccount?
     @State private var accountName = ""
     @State private var accountType: KMAccountType = .other
     @State private var statementProvider: KMStatementProvider?
@@ -124,6 +140,22 @@ struct KMMasterManagementView: View {
         masterScreen
         .task { await model.load(repositories) }
         .safeAreaInset(edge: .bottom, spacing: 0) { pinnedActions }
+        .sheet(item: $adjusting) { account in
+            KMBalanceForm(account: account) { target in
+                adjust(account, to: target, close: false)
+            }
+        }
+        .alert(ending.map { $0.balanceYen == 0 ? "利用を終えますか？" : "残高が\($0.displayBalanceText)あります" } ?? "",
+               isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }), presenting: ending) { account in
+            Button(account.balanceYen == 0 ? "利用を終える" : "残高を0円にして終える") {
+                adjust(account, to: 0, close: true)
+            }
+            if account.balanceYen != 0 { Button("残高を合わせ直す") { adjusting = account } }
+            Button("やめる", role: .cancel) {}
+        } message: { account in
+            Text(account.balanceYen == 0 ? "新しい記録では選べなくなります。過去の記録は残り、いつでも再開できます。" :
+                "過去の記録は残ります。差額は「残高の調整」として残り、収支の合計には入りません。")
+        }
         .onChange(of: page) { _, _ in model.message = nil }
         .onChange(of: accountType) { _, value in if value == .cash { statementProvider = nil }; applyProviderDefault() }
         .onChange(of: accountName) { _, _ in applyProviderDefault() }
@@ -319,11 +351,11 @@ struct KMMasterManagementView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.name).font(KMTypography.text).foregroundStyle(KMColor.text)
-                    Text([account.statementProvider?.label ?? account.accountType.label, account.closed ? "利用終了" : ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text([account.statementProvider?.label ?? "", account.closed ? "利用終了" : account.balanceHint].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(KMTypography.note).foregroundStyle(KMColor.muted)
                 }
                 Spacer()
-                Text(KMMasterPresentation.accountBalanceLabel(type: account.accountType, balanceYen: account.balanceYen))
+                Text(account.displayBalanceText)
                     .font(KMTypography.body(14, weight: .medium)).foregroundStyle(KMColor.text).monospacedDigit()
             }
             .frame(minHeight: 56).overlay(alignment: .bottom) { Rectangle().fill(KMColor.border).frame(height: 1) }
@@ -331,16 +363,29 @@ struct KMMasterManagementView: View {
         .buttonStyle(.plain).accessibilityIdentifier("masters.account.row.\(account.id)")
     }
 
+    private func adjust(_ account: KMAccount, to target: Int, close: Bool) {
+        Task {
+            await model.adjust(account, to: target, close: close)
+            if selectedAccount?.id == account.id { selectedAccount = model.accounts.first { $0.id == account.id } }
+        }
+    }
+
     private func accountDetail(_ account: KMAccount) -> some View {
         VStack(alignment: .leading, spacing: KMSpacing.space3) {
             Text(account.name).font(KMTypography.body(20, weight: .bold)).foregroundStyle(KMColor.text)
-            detailRow(account.accountType == .creditCard ? "差引額" : "残高",
-                KMMasterPresentation.accountDetailBalanceLabel(type: account.accountType, balanceYen: account.balanceYen))
+            Text(account.accountType == .creditCard ? "まだ支払っていない額" : "残高").foregroundStyle(KMColor.muted)
+            Text(account.displayBalanceText).font(KMTypography.heading)
+            if account.displayBalance < 0 { Text("最初の残高が入っていない可能性があります。").font(KMTypography.note) }
+            if !account.closed {
+                Button("残高を合わせる") { adjusting = account }
+                    .buttonStyle(KMButtonStyle(role: .primary)).accessibilityIdentifier("masters.account.adjust")
+            }
             detailRow("種類", account.accountType.label)
             detailRow("明細サービス", account.statementProvider?.label ?? "未設定")
             detailRow("状態", account.closed ? "利用終了" : "利用中")
             detailRow("記録", "\(model.accountUsageCounts[account.id, default: 0])件")
-            secondaryButton(account.closed ? "利用を再開する" : "利用終了", id: "masters.account.close") {
+            secondaryButton(account.closed ? "利用を再開する" : "この支払元の利用を終える", id: "masters.account.close") {
+                guard account.closed else { ending = account; return }
                 var value = account; value.closed.toggle()
                 Task {
                     await model.saveAccount(value, isNew: false)
@@ -362,6 +407,11 @@ struct KMMasterManagementView: View {
             Text("種類").font(KMTypography.note).foregroundStyle(KMColor.muted)
             Picker("種類", selection: $accountType) { ForEach(KMAccountType.allCases, id: \.self) { Text($0.label).tag($0) } }
                 .pickerStyle(.menu).accessibilityIdentifier("masters.account.type")
+            if current == nil {
+                labeledField(accountType == .creditCard ? "まだ支払っていない額（円）" : "今の残高（円）",
+                             text: $startingBalance, id: "masters.account.startingBalance")
+                Text("空欄なら0円から始めます。収支の合計には入りません。").font(KMTypography.note)
+            }
             if accountType != .cash {
                 Text("明細サービス").font(KMTypography.note).foregroundStyle(KMColor.muted)
                 Picker("明細サービス", selection: Binding(get: { statementProvider }, set: { statementProvider = $0; providerPickerTouched = true; providerIsNameDefault = false })) {
@@ -468,12 +518,15 @@ struct KMMasterManagementView: View {
         } else if page == .accounts && (editingAccount != nil || isAddingAccount) {
             let current = accountFormValue
             pinnedBar(editingAccount == nil ? "追加する" : "変更を保存", id: "masters.account.save") {
+                guard let initial = current == nil ? KMBalanceForm.parse(startingBalance.isEmpty ? "0" : startingBalance) : 0 else {
+                    model.error = "残高は整数の円で入力してください。"; return
+                }
                 let value = KMAccount(id: current?.id ?? UUID().uuidString,
                     name: accountName.trimmingCharacters(in: .whitespacesAndNewlines), closed: current?.closed ?? false,
                     accountType: accountType, balanceYen: current?.balanceYen ?? 0,
                     statementProvider: accountType == .cash ? nil : statementProvider, offbudget: current?.offbudget)
                 Task {
-                    await model.saveAccount(value, isNew: current == nil)
+                    await model.saveAccount(value, isNew: current == nil, startingBalance: accountType == .creditCard ? -initial : initial)
                     if model.error == nil { editingAccount = nil; isAddingAccount = false; selectedAccount = model.accounts.first { $0.id == value.id } }
                 }
             }
@@ -484,7 +537,7 @@ struct KMMasterManagementView: View {
             }
         } else if page == .accounts {
             pinnedBar("支払元を追加する", id: "masters.account.add") {
-                accountName = ""; accountType = .other; statementProvider = nil
+                accountName = ""; startingBalance = ""; accountType = .bank; statementProvider = nil
                 providerIsNameDefault = false; providerPickerTouched = false; isAddingAccount = true
             }
         }

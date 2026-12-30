@@ -725,8 +725,12 @@ import SwiftData
             policy: cloudKitPolicy
         )
         let localConfig = KMCloudKitGate.makeLocalConfiguration(storeDirectory: storeDir)
-        syncContainer = try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
-        localContainer = try ModelContainer(for: KMSwiftDataSchema.localSchema, configurations: [localConfig])
+        let nextSync = try ModelContainer(for: KMSwiftDataSchema.syncSchema, configurations: [syncConfig])
+        let nextLocal = try ModelContainer(for: KMSwiftDataSchema.localSchema, configurations: [localConfig])
+        // Commit the pointer only once both stores have opened. No throwing work after this point.
+        try state.saveAtomically(to: baseDirectory)
+        syncContainer = nextSync
+        localContainer = nextLocal
         activeStoreId = storeId
         storageState = state
         syncCloudKitDecision = decision
@@ -777,52 +781,58 @@ import SwiftData
         }
     }
 
+    /// Preview and restore validate the same legacy and native formats without touching live stores.
+    static func decodeBackup(_ url: URL) throws -> (snapshot: KMLegacySnapshot, exportedAt: Date) {
+        let file = try Data(contentsOf: url, options: [.mappedIfSafe])
+        let magic = Data(file.prefix(8))
+
+        let exportedAt: Date
+        let importedSnapshot: KMLegacySnapshot
+
+        if KMNativeBackup.isNativeBackup(prefix: magic) {
+            let backup = try KMNativeBackup.read(url: url)
+            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let dbURL = tempDir.appendingPathComponent("incoming.sqlite")
+            try backup.database.write(to: dbURL, options: [.atomic])
+            if backup.formatVersion == KMNativeBackup.formatVersion {
+                let incoming = try KMStoreDatabase(url: dbURL)
+                _ = try incoming.rehydrateArtifacts(from: backup.artifacts)
+            }
+            exportedAt = backup.exportedAt
+            importedSnapshot = try KMLegacySQLiteReader.read(snapshotSQLiteURL: dbURL)
+        } else {
+            guard magic == Data("KMATCHB1".utf8) else { throw KMPortableBackup.invalid() }
+            let backup = try KMPortableBackup.read(url: url)
+            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let working = try KMActualImport.project(backup: backup, staging: tempDir)
+            exportedAt = backup.manifest.exportedAt
+            let provenance: [KMLegacyProvenanceEntry] = [
+                KMLegacyProvenanceEntry(id: "actual-budget.zip", payload: backup.actualZIP),
+                KMLegacyProvenanceEntry(id: "local-data.json", payload: backup.localJSON),
+                KMLegacyProvenanceEntry(id: "manifest.json", payload: backup.manifestJSON),
+            ]
+            importedSnapshot = KMLegacySnapshot(
+                from: working,
+                artifacts: backup.artifacts,
+                provenance: provenance,
+                revision: 1,
+                sourceUserVersion: 4
+            )
+        }
+        return (importedSnapshot, exportedAt)
+    }
+
     func importBackup(from url: URL) async throws {
         try await serialized {
             defer { discardCache() }
-            let file = try Data(contentsOf: url, options: [.mappedIfSafe])
-            let magic = Data(file.prefix(8))
-
             let currentDevice = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext).settings
-            let importedSnapshot: KMLegacySnapshot
-
-            if KMNativeBackup.isNativeBackup(prefix: magic) {
-                let backup = try KMNativeBackup.read(url: url)
-                let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
-                defer { try? FileManager.default.removeItem(at: tempDir) }
-                let dbURL = tempDir.appendingPathComponent("incoming.sqlite")
-                try backup.database.write(to: dbURL, options: [.atomic])
-                if backup.formatVersion == KMNativeBackup.formatVersion {
-                    let incoming = try KMStoreDatabase(url: dbURL)
-                    _ = try incoming.rehydrateArtifacts(from: backup.artifacts)
-                }
-                var snap = try KMLegacySQLiteReader.read(snapshotSQLiteURL: dbURL)
-                snap.settings.theme = currentDevice.theme
-                snap.settings.receiptMaskingEnabled = currentDevice.receiptMaskingEnabled
-                importedSnapshot = snap
-            } else {
-                guard magic == Data("KMATCHB1".utf8) else { throw KMPortableBackup.invalid() }
-                let backup = try KMPortableBackup.read(url: url)
-                let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
-                defer { try? FileManager.default.removeItem(at: tempDir) }
-                let working = try KMActualImport.project(backup: backup, staging: tempDir)
-                working.settingsValue.theme = currentDevice.theme
-                working.settingsValue.receiptMaskingEnabled = currentDevice.receiptMaskingEnabled
-                let provenance: [KMLegacyProvenanceEntry] = [
-                    KMLegacyProvenanceEntry(id: "actual-budget.zip", payload: backup.actualZIP),
-                    KMLegacyProvenanceEntry(id: "local-data.json", payload: backup.localJSON),
-                    KMLegacyProvenanceEntry(id: "manifest.json", payload: backup.manifestJSON),
-                ]
-                importedSnapshot = KMLegacySnapshot(
-                    from: working,
-                    artifacts: backup.artifacts,
-                    provenance: provenance,
-                    revision: 1,
-                    sourceUserVersion: 4
-                )
-            }
+            var importedSnapshot = try Self.decodeBackup(url).snapshot
+            importedSnapshot.settings.theme = currentDevice.theme
+            importedSnapshot.settings.receiptMaskingEnabled = currentDevice.receiptMaskingEnabled
 
             let newStoreId = UUID()
             let targetDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: newStoreId)
@@ -834,7 +844,6 @@ import SwiftData
                     throw KMDataError.invalidData("復元した記録の読み戻し照合に失敗しました。")
                 }
                 let nextState = storageState.switchingSwiftDataStore(to: newStoreId)
-                try nextState.saveAtomically(to: baseDirectory)
                 try switchActiveContainers(to: newStoreId, state: nextState)
             } catch {
                 try? FileManager.default.removeItem(at: targetDir)
@@ -843,16 +852,59 @@ import SwiftData
         }
     }
 
+    private func retainedDirectory(_ id: UUID) throws -> URL {
+        let directory = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: id)
+        for file in [KMSwiftDataSchema.syncStoreFileName, KMSwiftDataSchema.localStoreFileName] {
+            guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(file).path) else {
+                throw KMDataError.notFound("保存済みの家計簿が見つかりません。")
+            }
+        }
+        return directory
+    }
+
+    func backupGenerations() async -> [KMBackupGenerationSummary] {
+        do {
+            return try await serialized {
+                var ids: [(UUID, KMBackupGenerationSummary.Role)] = [(activeStoreId, .current)]
+                if let previous = storageState.previousSwiftDataStoreId { ids.append((previous, .previous)) }
+                for id in storageState.olderSwiftDataStoreIds ?? [] { ids.append((id, .older)) }
+                var seen = Set<UUID>()
+                var result: [KMBackupGenerationSummary] = []
+                for (id, role) in ids where seen.insert(id).inserted {
+                    guard let dir = try? retainedDirectory(id) else { continue }
+                    let url = dir.appendingPathComponent(KMSwiftDataSchema.syncStoreFileName)
+                    let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                    let snapshot: KMLegacySnapshot
+                    if role == .current {
+                        snapshot = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext)
+                    } else {
+                        guard let saved = try? Self.readStagingSnapshot(from: dir) else { continue }
+                        snapshot = saved
+                    }
+                    let count = snapshot.transactions.filter { $0.kind != .transfer || $0.amountYen < 0 }.count
+                    result.append(.init(id: id, role: role, lastUpdatedAt: modified,
+                                        transactionCount: count, receiptCount: snapshot.receipts.count))
+                }
+                return result
+            }
+        } catch { return [] }
+    }
+
     func returnToPreviousProfile() async throws {
+        guard let previous = storageState.previousSwiftDataStoreId else {
+            throw KMDataError.notFound("変更前の家計簿がありません。")
+        }
+        try await switchToProfile(id: previous)
+    }
+
+    func switchToProfile(id previousId: UUID) async throws {
         try await serialized {
             defer { discardCache() }
-            guard let previousId = storageState.previousSwiftDataStoreId else {
-                throw KMDataError.notFound("変更前の家計簿がありません。")
+            guard previousId != activeStoreId,
+                  previousId == storageState.previousSwiftDataStoreId || (storageState.olderSwiftDataStoreIds ?? []).contains(previousId) else {
+                throw KMDataError.notFound("保存済みの家計簿がありません。")
             }
-            let prevDir = KMSwiftDataMigrator.swiftDataStoreDirectory(baseDirectory: baseDirectory, storeId: previousId)
-            guard FileManager.default.fileExists(atPath: prevDir.path) else {
-                throw KMDataError.notFound("変更前の家計簿が見つかりません。")
-            }
+            let prevDir = try retainedDirectory(previousId)
             let currentDevice = try Self.readSnapshot(syncContext: syncContainer.mainContext, localContext: localContainer.mainContext).settings
             var prevSnapshot = try Self.readStagingSnapshot(from: prevDir)
             if prevSnapshot.settings.theme != currentDevice.theme
@@ -862,7 +914,6 @@ import SwiftData
                 try Self.writeStagingSnapshot(prevSnapshot, legacyProfileId: storageState.legacyProfileId, to: prevDir)
             }
             let nextState = storageState.switchingSwiftDataStore(to: previousId)
-            try nextState.saveAtomically(to: baseDirectory)
             try switchActiveContainers(to: previousId, state: nextState)
         }
     }
@@ -936,6 +987,9 @@ import SwiftData
     func undoTransactionDeletion(id: String, at timestamp: Date) async throws {
         try await access(true) { try await $0.undoTransactionDeletion(id: id, at: timestamp) }
     }
+    func postReceipt(id: String, at timestamp: Date) async throws -> KMReceiptPosting {
+        try await access(true) { try await $0.postReceipt(id: id, at: timestamp) }
+    }
     func registerReceipt(id: String, at timestamp: Date) async throws -> KMReceipt {
         try await access(true) { try await $0.registerReceipt(id: id, at: timestamp) }
     }
@@ -952,6 +1006,9 @@ import SwiftData
         try await access(true) { try await $0.createAccount(account, startingBalanceYen: startingBalanceYen, startingDate: startingDate) }
     }
     func accounts(includeClosed: Bool = true) async throws -> [KMAccount] { try await access { try await $0.accounts(includeClosed: includeClosed) } }
+    func adjustBalance(account: KMAccount, to target: Int, on date: KMDate, close: Bool) async throws {
+        try await access(true) { try await $0.adjustBalance(account: account, to: target, on: date, close: close) }
+    }
     func saveAccount(_ account: KMAccount) async throws { try await access(true) { try await $0.saveAccount(account) } }
     func deleteAccount(id: String) async throws { try await access(true) { try await $0.deleteAccount(id: id) } }
     func categories(includeHidden: Bool = true) async throws -> [KMCategory] { try await access { try await $0.categories(includeHidden: includeHidden) } }

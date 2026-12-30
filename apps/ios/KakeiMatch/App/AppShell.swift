@@ -5,6 +5,8 @@ struct AppShell: View {
     @State private var tab: KMTab = .home
     @State private var showsChooser = false
     @State private var entry: KMEntryDestination? = nil
+    @State private var registration: KMRegistration?
+    @State private var nextExpense: KMEntryInitialValues?
     @State private var entryInitialValues: KMEntryInitialValues?
     @State private var entryReceiptID: String?
     @State private var budgetRouteMonth: KMYearMonth?
@@ -112,7 +114,14 @@ struct AppShell: View {
                                         onConsumeInitialRoute: { route in
                                             if recordsInitialRoute == route { recordsInitialRoute = nil }
                                         },
-                                        onDeleted: { deletionNotice.show($0) })
+                                        onDeleted: { deletionNotice.show($0) },
+                                        registration: $registration,
+                                        onContinue: { values in
+                                            nextExpense = values
+                                            entry = .expense
+                                        },
+                                        onChoose: { showsChooser = true },
+                                        onUndo: { Task { await refreshReviewCount() } })
                                     case .reconciliation: ReconciliationView(onCreateRecord: { initialValues in
                                         entryReceiptID = nil
                                         entryInitialValues = initialValues
@@ -245,7 +254,12 @@ struct AppShell: View {
         .onChange(of: showsChooser) { _, shown in
             if shown { Task { await aiUsage.refresh() } }
         }
+        .onChange(of: entry) { _, destination in
+            if destination != .expense { nextExpense = nil }
+            if destination != nil { registration = nil }
+        }
         .onChange(of: tab) { _, newTab in
+            if newTab != .records { registration = nil }
             let target = Self.diagnosticTarget(for: newTab)
             KMContactDiagnosticRecorder.shared.recordAction(target.action, screen: target.screen)
             KMContactDiagnosticRecorder.shared.recordScreen(target.screen)
@@ -521,6 +535,16 @@ struct AppShell: View {
         }
     }
 
+    private func finishRegistration(_ result: KMRegistration) {
+        registration = result
+        recordsInitialRoute = nil
+        entry = nil
+        entryInitialValues = nil
+        entryReceiptID = nil
+        tab = .records
+        Task { await refreshReviewCount() }
+    }
+
     private func manualEntryKind(_ destination: KMEntryDestination) -> KMEntryKind? {
         switch destination {
         case .expense: .expense
@@ -534,19 +558,27 @@ struct AppShell: View {
         switch destination {
         case .receipt, .photo:
             ReceiptView(source: destination, receiptID: entryReceiptID, onSaved: {
-                entry = nil; entryReceiptID = nil
-                tab = .records
-                Task { await refreshReviewCount() }
+                finishRegistration(KMRegistration(source: .receipt))
+            }, onPosted: { result in
+                finishRegistration(KMRegistration(source: .receipt, inserted: result.inserted))
             })
         case .expense:
             if let entryInitialValues {
                 ManualEntryView(initialValues: entryInitialValues, onSaved: rerunAfterUnmatchedEntry)
             } else {
-                ManualEntryView()
+                KMEntryFormView(kind: .expense, initialValues: nextExpense, onPosted: { result, status in
+                    let values = result.receipt.confirmedValue.map {
+                        KMEntryInitialValues(amountYen: 0, payee: "", date: $0.purchasedDate, accountId: $0.accountId)
+                    }
+                    finishRegistration(KMRegistration(source: .expense, inserted: result.inserted,
+                                                      next: values, status: status ?? "登録しました。"))
+                })
             }
         case .income: IncomeView(onPayroll: { requestLeave { entry = .payroll } })
         case .transfer: TransferView()
-        case .payroll: PayrollView(onCancel: { requestLeave { entry = .income } }, onSaved: { entry = nil; tab = .records })
+        case .payroll: PayrollView(onCancel: { requestLeave { entry = .income } }, onPosted: { row in
+            finishRegistration(KMRegistration(source: .payroll, inserted: row, status: "収入を登録しました。"))
+        })
         }
     }
 }

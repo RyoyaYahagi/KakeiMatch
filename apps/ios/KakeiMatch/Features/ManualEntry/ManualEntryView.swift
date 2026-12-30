@@ -26,12 +26,15 @@ struct KMEntryFormView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let onPayroll: (() -> Void)?
     private let onSaved: (() -> Void)?
+    var onPosted: ((KMReceiptPosting, String?) -> Void)? = nil
 
     init(kind: KMEntryKind, initialValues: KMEntryInitialValues? = nil,
-         onPayroll: (() -> Void)? = nil, onSaved: (() -> Void)? = nil) {
+         onPayroll: (() -> Void)? = nil, onSaved: (() -> Void)? = nil,
+         onPosted: ((KMReceiptPosting, String?) -> Void)? = nil) {
         _model = State(initialValue: KMEntryFormModel(kind: kind, initialValues: initialValues))
         self.onPayroll = onPayroll
         self.onSaved = onSaved
+        self.onPosted = onPosted
     }
 
     var body: some View {
@@ -111,7 +114,11 @@ struct KMEntryFormView: View {
             let form = model
             unsavedWork?.registerEntry(destination) { form.hasUnsavedInput }
         }
-        .onChange(of: model.didSave) { _, didSave in if didSave { onSaved?() } }
+        .onChange(of: model.didSave) { _, didSave in
+            guard didSave else { return }
+            if let posting = model.posting { onPosted?(posting, model.status) }
+            onSaved?()
+        }
         .fullScreenCover(item: $sheet) { current in
             KMBottomSheet(title: current.title, isPresented: sheetBinding) {
                 sheetContent(current)

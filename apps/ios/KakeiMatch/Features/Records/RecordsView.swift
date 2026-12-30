@@ -16,7 +16,21 @@ enum KMRecordsInitialRoute: Equatable {
     }
 }
 
+struct KMRegistration {
+    let source: KMEntryDestination
+    var inserted: KMTransaction?
+    var next: KMEntryInitialValues?
+    var status = "登録しました。"
+}
+
 struct RecordsView: View {
+    @Binding var registration: KMRegistration?
+    let onContinue: (KMEntryInitialValues) -> Void
+    let onChoose: () -> Void
+    let onUndo: () -> Void
+    @State private var undoing = false
+    @State private var undoMessage: String?
+
     var refreshToken = 0
     var initialRoute: KMRecordsInitialRoute?
     var onConsumeInitialRoute: (KMRecordsInitialRoute) -> Void = { _ in }
@@ -30,7 +44,15 @@ struct RecordsView: View {
     init(refreshToken: Int = 0,
          initialRoute: KMRecordsInitialRoute? = nil,
          onConsumeInitialRoute: @escaping (KMRecordsInitialRoute) -> Void = { _ in },
-         onDeleted: @escaping (KMTransactionDeletion) -> Void = { _ in }) {
+         onDeleted: @escaping (KMTransactionDeletion) -> Void = { _ in },
+         registration: Binding<KMRegistration?> = .constant(nil),
+         onContinue: @escaping (KMEntryInitialValues) -> Void = { _ in },
+         onChoose: @escaping () -> Void = {},
+         onUndo: @escaping () -> Void = {}) {
+        _registration = registration
+        self.onContinue = onContinue
+        self.onChoose = onChoose
+        self.onUndo = onUndo
         self.refreshToken = refreshToken
         self.initialRoute = initialRoute
         self.onConsumeInitialRoute = onConsumeInitialRoute
@@ -91,11 +113,58 @@ struct RecordsView: View {
             let records = model
             unsavedWork?.registerRecordEdit(isDirty: { records.hasUnsavedEdit }, save: { await records.saveEdits() })
         }
+        .onChange(of: model.page) { _, page in
+            if page != .list { registration = nil; undoMessage = nil }
+        }
         .onChange(of: refreshToken) { _, _ in
             if openingInitialDetail { deferredRefresh = true }
             else { Task { await model.reload() } }
         }
 
+    }
+
+    private func undo(_ row: KMTransaction) async {
+        guard let repositories, !undoing, registration?.inserted == row else { return }
+        undoing = true
+        defer { undoing = false }
+        do {
+            _ = try await repositories.transactions.deleteTransaction(id: row.id, expected: [row], at: repositories.currentDate)
+            registration = nil
+            undoMessage = "登録を取り消しました。"
+            await model.reload()
+            onUndo()
+        } catch { model.error = error.localizedDescription }
+    }
+
+    private func feedback(_ result: KMRegistration) -> some View {
+        VStack(alignment: .leading, spacing: KMSpacing.space1) {
+            HStack {
+                Text(result.status).font(KMTypography.text)
+                    .accessibilityIdentifier(result.source == .receipt ? "receipt-save-state" : "entry.status")
+                Spacer()
+                if result.source == .expense {
+                    Button { registration = nil; onChoose() } label: {
+                        Image(systemName: "plus.circle").frame(width: 44, height: 44)
+                    }.accessibilityLabel("追加メニューへ戻る").accessibilityIdentifier("entry.cancel")
+                } else {
+                    Button { registration = nil } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }.accessibilityLabel("登録のお知らせを閉じる").accessibilityIdentifier("receipt.recordsButton")
+                }
+            }
+            HStack {
+                if let row = result.inserted {
+                    Button("元に戻す") { Task { await undo(row) } }
+                        .accessibilityIdentifier("records.undoRegistration")
+                }
+                if let next = result.next {
+                    Button("続けて入力") { registration = nil; onContinue(next) }
+                        .accessibilityIdentifier("records.continue")
+                }
+            }.buttonStyle(KMButtonStyle(role: .text))
+        }.padding(.horizontal, KMSpacing.space3)
+            .background(KMColor.successSoft, in: RoundedRectangle(cornerRadius: KMRadius.md))
+            .disabled(undoing)
     }
 
     private var list: some View {
@@ -113,12 +182,22 @@ struct RecordsView: View {
                 .accessibilityIdentifier("records.search").disabled(model.busy)
             }
             .padding(.top, KMSpacing.space2).padding(.bottom, KMSpacing.space3)
+            if let registration { feedback(registration) }
+            if let undoMessage { Text(undoMessage).foregroundStyle(KMColor.success) }
+            if let row = registration?.inserted {
+                Text(KMRecordsPresentation.dayLabel(row.date)).font(KMTypography.note).padding(.top, KMSpacing.space2)
+                KMRecordRow(record: KMRecordsPresentation.summary(row, accounts: model.accounts,
+                    receipt: model.receipts.first { $0.registration.actualTransactionId == row.id },
+                    filter: model.filter, needsReview: model.reviewIDs.contains(row.id)), identifier: "records.row.\(row.id)") {
+                    Task { await model.open(row) }
+                }.background(KMColor.successSoft).disabled(model.busy || undoing)
+            }
             if model.busy && !model.loaded { ProgressView("記録を読み込んでいます。").padding(.vertical, KMSpacing.space6) }
             VStack(spacing: KMSpacing.space2) {
-                ForEach(model.days) { day in
+                ForEach(model.days.filter { day in day.records.contains { $0.id != registration?.inserted?.id } }) { day in
                     VStack(spacing: 0) {
                         dayHeader(KMRecordsPresentation.dayLabel(day.date), total: day.balanceYen)
-                        ForEach(day.records) { row in
+                        ForEach(day.records.filter { $0.id != registration?.inserted?.id }) { row in
                             KMRecordRow(record: KMRecordsPresentation.summary(row, accounts: model.accounts,
                                 receipt: model.receipts.first { $0.registration.actualTransactionId == row.id },
                                 filter: model.filter, needsReview: model.reviewIDs.contains(row.id)), identifier: "records.row.\(row.id)") {

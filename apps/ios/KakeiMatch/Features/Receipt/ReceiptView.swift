@@ -22,6 +22,8 @@ struct ReceiptView: View {
     /// The tapped detail row decides the first pane (category -> items).
     var initialPane: String? = nil
     var onSaved: (() -> Void)? = nil
+    var onPosted: ((KMReceiptPosting) -> Void)? = nil
+    @State private var addingAccount = false
     @Environment(\.repositories) private var repositories
     @State private var model = KMReceiptModel()
     @State private var photo: PhotosPickerItem?
@@ -94,6 +96,12 @@ struct ReceiptView: View {
                     } else if case .failed(let failure) = model.phase {
                         readingFailureActions(failure)
                     } else if model.pane == "overview" {
+                        if model.accounts.isEmpty {
+                            Text("支払元を追加すると登録できます。").font(KMTypography.note)
+                                .accessibilityIdentifier("receipt.accountRequired")
+                        } else if model.accountId.isEmpty {
+                            Text("支払元を選ぶと登録できます。").font(KMTypography.note)
+                        }
                         saveButton
                     }
                 }
@@ -134,10 +142,17 @@ struct ReceiptView: View {
             }
         }
         .onChange(of: model.draftSnapshot) { _, _ in model.scheduleDraftSave() }
+        .sheet(isPresented: $addingAccount) {
+            KMQuickAccountForm(bankOnly: false) { account in
+                model.accounts.append(account)
+                model.accountId = account.id
+            }
+        }
         .onChange(of: model.didSave) { _, saved in
             // PWA local-ui.ts: an edited receipt returns to its detail after the save.
             // Keep the editor open when the ledger saved but the learning write failed.
             if saved && editing && model.error == nil { onSaved?() }
+            if saved && !editing && model.error == nil, let posting = model.posting { onPosted?(posting) }
         }
         .onChange(of: model.phase) { _, phase in
             let message: String
@@ -254,7 +269,7 @@ struct ReceiptView: View {
                 .font(KMTypography.body(17, weight: .bold)).frame(maxWidth: .infinity, minHeight: 52)
         }
         .buttonStyle(KMButtonStyle(role: .primary)).accessibilityIdentifier("receipt.saveButton")
-        .disabled(model.saving || !model.canSave || model.isReading || model.didSave)
+        .disabled(model.saving || !model.canSave || model.isReading || model.didSave || model.accounts.isEmpty)
     }
 
     private var tabs: some View {
@@ -419,9 +434,11 @@ struct ReceiptView: View {
                 }
                 row("支払元", id: "receipt-account") {
                     Picker("支払元", selection: $model.accountId) {
-                        Text("選択してください").tag("")
+                        Text(model.accounts.isEmpty ? "まだありません" : "選択してください").tag("")
                         ForEach(model.accounts) { Text($0.name).tag($0.id) }
                     }.accessibilityIdentifier("receipt-account")
+                    Button("＋ 追加") { focusedField = nil; addingAccount = true }
+                        .frame(minHeight: KMLayout.minimumHit).accessibilityIdentifier("receipt.addAccount")
                 }
                 DisclosureGroup("時刻・メモ", isExpanded: $optionalExpanded) {
                     row("時刻", field: .purchasedTime, id: "receipt-time") {

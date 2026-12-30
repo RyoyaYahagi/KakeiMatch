@@ -1,10 +1,36 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct KMBackupCounts {
+    let last: KMDate?
+    let records: Int
+    let receipts: Int
+    let accounts: Int
+    var latest: String { last?.rawValue ?? "なし" }
+
+    init(transactions: [KMTransaction], receipts: Int, accounts: Int) {
+        let rows = transactions.filter { $0.kind != .transfer || $0.amountYen < 0 }
+        last = rows.map(\.date).max()
+        records = rows.count
+        self.receipts = receipts
+        self.accounts = accounts
+    }
+
+    @MainActor static func current(_ repositories: KMRepositories) async throws -> Self {
+        let rows = try await repositories.transactions.transactions(matching: .init(limit: nil))
+        let receipts = try await repositories.receipts.receipts()
+        let accounts = try await repositories.accounts.accounts(includeClosed: true)
+        return Self(transactions: rows, receipts: receipts.count, accounts: accounts.count)
+    }
+}
+
 private struct KMBackupPendingImport: Identifiable {
     let id = UUID()
     let url: URL
     let displayName: String
+    let current: KMBackupCounts
+    let incoming: KMBackupCounts
+    let timestamp: String
 }
 
 private struct KMBackupShareItem: Identifiable {
@@ -38,9 +64,9 @@ struct KMBackupView: View {
     @State private var showsAbout = false
     @State private var showsImporter = false
     @State private var pendingImport: KMBackupPendingImport?
-    @State private var showsRestoreConfirm = false
-    @State private var showsPreviousConfirm = false
-    @State private var showsOlderConfirm = false
+    @State private var completion: String?
+    @State private var showsGenerations = false
+    @State private var restoring = false
     @State private var pendingGeneration: KMBackupGenerationSummary?
     @State private var importError: String?
     @State private var shareItem: KMBackupShareItem?
@@ -55,6 +81,11 @@ struct KMBackupView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("backup.title")
 
+            Text("最後に書き出した日").font(KMTypography.note)
+            if let date = model.lastExportAt {
+                Text(KMBackupPresentation.generationTimestampText(date)).font(KMTypography.heading)
+                Text("月に1回を目安に書き出してください。").font(KMTypography.note)
+            }
             Text(KMBackupPresentation.lastExportText(model.lastExportAt))
                 .font(KMTypography.body(14))
                 .foregroundStyle(KMColor.muted)
@@ -84,6 +115,14 @@ struct KMBackupView: View {
 
             actions
 
+            if let completion {
+                Text(completion).foregroundStyle(KMColor.success).accessibilityIdentifier("backup.completion")
+                if let previous = model.previousGeneration {
+                    Button("\(KMBackupPresentation.generationTimestampText(previous.lastUpdatedAt))のデータに戻す") {
+                        pendingGeneration = previous
+                    }.disabled(model.isWorking).accessibilityIdentifier("backup.undoRestore")
+                }
+            }
             if let importError {
                 statusText(importError, isFailure: true, id: "backup.importError")
             }
@@ -94,39 +133,15 @@ struct KMBackupView: View {
                 let isSuccess = status == KMBackupPresentation.exported || status == KMBackupPresentation.shareCompleted
                 statusText(status, isFailure: !isSuccess, id: "backup.status")
             }
-            if let status = model.importStatus {
+            if let status = model.importStatus, status != KMBackupPresentation.restored {
                 statusText(status, isFailure: status != KMBackupPresentation.restored, id: "backup.restoreStatus")
             }
-            if let summary = model.restoreSummary {
+            if let summary = model.restoreSummary, model.previousStatus == nil {
                 statusText(summary, isFailure: false, id: "backup.restoreSummary")
             }
 
             aboutSection
-                .alert("確認", isPresented: $showsPreviousConfirm) {
-                    Button("キャンセル", role: .cancel) {}
-                    Button("戻す") {
-                        Task {
-                            let restored = await model.restorePrevious(repositories)
-                            if restored { onDataRestored() }
-                        }
-                    }
-                } message: {
-                    Text(KMBackupPresentation.previousConfirm(target: model.previousGeneration))
-                }
-
-            // 同じビューに alert を重ねると片方しか出ない版があるため、「さらに前」の確認は別のビューに付ける。
             storageSection
-                .alert("確認", isPresented: $showsOlderConfirm) {
-                    Button("キャンセル", role: .cancel) {}
-                    Button("戻す") {
-                        Task {
-                            let restored = await model.restoreOlder(repositories)
-                            if restored { onDataRestored() }
-                        }
-                    }
-                } message: {
-                    Text(KMBackupPresentation.olderConfirm(target: model.nextOlderGeneration))
-                }
             Spacer(minLength: 0)
                 .alert("データの切り替え", isPresented: Binding(
                     get: { pendingGeneration != nil },
@@ -138,7 +153,10 @@ struct KMBackupView: View {
                         pendingGeneration = nil
                         Task {
                             let restored = await model.switchGeneration(id: id, repositories: repositories)
-                            if restored { onDataRestored() }
+                            if restored {
+                                completion = "\(KMBackupPresentation.generationTimestampText(target.lastUpdatedAt))のデータに切り替えました。"
+                                onDataRestored()
+                            }
                         }
                     }
                 } message: { target in
@@ -149,7 +167,7 @@ struct KMBackupView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("backup.screen")
         .task { await model.load(repositories) }
-        .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+        .fileImporter(isPresented: $showsImporter, allowedContentTypes: ["kmib", "kmb"].compactMap { UTType(filenameExtension: $0) }, allowsMultipleSelection: false) { result in
             handlePickedFile(result)
         }
         .sheet(item: $shareItem) { item in
@@ -161,18 +179,42 @@ struct KMBackupView: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .alert("復元の確認", isPresented: $showsRestoreConfirm, presenting: pendingImport) { item in
-            Button("キャンセル", role: .cancel) { discardPendingImport() }
-            Button("復元する") {
-                Task {
-                    let restored = await model.restore(from: item.url, repositories: repositories, confirmed: true)
-                    discardPendingImport()
-                    if restored { onDataRestored() }
-                }
-            }
-        } message: { item in
-            // 変更前のデータが既にあるときは、復元でそれが「さらに前」へ移ることを確認文で伝える。
-            Text("\(KMBackupPresentation.restoreConfirm(hasPreviousProfile: model.canRestorePrevious))\n\(item.displayName)")
+        .sheet(item: $pendingImport) { item in
+            ScrollView {
+                VStack(alignment: .leading, spacing: KMSpacing.space4) {
+                    Button("ファイルを選び直す") { discardPendingImport(); showsImporter = true }
+                        .accessibilityIdentifier("backup.reselect")
+                    Text("\(item.timestamp)のデータに復元しますか？").font(KMTypography.heading)
+                    Text(item.displayName).font(KMTypography.note)
+                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 14) {
+                        GridRow { Text(""); Text("今のデータ"); Text("復元するデータ") }
+                        GridRow { Text("最後の記録"); Text(item.current.latest); Text(item.incoming.latest) }
+                        GridRow { Text("取引"); Text("\(item.current.records)件"); Text("\(item.incoming.records)件") }
+                        GridRow { Text("レシート"); Text("\(item.current.receipts)件"); Text("\(item.incoming.receipts)件") }
+                        GridRow { Text("支払元"); Text("\(item.current.accounts)件"); Text("\(item.incoming.accounts)件") }
+                    }.monospacedDigit().accessibilityIdentifier("backup.comparison")
+                    if let date = item.current.last, item.incoming.last.map({ $0 < date }) ?? true {
+                        Text("今の最新の記録日（\(date.rawValue)）までの記録は含まれていません。").foregroundStyle(KMColor.warning)
+                    }
+                    Text(KMBackupPresentation.restoreConfirm(hasPreviousProfile: model.canRestorePrevious))
+                    Button("\(item.timestamp)のデータに復元する") {
+                        guard !restoring else { return }
+                        restoring = true
+                        Task {
+                            let restored = await model.restore(from: item.url, repositories: repositories, confirmed: true)
+                            discardPendingImport()
+                            restoring = false
+                            if restored {
+                                completion = "\(item.timestamp)のデータに復元しました。"
+                                showsGenerations = true
+                                onDataRestored()
+                            }
+                        }
+                    }.buttonStyle(KMButtonStyle(role: .primary)).accessibilityIdentifier("backup.confirm")
+                    Button("やめる") { discardPendingImport() }.buttonStyle(KMButtonStyle(role: .text))
+                        .accessibilityIdentifier("backup.cancel")
+                }.padding().disabled(restoring)
+            }.interactiveDismissDisabled()
         }
     }
 
@@ -190,7 +232,7 @@ struct KMBackupView: View {
     }
 
     private var actions: some View {
-        HStack(alignment: .center, spacing: KMSpacing.space2) {
+        VStack(alignment: .leading, spacing: KMSpacing.space3) {
             Button {
                 Task {
                     if let url = await model.export(repositories) { shareItem = KMBackupShareItem(url: url) }
@@ -202,6 +244,9 @@ struct KMBackupView: View {
             .buttonStyle(KMButtonStyle(role: .primary))
             .disabled(model.isWorking)
             .accessibilityIdentifier("backup.export")
+            Text("ファイルアプリやパソコンなど、この端末の外にも保存してください。").font(KMTypography.note)
+            Divider()
+            Text("データを戻す").font(KMTypography.text)
 
             Button {
                 importError = nil
@@ -209,7 +254,11 @@ struct KMBackupView: View {
             } label: {
                 HStack(spacing: KMSpacing.space1) {
                     KMIcon(name: "upload", size: 18)
-                    Text(KMBackupPresentation.restoreButton)
+                    VStack(alignment: .leading) {
+                        Text(importError == nil ? "バックアップから復元する" : "別のファイルを選ぶ")
+                        Text("書き出したファイルを選びます").font(KMTypography.note)
+                    }
+                    Spacer()
                 }
                 .frame(minHeight: KMLayout.minimumHit)
             }
@@ -222,7 +271,15 @@ struct KMBackupView: View {
 
     private var aboutSection: some View {
         VStack(alignment: .leading, spacing: KMSpacing.space2) {
-            if model.switchableGenerations.count >= 2 {
+            if let current = model.generations.first(where: { $0.role == .current }) {
+                Button { showsGenerations.toggle() } label: {
+                    VStack(alignment: .leading) {
+                        Text("この端末に残っているデータ")
+                        Text("✓ 使用中　" + KMBackupPresentation.generationRowText(current)).font(KMTypography.note)
+                    }.frame(maxWidth: .infinity, minHeight: KMLayout.minimumHit, alignment: .leading)
+                }.accessibilityIdentifier("backup.generations")
+            }
+            if showsGenerations || completion != nil {
                 VStack(alignment: .leading, spacing: KMSpacing.space2) {
                     Text("保存されている別のデータに切り替える")
                         .font(KMTypography.body(14, weight: .bold))
@@ -253,44 +310,8 @@ struct KMBackupView: View {
                         .accessibilityIdentifier(generation.role == .previous ? "backup.restorePrevious" : "backup.generation.\(generation.id.uuidString)")
                     }
                 }
-            } else {
-                if model.canRestorePrevious {
-                    Button {
-                        showsPreviousConfirm = true
-                    } label: {
-                        HStack(spacing: KMSpacing.space1) {
-                            KMIcon(name: "repeat", size: 18)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(KMBackupPresentation.previousButton)
-                                if let previous = model.previousGeneration {
-                                    Text(KMBackupPresentation.generationRowText(previous))
-                                        .font(KMTypography.note)
-                                        .foregroundStyle(KMColor.muted)
-                                }
-                            }
-                        }
-                        .frame(minHeight: KMLayout.minimumHit)
-                    }
-                    .buttonStyle(KMButtonStyle(role: .secondary))
-                    .disabled(model.isWorking)
-                    .accessibilityIdentifier("backup.restorePrevious")
-                }
-                if model.canRestoreOlder {
-                    Button {
-                        showsOlderConfirm = true
-                    } label: {
-                        HStack(spacing: KMSpacing.space1) {
-                            KMIcon(name: "repeat", size: 18)
-                            Text(KMBackupPresentation.olderButton)
-                        }
-                        .frame(minHeight: KMLayout.minimumHit)
-                    }
-                    .buttonStyle(KMButtonStyle(role: .secondary))
-                    .disabled(model.isWorking)
-                    .accessibilityIdentifier("backup.restoreOlder")
-                }
             }
-            if let status = model.previousStatus {
+            if let status = model.previousStatus, status != KMBackupPresentation.previousRestored {
                 statusText(status, isFailure: status != KMBackupPresentation.previousRestored && status != KMBackupPresentation.olderRestored, id: "backup.previousStatus")
             }
 
@@ -394,16 +415,31 @@ struct KMBackupView: View {
             guard let url = urls.first else { return }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let directory = FileManager.default.temporaryDirectory
+            let directory = FileManager.default.temporaryDirectory
                     .appendingPathComponent("KakeiMatchImport-\(UUID().uuidString)", isDirectory: true)
+            do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                 let copy = directory.appendingPathComponent(url.lastPathComponent)
                 try FileManager.default.copyItem(at: url, to: copy)
                 importError = nil
-                pendingImport = KMBackupPendingImport(url: copy, displayName: url.lastPathComponent)
-                showsRestoreConfirm = true
+                completion = nil
+                Task {
+                    do {
+                        guard let repositories else { throw KMDataError.notFound(KMBackupPresentation.storeUnavailable) }
+                        let current = try await KMBackupCounts.current(repositories)
+                        let decoded = try KMSwiftDataStore.decodeBackup(copy)
+                        let incoming = KMBackupCounts(transactions: decoded.snapshot.transactions,
+                                                      receipts: decoded.snapshot.receipts.count, accounts: decoded.snapshot.accounts.count)
+                        pendingImport = KMBackupPendingImport(url: copy, displayName: url.lastPathComponent,
+                            current: current, incoming: incoming,
+                            timestamp: KMBackupPresentation.generationTimestampText(decoded.exportedAt))
+                    } catch {
+                        try? FileManager.default.removeItem(at: directory)
+                        importError = "このファイルは読み込めませんでした。今のデータは変わっていません。\n" + KMBackupPresentation.importFailure(error)
+                    }
+                }
             } catch {
+                try? FileManager.default.removeItem(at: directory)
                 importError = KMBackupPresentation.importFailure(error)
             }
         case .failure(let error):
