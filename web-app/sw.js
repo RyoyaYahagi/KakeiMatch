@@ -1,9 +1,11 @@
 /* global self, caches */
-const cacheName = 'kakeimatch-web-shell-v7';
+const cacheName = 'kakeimatch-web-shell-v8';
 const prefix = 'kakeimatch-web-shell-';
 const appRoot = new URL(self.registration.scope);
+const shellURL = new URL('./', appRoot);
+const indexURL = new URL('./index.html', appRoot);
 const files = [
-  './','./index.html','./app.mjs','./presentation.mjs','./style.css',
+  './','./app.mjs','./presentation.mjs','./style.css',
   './manifest.webmanifest','./icon.svg','./icon-192.png','./icon-512.png',
   './lib/ledger.mjs','./lib/backup.mjs','./lib/native-archive.mjs',
   './lib/statements.mjs','./lib/extras.mjs','./lib/recurring.mjs','./lib/moneyforward.mjs','./lib/category-rules.mjs','./lib/reconciliation-engine-ios-port.mjs',
@@ -14,7 +16,13 @@ const allowed = new Set(files.map(path => new URL(path, appRoot).href));
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(cacheName);
-    await cache.addAll(files.map(path => new Request(new URL(path, appRoot), {cache:'reload'})));
+    // Cloudflare Static Assets redirects /index.html to /. In a navigation request
+    // a redirect-followed cached Response is invalid when returned by respondWith.
+    // Precache only the canonical, directly served HTML, and fail installation if
+    // that URL redirects. The previous worker stays active until installation succeeds.
+    await cache.addAll(files.map(path => new Request(new URL(path, appRoot), {
+      cache:'reload', ...(path === './' ? {redirect:'error'} : {}),
+    })));
     await self.skipWaiting();
   })());
 });
@@ -29,10 +37,11 @@ self.addEventListener('fetch', event => {
   const url=new URL(req.url);
   if(req.method!=='GET'||url.origin!==appRoot.origin||!url.pathname.startsWith(appRoot.pathname))return;
   // Only the compiled-in static shell may enter the cache; no financial payloads or arbitrary GETs.
-  if(req.mode==='navigate'&&(url.pathname===appRoot.pathname||url.pathname===new URL('./index.html',appRoot).pathname)){
+  if(req.mode==='navigate'&&(url.pathname===shellURL.pathname||url.pathname===indexURL.pathname)){
     event.respondWith((async ()=>{
       const cache=await caches.open(cacheName);
-      return (await cache.match(new URL('./index.html',appRoot)))||fetch(req);
+      const shell = await cache.match(shellURL);
+      return shell?.ok && !shell.redirected ? shell : fetch(req);
     })());
   }else if(allowed.has(url.href)){
     event.respondWith((async ()=>{

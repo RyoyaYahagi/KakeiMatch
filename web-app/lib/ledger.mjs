@@ -300,16 +300,25 @@ export function monthlyOverview(s, month=todayISO().slice(0,7)) {
   for(const b of s.budgets) if(b.month===month) chosen.set(b.categoryId,b);
   const overall=chosen.get('__total__');
   chosen.delete('__total__');
-  const items=Array.from(chosen.values(),b=>{
+  // Native KMInMemoryStore.budgetSummary passes registered expense categories
+  // (including hidden ones) to KMMonthlyBudgetService. Keep all other spending
+  // in the monthly expense total, not in this separate budget projection.
+  const expenseCategories=s.categories.filter(c=>c.kind==='expense');
+  const expenseCategoryIds=new Set(expenseCategories.map(c=>c.id));
+  const items=Array.from(chosen.values()).filter(b=>expenseCategoryIds.has(b.categoryId)).map(b=>{
     const spent=keys.expense.get(b.categoryId)?.amount??0;
     return {...b,name:catName(b.categoryId),spent,remaining:sumYen(b.amount,-spent)};
   });
   const budgetAmount=overall?.amount??items.reduce((a,b)=>sumYen(a,b.amount),0);
+  // Explicit zero is configured. With an explicit overall budget, include
+  // every native expense category; otherwise only those with an allocation.
+  const budgetSpent=expenseCategories.reduce((a,c)=>
+    overall!==undefined||chosen.has(c.id)?sumYen(a,keys.expense.get(c.id)?.amount??0):a,0);
   const categories={};
   for(const kind of ['expense','income']) categories[kind]=Array.from(keys[kind].values()).filter(v=>v.amount!==0).sort((a,b)=>b.amount-a.amount||a.name.localeCompare(b.name,'ja'));
   const considered=new Set(s.matches.map(m=>m.statementId));
   const pending=s.matches.filter(m=>['review','missing'].includes(m.status)).length + s.statements.filter(t=>!considered.has(t.id)).length;
-  return {income,expense,net:sumYen(income,-expense),balances,categories,budget:{amount:budgetAmount,spent:expense,remaining:sumYen(budgetAmount,-expense),items,configured:Boolean(overall || items.length)},pending};
+  return {income,expense,net:sumYen(income,-expense),balances,categories,budget:{amount:budgetAmount,spent:budgetSpent,remaining:sumYen(budgetAmount,-budgetSpent),items,configured:overall!==undefined||items.length>0},pending};
 }
 export async function validateReceiptImage(blob) {
   if(!(blob instanceof Blob)||!blob.size||blob.size>10*1024*1024||!allowedImages.has(blob.type))
