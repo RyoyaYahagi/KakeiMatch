@@ -35,6 +35,8 @@ const eslintConfig = [
       "apps/ios/DerivedData/**",
       // Frozen historical snapshot kept byte-for-byte for baseline comparisons.
       "eval/frozen/**",
+      // Pinned upstream sql.js generated loader. Do not rewrite third-party bytes.
+      "web-app/lib/vendor/sql-wasm.mjs",
     ],
   },
   // Apply ESLint recommended checks to all JS/MJS/TS files so scripts and tools outside tsconfig are still checked.
@@ -73,6 +75,10 @@ const eslintConfig = [
         ...globals.browser,
       },
     },
+  },
+  {
+    files: ["web-app/app.mjs", "web-app/presentation.mjs", "web-app/lib/*.mjs"],
+    languageOptions: { globals: { ...globals.browser } },
   },
   ...nextCoreWebVitals,
   ...nextTypeScript,

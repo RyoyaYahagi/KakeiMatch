@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#FAF6F1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./style.css">
+  <title>KakeiMatch</title>
+</head>
+<body>
+  <a class="skip" href="#main">本文に移動</a>
+  <div id="shell">
+    <nav id="navigation" aria-label="メイン"></nav>
+    <main id="main" tabindex="-1"><p>家計簿を開いています。</p><noscript>端末内の家計簿を使うにはJavaScriptを有効にしてください。</noscript></main>
+  </div>
+  <div id="toast" class="toast" aria-live="polite" hidden></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>
