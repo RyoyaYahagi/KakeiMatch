@@ -1,0 +1,6 @@
+sql.js v1.13.0, official npm tarball
+https://registry.npmjs.org/sql.js/-/sql.js-1.13.0.tgz
+npm registry integrity: sha512-RJbVP1HRDlUUXahJ7VMTcu9Rm1Nzw+EBpoPr94vnbD4LwR715F3CcxE2G2k45PewcaZ57pjetYa+LoSJLAASgA==
+Archive verified with SHA-512 before extraction; wasm and license copied verbatim.
+The JavaScript glue is unchanged apart from an ESM/Node shim and explicit export.
+Upstream: https://github.com/sql-js/sql.js
