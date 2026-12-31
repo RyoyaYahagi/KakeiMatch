@@ -1,12 +1,13 @@
 /* global self, caches */
-const cacheName = 'kakeimatch-web-shell-v6';
+const cacheName = 'kakeimatch-web-shell-v7';
 const prefix = 'kakeimatch-web-shell-';
 const appRoot = new URL(self.registration.scope);
 const files = [
   './','./index.html','./app.mjs','./presentation.mjs','./style.css',
   './manifest.webmanifest','./icon.svg','./icon-192.png','./icon-512.png',
   './lib/ledger.mjs','./lib/backup.mjs','./lib/native-archive.mjs',
-  './lib/statements.mjs',
+  './lib/statements.mjs','./lib/extras.mjs','./lib/recurring.mjs','./lib/moneyforward.mjs','./lib/category-rules.mjs','./lib/reconciliation-engine-ios-port.mjs',
+  './features/payroll.mjs','./features/payroll.css','./lib/payroll.mjs',
   './lib/vendor/sql-wasm.mjs','./lib/vendor/sql-wasm.wasm',
 ];
 const allowed = new Set(files.map(path => new URL(path, appRoot).href));

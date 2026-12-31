@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { amountLabel, categoryTone, dateTimeLabel, dayLabel, e, filteredRecords, monthLabel, parseYen, shiftMonth, signed } from '../presentation.mjs';
+import { amountLabel, categoryContribution, categoryRank, categoryTone, dateTimeLabel, dayLabel, e, filteredRecords, monthLabel, parseYen, shiftMonth, signed } from '../presentation.mjs';
 
 test('escape imported HTML and attribute content', () => assert.equal(e('"><img onerror="x"> & \''), '&quot;&gt;&lt;img onerror=&quot;x&quot;&gt; &amp; &#39;'));
 test('only safe integral amounts; Japanese full-width digits accepted', () => {
@@ -45,4 +45,25 @@ test('category tones are deterministic safe indexed design tokens',()=>{
   assert.equal(categoryTone('食費'),0);
   assert.equal(categoryTone('交通'),2);
   assert.equal(categoryTone('未知',8),1);
+});
+
+test('home split contribution retains signed category totals rather than the parent total',()=>{
+  const t={kind:'expense',categoryId:'food',amount:900,signedAmount:-900,splits:[
+    {categoryId:'food',amount:600,signedAmount:-600},
+    {categoryId:'food',amount:400,signedAmount:-400},
+    {categoryId:'daily',amount:100,signedAmount:100},
+  ]};
+  assert.equal(categoryContribution(t,'food'),1000);
+  assert.equal(categoryContribution(t,'daily'),-100);
+  assert.equal(categoryContribution(t,'other'),0);
+  assert.equal(categoryContribution({kind:'income',amount:300,categoryId:null},null),300);
+  assert.equal(categoryContribution({kind:'expense',amount:20,categoryId:'food'},'other'),0);
+});
+
+test('native category ordering uses first matching term and keeps unknown categories last',()=>{
+  assert.equal(categoryRank('食品'),0);
+  assert.equal(categoryRank('カフェ'),1);
+  assert.equal(categoryRank('生活用品'),2);
+  assert.equal(categoryRank('AI・通信'),8);
+  assert.equal(categoryRank('未分類'),999);
 });

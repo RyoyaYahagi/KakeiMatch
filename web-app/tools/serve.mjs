@@ -36,7 +36,7 @@ createServer(async (req, res) => {
     const file = resolve(root, '.' + (path === '/' ? '/index.html' : path));
     const rel = file.slice(root.length + 1);
     const publicFile = /^(?:index\.html|app\.mjs|presentation\.mjs|style\.css|sw\.js|manifest\.webmanifest|icon(?:-192|-512)?\.(?:svg|png))$/.test(rel)
-      || /^(?:lib|vendor)\/[A-Za-z0-9_./-]+\.(?:mjs|js|wasm|json)$/.test(rel);
+      || /^(?:lib|vendor|features)\/[A-Za-z0-9_./-]+\.(?:mjs|js|wasm|json|css)$/.test(rel);
     const type = types[extname(file)];
     if (!file.startsWith(root + sep) || !publicFile || !type || !(await stat(file)).isFile()) {
       res.writeHead(404, headers).end();

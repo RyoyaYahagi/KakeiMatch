@@ -41,7 +41,8 @@ export function emptyState() {
   return {
     format: 'kakeimatch-web-ledger', version: 1, revision: 0, householdId: newId(), updatedAt: null,
     transactions:[], accounts:[], categories:[], budgets:[], statements:[], matches:[], receiptDrafts:[], schedules:[], rules:[],
-    imports:[], settings:{}, balanceHistory:[], deleteHistory:[]
+    imports:[], settings:{}, balanceHistory:[], deleteHistory:[], payroll:[], recurringHistory:[], recurringGenerations:[], scheduleAudits:[],
+    moneyForward:[], moneyForwardRules:{categories:{},accounts:{}}, editHistory:[], ruleOverrides:[], reconciliationRejections:[]
   };
 }
 export function makeTransaction(input) {
@@ -85,6 +86,34 @@ export function makeTransaction(input) {
   t.updatedAt = t.updatedAt ?? t.createdAt;
   return t;
 }
+// Native KMPayrollRecord has no image storage. Reject malformed or unknown record
+// structures before a restore instead of admitting image bytes or losing unsupported data.
+function validateNativePayroll(record) {
+  const check=(x)=>{if(!x)throw Error('給与明細の保存データが不正、または未対応の形式です。');};
+  const keys=(x,allowed)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.getPrototypeOf(x)===Object.prototype&&
+    Object.keys(x).every(k=>allowed.includes(k));
+  const str=x=>typeof x==='string'&&x.length<=4096;
+  const optionalInt=x=>x==null||Number.isSafeInteger(x);
+  const instant=x=>typeof x==='string'&&Number.isFinite(Date.parse(x));
+  check(keys(record,['id','actualTransactionId','status','confirmed','categoryId','accountId','extractionModel','promptVersion','createdAt','updatedAt']));
+  check(['pending','applied'].includes(record.status)&&[record.id,record.categoryId,record.accountId].every(validId)&&
+    (record.actualTransactionId==null||validId(record.actualTransactionId))&&str(record.extractionModel)&&str(record.promptVersion)&&instant(record.createdAt)&&instant(record.updatedAt));
+  const v=record.confirmed,dk=['incomeTaxYen','residentTaxYen','healthInsuranceYen','pensionYen','employmentInsuranceYen','otherYen','totalYen'];
+  check(keys(v,['documentKind','employerName','paymentDate','payPeriod','payType','grossPayYen','netPayYen','deductions','allowances','warnings']));
+  check(v.documentKind==='pay_slip'&&['salary','bonus','other'].includes(v.payType)&&str(v.employerName)&&validDay(v.paymentDate)&&
+    (v.payPeriod==null||str(v.payPeriod))&&optionalInt(v.grossPayYen)&&Number.isSafeInteger(v.netPayYen)&&
+    keys(v.deductions,dk)&&Object.values(v.deductions).every(optionalInt));
+  check(Array.isArray(v.allowances)&&v.allowances.length<=1000&&v.allowances.every(a=>keys(a,['name','amountYen'])&&str(a.name)&&optionalInt(a.amountYen)));
+  const fields=['employerName','paymentDate','grossPayYen','netPayYen','deductions','allowances'];
+  check(Array.isArray(v.warnings)&&v.warnings.length<=1000&&v.warnings.every(w=>keys(w,['field','code'])&&
+    (w.field==null||fields.includes(w.field))&&['unreadable','uncertain','amount_mismatch'].includes(w.code)));
+  // Native orphaned historical links are allowed. Do not make deletion depend on this metadata.
+}
+export function requiresSamePaymentSource(s) {
+  // iOS Settings.swift migrates older stored false (without the marker) to true.
+  if(s.native&&s.settings?.requireSamePaymentSourceForAutoMatchDefaultMigrated!==true)return true;
+  return s.settings?.requireSamePaymentSourceForAutoMatch!==false;
+}
 export function validateState(s) {
   if (!s || s.format !== 'kakeimatch-web-ledger' || s.version !== 1 || !Number.isSafeInteger(s.revision) || s.revision < 0 || !validId(s.householdId))
     throw Error('端末データの形式が不正です。');
@@ -115,6 +144,11 @@ export function validateState(s) {
     if (p.image != null && !(p.image instanceof Blob)) throw Error('レシート写真の形式が不正です。');
   }
   if (s.imports != null) { if (!Array.isArray(s.imports)) throw Error('取込情報が不正です。'); unique(s.imports,'明細取込'); }
+  for(const k of ['payroll','recurringHistory','recurringGenerations','scheduleAudits','moneyForward','editHistory','ruleOverrides','reconciliationRejections']){
+    if(s[k]!=null&&(!Array.isArray(s[k])||s[k].length>100000))throw Error('履歴・追加データの形式が不正です。');
+  }
+  for(const k of ['payroll','recurringGenerations','moneyForward','editHistory'])if(s[k])unique(s[k],'記録の追加履歴');
+  for(const p of s.payroll??[])validateNativePayroll(p);
   if (s.updatedAt != null && !Number.isFinite(Date.parse(s.updatedAt))) throw Error('家計簿の保存日時が不正です。');
   return s;
 }
@@ -197,6 +231,17 @@ export function openLedger({name='kakeimatch-local-web'} = {}) {
             validateState(next);
             os.put(current,'previous');os.put(next,'active');return next;
           },{withPrevious:true}),
+          swapOlder:(index,{expectedRevision}={})=>access(true,(current,os,previous,older)=>{
+            validateState(current);
+            if(!Number.isSafeInteger(expectedRevision)||expectedRevision!==current.revision)throw conflict();
+            if(!previous||!Array.isArray(older)||older.length>4||!Number.isInteger(index)||index<0||index>=older.length)
+              throw Error('切替先の過去の家計簿を確認してください。');
+            validateState(previous);older.forEach(validateState);
+            const next=structuredClone(older[index]),history=older.slice();
+            history[index]=previous;next.revision=current.revision+1;next.updatedAt=new Date().toISOString();
+            validateState(next);
+            os.put(current,'previous');os.put(history,'older');os.put(next,'active');return next;
+          },{withPrevious:true,withOlder:true}),
           close:()=>db.close()
         });
       } catch (e) { db.close();reject(e); }

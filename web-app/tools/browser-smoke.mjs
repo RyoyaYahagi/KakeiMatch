@@ -42,6 +42,7 @@ async function appendViaUI(p,{kind='支出を手で入力',title='木の実食�
   await pageLabel(p,'金額（円）').fill(value);
   await pageLabel(p,kind==='収入'?'内容':'店名').fill(title);
   if(account)await pageLabel(p,'支払元').selectOption(account);
+  await pageLabel(p,'カテゴリ').selectOption({label:kind==='収入'?'給与':'食費'});
   if(repeat)await pageLabel(p,'くり返し').selectOption(repeat);
   await click(p,'登録する');await waitHeading(p,'記録');
 }
@@ -69,15 +70,15 @@ try {
   await dialog.getByLabel('種類',{exact:true}).selectOption('credit_card');
   await dialogClick(p,'追加する');await dialog.waitFor({state:'hidden'});
   const card=(await backend(p)).accounts[0].id;
-  await pageLabel(p,'金額（円）').fill('1100');await pageLabel(p,'店名').fill('木の実食堂');
+  await pageLabel(p,'金額（円）').fill('1100');await pageLabel(p,'店名').fill('木の実食堂');await pageLabel(p,'カテゴリ').selectOption({label:'食費'});
   await click(p,'登録する');await waitHeading(p,'記録');
   assert.match(await p.locator('.row-new').innerText(),/木の実食堂/);
   end('その場で支払元追加・支出登録・新規行強調');
   await appendViaUI(p,{kind:'収入',title:'検証用の収入',value:'20000',account:card,repeat:'monthly'});
   const beforeReceipt=await backend(p);
   assert.equal(beforeReceipt.transactions.length,2);assert.equal(beforeReceipt.schedules.length,1);
-  assert.equal(beforeReceipt.schedules[0].postsTransaction,false);
-  end('収入と未自動登録のくり返し設定');
+  assert.equal(beforeReceipt.schedules[0].postsTransaction,true);
+  end('収入と自動登録のくり返し設定（当日二重計上なし）');
   await tab(p,'home');
   await p.locator('[data-action=income-toggle]').click();
   const incomeCat=p.locator('.cat-rows').getByRole('button',{name:/給与/});
@@ -92,7 +93,7 @@ try {
   await p.getByAltText('選んだレシート写真').waitFor();
   assert.equal(await p.getByRole('button',{name:'AIで読み取る',exact:true}).isDisabled(),true);
   assert.equal((await backend(p)).receiptDrafts[0].image?.size,image.length);
-  await pageLabel(p,'金額（円）').fill('628');await pageLabel(p,'店名').fill('小さな日用品店');
+  await pageLabel(p,'金額（円）').fill('628');await pageLabel(p,'店名').fill('小さな日用品店');await pageLabel(p,'カテゴリ').selectOption({label:'日用品'});
   await click(p,'登録する');await waitHeading(p,'記録');
   const afterReceipt=await backend(p);
   assert.equal(afterReceipt.receiptDrafts[0].image,null);assert.equal(afterReceipt.receiptDrafts[0].status,'registered');

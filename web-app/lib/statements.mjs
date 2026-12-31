@@ -1,10 +1,12 @@
-import {newId,validDay,yen} from './ledger.mjs';
+import {newId,validDay,yen,transactionDelta,requiresSamePaymentSource} from './ledger.mjs';
+import {suggestCategory} from './category-rules.mjs';
+import {runReconciliationEngine,merchantAliasKey} from './reconciliation-engine-ios-port.mjs';
 
 const DAY=864e5,MAX_BYTES=5*1024*1024,MAX_ROWS=20000,MAX_FIELD=2000;
 const paypayHeader=['利用日/キャンセル日','利用店名・商品名','利用者','決済方法','支払区分','利用金額','手数料','支払総額','当月支払金額','翌月以降繰越金額','調整額','当月お支払日'];
 const rakuten11=['利用日','利用店名・商品名','利用者','支払方法','利用金額','手数料/利息','支払総額','{month}月支払金額','当月請求額','{month}月繰越残高','新規サイン'];
 const rakuten12=['利用日','利用店名・商品名','利用者','支払方法','利用金額','手数料/利息','支払総額','支払月','{month}月支払金額','当月請求額','{month}月繰越残高','{month}月以降請求額'];
-const aliases=new Map([['rakuten','rakuten_card'],['rakuten_card','rakuten_card'],['smbc','smbc_card'],['smbc_card','smbc_card'],['paypay','paypay_card'],['paypay_card','paypay_card']]);
+const aliases=new Map([['rakuten','rakuten_card'],['rakuten_card','rakuten_card'],['smbc','smbc_card'],['smbc_card','smbc_card'],['paypay','paypay_card'],['paypay_card','paypay_card'],['aeon','aeon_card'],['aeon_card','aeon_card']]);
 export const statementProvider=p=>aliases.get(p)??null;
 const enc=new TextEncoder();
 const matchHeader=(row,tmpl)=>row?.length===tmpl.length&&tmpl.every((x,i)=>{
@@ -154,16 +156,67 @@ function paypay(rows,out,review) {
   }
   return {headerSignature:'paypay-card-statement-v1',totalRows:body.length};
 }
+function aeon(rows,out,review,exempt) {
+  const same=(a,b)=>Array.isArray(a)&&a.length===b.length&&a.every((x,i)=>x===b[i]);
+  const accountHeader=['金融機関','支店','口座番号','名義人','','','','',''];
+  const detailTitle=['ご利用明細','','','','','','','',''];
+  const detailHeader=['ご利用日','利用者区分','ご利用先','支払方法','','','ご利用金額','備考',''];
+  const splitTitle=['分割・ボーナス払い明細','','','','','','','',''];
+  const splitHeaders=['ご利用日','ご利用先','支払回数','ご利用金額','実質年率','お支払い総額','今回ご請求金額','内手数料','今回回数'];
+  const empty=arr=>arr.every(x=>!x);
+  if(rows.length<10||rows.some(r=>r.length!==9)||
+    rows[0][0]!=='ご利用カード'||!rows[0][1].trim()||!empty(rows[0].slice(2))||
+    rows[1][0]!=='今回ご請求金額'||!rows[1][1].trim()||parseYen(rows[1][1])==null||!empty(rows[1].slice(2))||
+    rows[2][0]!=='お支払い日'||!rows[2][1].trim()||!empty(rows[2].slice(2))||
+    rows[3][0]!=='ご指定口座'||!empty(rows[3].slice(1))||!same(rows[4],accountHeader)||!empty(rows[5].slice(4))||
+    !same(rows[6],detailTitle)||!same(rows[7],detailHeader))throw fails('イオンカードのCSV構造を確認してください。');
+  const splitIndex=rows.findIndex((r,i)=>i>=8&&same(r,splitTitle));
+  if(splitIndex<8||!same(rows[splitIndex+1],splitHeaders))throw fails('イオンカードの分割明細の見出しを確認してください。');
+  const detail=rows.slice(8,splitIndex),split=rows.slice(splitIndex+2);
+  if(!detail.length&&!split.length||split.some(r=>[detailTitle,detailHeader,splitTitle,splitHeaders].some(h=>same(r,h))))
+    throw fails('イオンカードの明細構造を確認してください。');
+  const canceled=new Set();let reviewed=0,sum=0;
+  const invalid=(n,reason)=>{review(n,reason);reviewed++;};
+  for(const r of detail){const a=parseYen(r[6],true);if(a!=null&&a<0)canceled.add(JSON.stringify([r[2].trim(),-a]));}
+  for(let i=0;i<detail.length;i++){
+    const r=detail[i],n=i+9;
+    if(r.every(x=>!x.trim())){exempt(n);continue;}
+    const raw=r[0].trim(),d=/^\d{6}$/.test(raw)?'20'+raw.slice(0,2)+'-'+raw.slice(2,4)+'-'+raw.slice(4,6):null;
+    const a=parseYen(r[6],true),merchant=r[2],method=r[3].trim(),note=r[7].trim();
+    let reason;
+    if(!d||!validDay(d))reason='利用日を確認できません';
+    else if(!merchant.trim())reason='利用先を確認できません';
+    else if(/年会費|手数料|キャッシング|利息|遅延損害金|取消|キャンセル|返金|返品|ボーナス|海外利用/.test(merchant))reason='特殊な利用の可能性があります';
+    else if(/取消|キャンセル|返金|返品/.test(note))reason='返金・取消の可能性があります';
+    else if(!r[6].trim()||a==null)reason='利用金額を確認できません';
+    else if(a<0)reason='返金・取消の可能性があります';
+    else if(canceled.has(JSON.stringify([merchant.trim(),a])))reason='同じCSVにキャンセル明細があるため確認してください';
+    else if(a<=0)reason='利用金額を確認できません';
+    else if(method!=='１回')reason='1回払い以外の可能性があります';
+    else if(r[4].trim()||r[5].trim()||r[8].trim())reason='通常購入の形式ではありません';
+    if(reason){invalid(n,reason);continue;}
+    sum=yen(sum+a,{negative:false});
+    out.push(resultRow('aeon_card',d,a,merchant,[method],{paymentMethod:'1回払い'}));
+  }
+  for(let i=0;i<split.length;i++){
+    const n=splitIndex+3+i;
+    if(split[i].every(x=>!x.trim()))exempt(n);
+    else invalid(n,'分割・ボーナス払い明細のため確認してください');
+  }
+  if(!reviewed&&sum!==parseYen(rows[1][1]))throw fails('イオンカードの請求合計が一致しません。');
+  return {headerSignature:'aeon-card-cp932-v1',totalRows:detail.length+split.length};
+}
 export function parseStatementCSV(input,provider) {
   const p=statementProvider(provider);if(!p)throw fails('対応するカード明細を選択してください。');
   const raw=typeof input==='string'?enc.encode(input):input instanceof Uint8Array?input:input instanceof ArrayBuffer?new Uint8Array(input):null;
   if(!raw?.length||raw.length>MAX_BYTES||raw.includes(0))throw fails('空のファイル・5 MiB超・無効な文字は取り込めません。');
-  let text, encoding=p==='smbc_card'?'cp932':raw[0]===239&&raw[1]===187&&raw[2]===191?'utf-8-bom':'utf-8';
-  try{text=typeof input==='string'?input.replace(/^\uFEFF/,''):new TextDecoder(p==='smbc_card'?'shift_jis':'utf-8',{fatal:true}).decode(raw);}
+  const legacyEncoding=p==='smbc_card'||p==='aeon_card';
+  let text, encoding=legacyEncoding?'cp932':raw[0]===239&&raw[1]===187&&raw[2]===191?'utf-8-bom':'utf-8';
+  try{text=typeof input==='string'?input.replace(/^\uFEFF/,''):new TextDecoder(legacyEncoding?'shift_jis':'utf-8',{fatal:true}).decode(raw);}
   catch{throw fails('明細ファイルの文字コードを確認してください。');}
   const rows=csvRecords(text);
   const reviewRows=[],excludedRows=[],out=[];
-  const parse=p==='rakuten_card'?rakuten:p==='smbc_card'?smbc:paypay;
+  const parse=p==='rakuten_card'?rakuten:p==='smbc_card'?smbc:p==='aeon_card'?aeon:paypay;
   const result=parse(rows,out,(rowNumber,reason)=>reviewRows.push({rowNumber,reason}),rowNumber=>excludedRows.push(rowNumber));
   if(result.totalRows>MAX_ROWS)throw fails('明細が20,000件を超えています。');
   const counts=new Map();
@@ -199,7 +252,8 @@ export function importStatement(state,rows,{provider,accountId,cardId}={}) {
       duplicates++;continue;
     }
     if(legacy.has(identity(row,null))||legacyOrdinals.has(JSON.stringify([accountId,row.fingerprint])))throw Error('支払元未指定の既存明細と重複するため取り込みを止めました。');
-    const item={...row,id:statementDigest(JSON.stringify([p,row.externalId??row.fingerprint,row.externalId?null:row.duplicateOrdinal,accountId])),accountId,cardId:cardId??accountId,importId:targetId};
+    const item={...row,id:statementDigest(JSON.stringify([p,row.externalId??row.fingerprint,row.externalId?null:row.duplicateOrdinal,accountId])),accountId,cardId:cardId??accountId,importId:targetId,
+      suggestedCategoryId:suggestCategory(state,{payee:row.payee,kind:'expense'})};
     additions.push(item);keys.set(k,item);
   }
   imports.push({id:targetId,provider:p,accountId,cardId:cardId??accountId,fileHash:rows.fileHash,encoding:rows.encoding,
@@ -208,57 +262,78 @@ export function importStatement(state,rows,{provider,accountId,cardId}={}) {
   state.statements.push(...additions);
   return {added:additions.length,duplicates,reviewRows:rows.reviewRows??[],excludedRows:rows.excludedRows??0,importId:targetId};
 }
-const norm=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
-const dateMS=d=>Date.parse(d+'T00:00:00Z');
-const dayShift=(d,k)=>new Date(dateMS(d)+k*DAY).toISOString().slice(0,10);
-const slot=(amount,date)=>JSON.stringify([amount,date]);
-const perfect=(amount,date,account,merchant)=>JSON.stringify([amount,date,account,merchant]);
+function nativeRecon(state) {
+  return state.native?.extra?.find(([key])=>key==='service-state')?.[1]?.[0]?.v?.reconciliation??{};
+}
+function receiptIdentity(state,txId) {
+  const receipt=state.receiptDrafts.find(r=>r.status==='registered'&&r.transactionId===txId);
+  return receipt?.id??'actual:'+txId;
+}
 export function runMatching(state) {
   const latest=new Map(state.matches.map(x=>[x.statementId,x]));
   const allTx=new Map(state.transactions.map(t=>[t.id,t]));
   const active=new Map(state.accounts.filter(a=>!a.closed&&a.type!=='cash').map(a=>[a.id,a]));
-  const locked=new Set(),held=new Set();
+  const locked=new Set(),held=new Set(),native=nativeRecon(state);
+  const heldManual=new Set();
   for(const row of state.matches) {
     if(row.status==='matched'&&allTx.has(row.transactionId)){locked.add(row.transactionId);held.add(row.statementId);}
-    if(row.status==='ignored'||(row.manual&&row.action==='different'))held.add(row.statementId);
+    if(row.status==='ignored')held.add(row.statementId);
+    if(row.manual&&row.action==='different'){held.add(row.statementId);heldManual.add(row.statementId);}
+    if(row.source==='ios'&&row._native&&['pending','processing','failed'].includes(row._native.status))held.add(row.statementId);
   }
-  const amounts=new Map(), exact=new Map();
+  for(const x of native.manualStatementIds??[])heldManual.add(x);
+  const actualReceiptIds=new Map();
+  for(const r of state.receiptDrafts)if(r.status==='registered'&&r.transactionId&&!actualReceiptIds.has(r.transactionId))actualReceiptIds.set(r.transactionId,r.id);
+  const receipts=[],byReceipt=new Map(),counts=new Map();
   for(const t of state.transactions){
-    if(t.kind!=='expense'||(t.signedAmount!=null&&t.signedAmount>=0)||t.amount<=0||t.cleared||locked.has(t.id)||!active.has(t.accountId))continue;
-    const key=slot(t.amount,t.date),a=amounts.get(key)??[];
-    if(a.length<13)a.push(t);amounts.set(key,a);
-    const merchant=norm(t.payee);if(!merchant)continue;
-    const x=perfect(t.amount,t.date,t.accountId,merchant), e=exact.get(x)??[];
-    if(e.length<2)e.push(t);exact.set(x,e);
+    if(t.kind!=='expense'||transactionDelta(t)>=0||t.cleared||locked.has(t.id)||!active.has(t.accountId))continue;
+    const id=actualReceiptIds.get(t.id)??'actual:'+t.id;
+    if(byReceipt.has(id))throw Error('照合対象のレシートが重複しています。');
+    byReceipt.set(id,t);
+    receipts.push({receiptId:id,actualTransactionId:t.id,merchant:t.payee??'',purchasedDate:t.date,amountYen:t.amount,actualAccountId:t.accountId});
+    const day=Math.floor(Date.parse(t.date+'T00:00:00Z')/DAY);counts.set(day,(counts.get(day)??0)+1);
   }
-  const rows=state.statements.filter(x=>!held.has(x.id)), auto=new Map(), proposals=new Map();
-  for(const s of rows) {
-    if(s.kind==='refund'||!validDay(s.date))continue;
-    const merchant=norm(s.payee);
-    const p=exact.get(perfect(s.amount,s.date,s.accountId,merchant));
-    if(p?.length===1&&p[0].excluded!==true){proposals.set(s.id,p[0]);auto.set(p[0].id,(auto.get(p[0].id)??0)+1);}
+  const imports=new Map((state.imports??[]).map(r=>[r.id,r]));
+  const statements=state.statements.map(r=>{
+    const explicit=r.accountId??imports.get(r.importId)?.accountId;
+    const ids=active.has(explicit)?[explicit]:[...active.values()].filter(a=>a.statementProvider===r.provider).map(a=>a.id);
+    return {statementTransactionId:r.id,provider:r.provider,externalId:r.externalId??null,kind:r.kind??'purchase',
+      usedDate:r.date,postedDate:r.postedDate??null,merchant:r.payee??'',amountYen:r.amount,paymentMethod:r.paymentMethod??null,preferredAccountIds:ids};
+  });
+  let cells=0;
+  for(const row of statements){
+    if(row.kind!=='purchase'||held.has(row.statementTransactionId))continue;
+    const day=Math.floor(Date.parse(row.usedDate+'T00:00:00Z')/DAY);
+    for(let delta=-7;delta<=7;delta++)cells+=counts.get(day+delta)??0;
+    if(cells>250000)throw Error('照合候補が多すぎます。明細の対象期間を分けて確認してください。');
   }
-  const now=new Date().toISOString(), results=[];
+  const pairs=new Set((state.reconciliationRejections??native.rejections??[]).map(r=>r.statementId+'\0'+r.receiptId));
+  const aliasSet=new Set((native.aliases??[]).map(r=>merchantAliasKey(r.merchant,r.aliasMerchant)));
+  const suspectIds=new Set((state.native?.extra?.find(([n])=>n==='suspected')?.[1]??[]).map(r=>r.v?.statementId));
+  const blockedIds=new Set([...held,...suspectIds]);
+  const requireSource=requiresSamePaymentSource(state);
+  const result=runReconciliationEngine({statements,receipts,aliases:aliasSet,excludedStatementIds:blockedIds,
+    manualStatementIds:heldManual,rejectedPairs:pairs,requireSamePaymentSourceForAutoMatch:requireSource});
+  const byStatement=new Map(result.statementResults.map(r=>[r.statementTransactionId,r]));
+  const candidateIndex=new Map();
+  for(const c of result.candidates){
+    const tx=byReceipt.get(c.receiptId);if(!tx)continue;
+    const list=candidateIndex.get(c.statementTransactionId)??[];
+    list.push({...c,transactionId:tx.id});candidateIndex.set(c.statementTransactionId,list);
+  }
+  const now=new Date().toISOString(),results=[];
   for(const s of state.statements){
     const previous=latest.get(s.id);
-    if(held.has(s.id)){results.push(previous);continue;}
-    const p=proposals.get(s.id);
-    const candidateRows=[];
-    if(s.kind!=='refund'&&validDay(s.date)){
-      for(const d of [0,-1,1,-2,2,-3,3,-4,4,-5,5,-6,6,-7,7]) for(const t of amounts.get(slot(s.amount,dayShift(s.date,d)))??[])candidateRows.push(t);
-    }
-    candidateRows.sort((a,b)=>{
-      const score=t=>Number(t.accountId===s.accountId)*50+Number(norm(t.payee)===norm(s.payee))*20-Math.abs(dateMS(t.date)-dateMS(s.date))/DAY;
-      return score(b)-score(a)||a.id.localeCompare(b.id);
-    });
-    const ids=candidateRows.slice(0,12).map(t=>t.id);
-    // An exact row may be contested by more than one statement; never auto-assign in that case.
-    if(p&&auto.get(p.id)===1) {
-      results.push({id:previous?.id??newId(),statementId:s.id,transactionId:p.id,status:'matched',manual:false,action:'same',candidates:ids,
-        reason:'同じカード・日付・金額・利用先の候補が1件',createdAt:previous?.createdAt??now,updatedAt:now,_native:previous?._native});continue;
-    }
-    results.push({id:previous?.id??newId(),statementId:s.id,transactionId:null,status:ids.length?'review':'missing',manual:false,
-      candidates:ids,reason:ids.length?'候補を確認してください':s.kind==='refund'?'返金は手動で確認してください':'同額の記録が見つかりません',
+    if(held.has(s.id)&&previous){results.push(previous);continue;}
+    const c=candidateIndex.get(s.id)??[],ids=c.map(x=>x.transactionId),calc=byStatement.get(s.id);
+    const tx=calc?.matchedReceiptId?byReceipt.get(calc.matchedReceiptId):null;
+    // Excluded spending is never silently auto-confirmed. The generated engine also
+    // requires actual merchant evidence instead of the native amount-only score promotion.
+    const matched=calc?.status==='matched'&&tx&&!tx.excluded;
+    results.push({id:previous?.id??newId(),statementId:s.id,transactionId:matched?tx.id:null,
+      status:matched?'matched':c.length||suspectIds.has(s.id)?'review':'missing',
+      manual:false,action:matched?'same':undefined,candidates:ids,candidateDetails:c,ruleVersion:result.ruleVersion,
+      reason:matched?'利用先・金額・日付の確信度が高く、競合がありません':suspectIds.has(s.id)?'iOSからの確認待ち':c.length?'候補を確認してください':s.kind==='refund'?'返金は手動で確認してください':'一致候補が見つかりません',
       createdAt:previous?.createdAt??now,updatedAt:now,_native:previous?._native});
   }
   state.matches=results;
@@ -274,8 +349,15 @@ export function resolveMatch(state,statementId,action,transactionId) {
     if(state.matches.some(m=>m.statementId!==s.id&&m.status==='matched'&&m.transactionId===tx.id))throw Error('この支出は別の明細で照合済みです。');
   }
   const now=new Date().toISOString(),prior=state.matches.find(m=>m.statementId===s.id);
+  let rejected;
+  if(action==='different'&&transactionId){
+    if(!prior?.candidates?.includes(transactionId)||!state.transactions.some(t=>t.id===transactionId))throw Error('候補が変更されています。再照合してください。');
+    const receiptId=receiptIdentity(state,transactionId),list=state.reconciliationRejections??(state.reconciliationRejections=[]);
+    if(!list.some(r=>r.statementId===s.id&&r.receiptId===receiptId))list.push({runId:newId(),statementId:s.id,receiptId});
+    rejected=transactionId;
+  }
   const value={...prior,id:prior?.id??newId(),statementId:s.id,transactionId:tx?.id??null,status:tx?'matched':action==='ignore'?'ignored':'missing',
-    action,manual:true,reason:action==='different'?'別の支出として確認':'利用者が確認',createdAt:prior?.createdAt??now,updatedAt:now,source:'web'};
+    action,manual:true,candidates:rejected?(prior?.candidates??[]).filter(id=>id!==rejected):prior?.candidates,reason:action==='different'?'別の支出として確認':'利用者が確認',createdAt:prior?.createdAt??now,updatedAt:now,source:'web'};
   if(prior)state.matches[state.matches.indexOf(prior)]=value;
   else state.matches.push(value);
   return value;

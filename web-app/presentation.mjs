@@ -33,7 +33,7 @@ export const e=(value='')=>String(value??'').replace(/[&<>"']/g,c=>escaping[c]);
 export const yen=(v)=>'¥'+Intl.NumberFormat('ja-JP').format(Math.abs(Number(v)||0));
 export const signed=(v)=>((Number(v)||0)<0?'−':(Number(v)||0)>0?'+':'')+yen(v);
 export const kindLabel=(k)=>({expense:'支出',income:'収入',transfer:'振替',adjustment:'残高調整'})[k]||'記録';
-export const providerLabel=(p)=>({rakuten:'楽天カード',rakuten_card:'楽天カード',smbc:'三井住友カード',smbc_card:'三井住友カード',paypay:'PayPayカード',paypay_card:'PayPayカード'})[p]||'カード';
+export const providerLabel=(p)=>({rakuten:'楽天カード',rakuten_card:'楽天カード',smbc:'三井住友カード',smbc_card:'三井住友カード',paypay:'PayPayカード',paypay_card:'PayPayカード',aeon:'イオンカード',aeon_card:'イオンカード'})[p]||'カード';
 export function amountLabel(t) {
   if (t.kind==='adjustment') return signed(t.delta??t.amount);
   if (t.signedAmount!==null&&t.signedAmount!==undefined) return signed(t.signedAmount);
@@ -81,3 +81,20 @@ export function parseYen(value,{zero=false,signed=false}={}) {
   if (!Number.isSafeInteger(n)||Math.abs(n)>99999999999||(!zero&&n===0)) throw Error('金額が入力できる範囲を超えています。');
   return n;
 }
+
+// Same signed category contribution as the monthly ledger; a discount can be negative.
+export function categoryContribution(t,categoryId){
+  const delta=t.signedAmount??(t.kind==='expense'?-t.amount:t.amount);
+  if(!t.splits?.length)return (t.categoryId??null)===(categoryId??null)?Math.abs(delta):0;
+  const sign=delta<0?-1:1;
+  return t.splits.filter(x=>(x.categoryId??null)===(categoryId??null)).reduce((n,x)=>n+(x.signedAmount==null?x.amount:x.signedAmount*sign),0);
+}
+
+const categoryOrderTerms=[
+  ['食費','食料','食品'],['外食','飲食店','カフェ'],['日用品','生活用品'],
+  ['衣服','衣類','被服','美容'],['交通','電車','バス','ガソリン'],['医療','健康','病院','薬'],
+  ['家電','デジタル','ガジェット'],['娯楽','趣味','レジャー'],['AI','ソフトウェア','アプリ'],
+  ['通信','携帯','スマホ','インターネット'],['教育','学習','教材','資格'],['交際','プレゼント','贈答'],
+  ['住居','家賃','住宅'],['光熱','水道','電気','ガス'],
+];
+export const categoryRank=name=>{const v=categoryOrderTerms.findIndex(words=>words.some(x=>String(name??'').includes(x)));return v<0?999:v;};

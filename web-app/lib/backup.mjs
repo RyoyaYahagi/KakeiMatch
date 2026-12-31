@@ -113,6 +113,32 @@ function projectTransactions(values, adjustments, fallback, accounts) {
   check(mapped.every(t=>accounts.has(t.accountId)&&(!t.toAccountId||accounts.has(t.toAccountId))));
   return mapped;
 }
+function projectHistoryRows(values,fallback) {
+  check(Array.isArray(values));
+  const index=new Map(values.map(t=>[t.id,t])),out=[];
+  for(const t of values){
+    const row=transactionProjection(t,fallback);
+    if(t.kind==='transfer'){
+      const peer=index.get(t.transferId);
+      if(peer&&t.amountYen>0)continue;
+      row.toAccountId=peer?.accountId??t.transferAccountId;row._peer=peer;
+    }
+    out.push(row);
+  }
+  return out;
+}
+function projectRecurringGeneration(g,fallback) {
+  check(validId(g.id)&&validId(g.scheduleId)&&Array.isArray(g.occurrences));
+  return {...g,occurrences:g.occurrences.map(o=>{
+    check(validDay(o.date)&&['created','retained','deleted'].includes(o.status));
+    return {...o,transaction:transactionProjection(o.transaction,g.createdAt??fallback),_native:o};
+  }),_native:g};
+}
+function projectMoneyForwardHistory(b,fallback) {
+  check(validId(b.id)&&Array.isArray(b.rows)&&['completed','undone'].includes(b.status));
+  return {...b,rows:b.rows.map(r=>({...r,transaction:r.transaction?transactionProjection(r.transaction,b.createdAt??fallback):undefined,
+    retained:b.status==='undone'&&r.status==='created',_native:r})),_native:b};
+}
 function budgetRows(original,native) {
   const result=[];
   function put(categoryId,month,amount,source) {
@@ -191,8 +217,14 @@ function projectReceipts(values, drafts, artifacts) {
     const v=d?.value, confirmed=raw.confirmedValue;
     const fields=v?{payee:v.merchant,date:v.purchasedDate,amount:v.totalAmountText,accountId:v.accountId,categoryId:v.categoryId,note:v.memo??'',excluded:v.excludedFromSpending??false}
       :confirmed?{payee:confirmed.merchant,date:confirmed.purchasedDate,amount:confirmed.totalAmountYen,accountId:confirmed.accountId,categoryId:confirmed.categoryId,note:confirmed.memo??'',excluded:confirmed.excludedFromSpending??false}:{};
+    if(v) {
+      fields.splits=(v.items??[]).map(i=>({...i,amount:i.amountYen??'',note:i.name,categoryId:i.categoryId??'',taxRate:i.taxRatePercent??''}));
+      fields.adjustments=(v.adjustments??[]).map(a=>({...a,amount:a.amountYen,targetItemId:a.targetItemId??''}));
+      if(v.taxes!=null)fields.taxes=v.taxes.map(t=>({...t,rate:t.ratePercent,base:t.taxableAmountYen,amount:t.taxAmountYen}));
+      fields.taxAmount=v.taxAmountText;
+    }
     const item={id:raw.id,status:receiptStatuses.get(raw.registration.status),transactionId:raw.registration.actualTransactionId??null,
-      createdAt:raw.createdAt,updatedAt:raw.updatedAt,draftUpdatedAt:d?.updatedAt,fields,image:null,_native:raw,_draft:d};
+      createdAt:raw.createdAt,updatedAt:raw.updatedAt,draftUpdatedAt:d?.updatedAt,fields,image:null,confirmedValue:confirmed?clone(confirmed):undefined,_native:raw,_draft:d};
     const id=raw.image?.blobId;
     if(raw.image && id) {
       const artifact=artifacts.get(id);
@@ -287,6 +319,16 @@ export async function readBackup(blob) {
     const art=await decodeArtifacts(parsedArtifacts,artifacts,manifest.formatVersion);
     const {items,orphanDrafts}=projectReceipts([...domainIndex(vals('receipts'),'レシート').values()],vals('receipt-drafts'),art);
     state.receiptDrafts=items;
+    state.payroll=clone(vals('payroll'));
+    check(![...art.values()].some(a=>/payroll|salary|pay-slip/i.test(a.metadata.ownerKind)),'給与明細の写真を含む形式は復元できません。iOS版から写真なしで書き出してください。');
+    state.recurringHistory=clone(service.occurrences);
+    state.scheduleAudits=clone(master.scheduleAudits??[]);
+    state.recurringGenerations=(master.catchUps??[]).map(g=>projectRecurringGeneration(g,exportedAt));
+    state.moneyForward=(master.moneyForward??[]).map(b=>projectMoneyForwardHistory(b,exportedAt));
+    state.moneyForwardRules=clone(master.moneyForwardRules??{categories:{},accounts:{}});
+    state.editHistory=ledger.edits.map(e=>({...e,before:projectHistoryRows(e.before,exportedAt),after:projectHistoryRows(e.after,exportedAt),_native:e}));
+    state.ruleOverrides=clone(vals('rule-overrides'));
+    state.reconciliationRejections=clone(service.reconciliation?.rejections??[]);
     state.schedules=Array.from(domainIndex(vals('recurring'),'定期登録').values(),s=>({...s,amount:yen(s.amountYen),date:s.startDate,excluded:s.excludedFromSpending===true,_native:s}));
     state.rules=vals('rules').map(r=>({...r,id:r.targetType+':'+r.normalizedName,_native:r}));
     state.settings={...one('settings')};
@@ -341,7 +383,8 @@ function sameProjectedTransaction(t) {
   if(!o||t.id!==o.id||t.kind!==o.kind||t.date!==o.date||t.accountId!==o.accountId||
     signed(t)!==o.amountYen||t.payee!==(o.payeeName??'')||t.note!==(o.memo??'')||
     (t.categoryId??null)!==(o.categoryId??null)||Boolean(t.excluded)!==Boolean(o.excludedFromSpending)||
-    Boolean(t.cleared)!==Boolean(o.cleared)||Boolean(t.reconciled)!==Boolean(o.reconciled)) return false;
+    Boolean(t.cleared)!==Boolean(o.cleared)||Boolean(t.reconciled)!==Boolean(o.reconciled)||
+    (t.importedId??o.importedId)!==o.importedId||t.updatedAt!==(o.updatedAt??t.createdAt)) return false;
   if(t.kind==='transfer'&&t.toAccountId!==t._peer?.accountId)return false;
   const parts=t.splits??[], prior=o.splits??[];
   return parts.length===prior.length&&parts.every((p,i)=>{
@@ -369,7 +412,14 @@ function nativeTransactions(s,payees) {
       payeeName:t.payee||undefined,accountId:t.accountId,cleared:t.cleared??t._native?.cleared??false,
       excludedFromSpending:t.excluded===true,categoryId:t.categoryId??undefined,memo:t.note||undefined,
       importedId:t.importedId||t._native?.importedId||(t.kind==='transfer'?'web:'+t.id:undefined),
+      reconciled:Boolean(t.reconciled)!==Boolean(t._native?.reconciled)?t.reconciled:t._native?.reconciled,
       updatedAt:isInstant(t.updatedAt)?t.updatedAt:undefined});
+    if(t.kind!=='transfer'&&t._native?.payeeId&&t.payee!==(t._native.payeeName??'')) {
+      // Do not keep an old merchant ID attached to a changed merchant name.
+      // Preserve all existing payees; the native domain permits a nil payee ID.
+      const exact=payees.filter(p=>!p.transferAccountId&&p.name===t.payee);
+      if(exact.length===1)item.payeeId=exact[0].id;else delete item.payeeId;
+    }
     if(t.kind==='transfer') {
       const outPayee=getTransferPayee(t.toAccountId), inPayee=getTransferPayee(t.accountId);
       const peerId=t._peer?.id??'web-transfer:'+t.id;
@@ -420,6 +470,40 @@ function addArtifact(art,id,blob,meta,preserve=false) {
   check(artifactPath(id).length<=256&&blob instanceof Blob);
   art.set(id,{blob,meta,preserve,checkPeers:[]});
 }
+function draftNumber(value,{optional=false}={}) {
+  if(value==null||value===''){if(optional)return undefined;throw Error('レシート下書きの税・調整を確認してください。');}
+  const text=String(value).normalize('NFKC').trim();
+  check(/^-?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)$/.test(text),'レシート下書きの未確定の金額はiOS形式に書き出せません。入力を確認してください。');
+  return yen(Number(text.replaceAll(',','')));
+}
+function draftItems(fields,old) {
+  if(!Array.isArray(fields.splits))return fields.receiptItems??fields.items??old?.items??[];
+  return fields.splits.map(x=>{
+    const prior=(old?.items??[]).find(y=>y.id===x.id)??{};
+    const id=x.id??prior.id;check(validId(id),'品目の識別子を確認してください。');
+    const rate=x.taxRate===''||x.taxRate==null?undefined:Number(x.taxRate);
+    check(rate==null||(Number.isFinite(rate)&&rate>0&&rate<=100),'品目の税率を確認してください。');
+    return stripUndefined({...prior,id,name:x.note??x.name??prior.name??'',
+      amountYen:draftNumber(x.amount??x.amountYen,{optional:true}),categoryId:x.categoryId||undefined,
+      quantity:x.quantity??prior.quantity,unitPriceYen:x.unitPriceYen??prior.unitPriceYen,taxRatePercent:rate});
+  });
+}
+function draftAdjustments(fields,old) {
+  if(!Array.isArray(fields.adjustments))return old?.adjustments??[];
+  return fields.adjustments.map(x=>{
+    const prior=(old?.adjustments??[]).find(y=>y.id===x.id)??{};
+    const id=x.id??prior.id;check(validId(id),'調整の識別子を確認してください。');
+    return stripUndefined({...prior,id,label:x.label??prior.label??'',
+      amountYen:draftNumber(x.amount??x.amountYen),targetItemId:x.targetItemId||undefined});
+  });
+}
+function draftTaxes(fields,old) {
+  if(!Array.isArray(fields.taxes))return old?.taxes;
+  return fields.taxes.map(x=>{
+    const rate=Number(x.rate??x.ratePercent);check(Number.isFinite(rate)&&rate>0&&rate<=100,'税率を確認してください。');
+    return {ratePercent:rate,taxableAmountYen:draftNumber(x.base??x.taxableAmountYen),taxAmountYen:draftNumber(x.amount??x.taxAmountYen)};
+  });
+}
 function nativeReceipts(s,artifacts,now) {
   const oldDrafts=s.native?.orphans??[];
   const raws=[],drafts=oldDrafts.slice();
@@ -442,7 +526,7 @@ function nativeReceipts(s,artifacts,now) {
         retention:r.nativeImageRemoved||r.imageRetention==='removed'?'removed':original?.retention};
     }
     if(raw.image?.retention==='removed'&&!r.image)image={...raw.image,retention:'removed'};
-    let confirmed=raw.confirmedValue;
+    let confirmed=r.confirmedValue??raw.confirmedValue;
     if(t&&status==='applied'&&(!confirmed||raw.registration?.status!=='applied')) {
       confirmed=stripUndefined({...confirmed,merchant:t.payee||fields.payee||'',purchasedDate:t.date,totalAmountYen:t.amount,
         accountId:t.accountId,categoryId:t.categoryId??'',excludedFromSpending:t.excluded,memo:t.note||undefined});
@@ -463,8 +547,9 @@ function nativeReceipts(s,artifacts,now) {
       const d=r._draft??{};
       const value={...(d.value??{}),merchant:fields.payee??fields.merchant??d.value?.merchant??'',purchasedDate:fields.date??d.value?.purchasedDate??'',
         totalAmountText:String(fields.amount??d.value?.totalAmountText??''),categoryId:fields.categoryId??d.value?.categoryId??'',
-        accountId:fields.accountId??d.value?.accountId??'',items:d.value?.items??[],adjustments:d.value?.adjustments??[],
-        taxAmountText:d.value?.taxAmountText??'',excludedFromSpending:fields.excluded??d.value?.excludedFromSpending??false,
+        accountId:fields.accountId??d.value?.accountId??'',items:draftItems(fields,d.value),adjustments:draftAdjustments(fields,d.value),
+        taxes:draftTaxes(fields,d.value),
+        taxAmountText:fields.taxAmount??fields.taxAmountText??(fields.taxAmountYen!=null?String(fields.taxAmountYen):undefined)??d.value?.taxAmountText??'',excludedFromSpending:fields.excluded??d.value?.excludedFromSpending??false,
         memo:fields.note===''&&d.value?.memo==null?undefined:fields.note??d.value?.memo};
       if(r._draft&&JSON.stringify(value)===JSON.stringify(d.value)&&!r.draftUpdatedAt)drafts.push(d);
       else drafts.push({id:d.id??r.id,kind:d.kind??'category-state',value,updatedAt:isInstant(r.draftUpdatedAt)?r.draftUpdatedAt:updatedAt});
@@ -529,6 +614,34 @@ function nativeMatching(s,prior,runs,now) {
   // Keep learned aliases, rejections and undo history, invalidate only its cached calculation.
   return {resolutions:survive,appendedRun:run};
 }
+function historyTransactions(state,list,payees) {
+  return nativeTransactions({...state,transactions:list},payees).txs;
+}
+function historyTransaction(state,t,payees) {
+  const one=historyTransactions(state,[t],payees);check(one.length===1,'履歴の取引形式を確認してください。');return one[0];
+}
+function nativeRecurringGeneration(state,g,payees) {
+  return stripUndefined({...g._native,id:g.id,scheduleId:g.scheduleId,input:g.input,createdAt:g.createdAt,undoneAt:g.undoneAt,
+    occurrences:g.occurrences.map(o=>stripUndefined({...o._native,date:o.date,status:o.status,
+      transaction:o._native?.transaction??historyTransaction(state,o.transaction,payees)}))});
+}
+function nativeMoneyForwardBatch(state,b,payees) {
+  return stripUndefined({...b._native,id:b.id,createdAt:b.createdAt,updatedAt:b.updatedAt,status:b.status,mappings:b.mappings,
+    rows:b.rows.map(r=>stripUndefined({...r._native,row:r.row,importedId:r.importedId,status:r.status,recordChoice:r.recordChoice,
+      transaction:r.transaction?(r._native?.transaction??historyTransaction(state,r.transaction,payees)):undefined}))});
+}
+function nativeEditHistory(state,e,payees) {
+  if(e._native)return e._native;
+  const before=historyTransactions(state,e.before,payees),after=historyTransactions(state,e.after,payees);
+  check(before.length>0&&after.length>0,'編集履歴を確認してください。');
+  return stripUndefined({id:e.id,before,after,appliedAt:e.appliedAt,receiptBefore:e.receiptBefore,receiptAfter:e.receiptAfter});
+}
+function nativeRule(r) {
+  return stripUndefined({...r._native,targetType:r.targetType??'merchant',normalizedName:r.normalizedName,categoryId:r.categoryId,
+    receipts:r.receipts??r._native?.receipts??1,matchingReceipts:r.matchingReceipts??r._native?.matchingReceipts??1,
+    agreementPercent:r.agreementPercent??r._native?.agreementPercent??100,enabled:r.enabled??r._native?.enabled??true,
+    deleted:r.deleted??r._native?.deleted??false});
+}
 function scheduleProjection(r) {
   const old=r._native??{};
   const name=r.name??'',kind=r.kind??old.kind;
@@ -536,7 +649,7 @@ function scheduleProjection(r) {
     &&['weekly','monthly','yearly'].includes(r.frequency),'定期登録の書き出し形式を確認してください。');
   return stripUndefined({...old,id:r.id,name,kind,amountYen:yen(r.amount??r.amountYen,{negative:false,zero:false}),
     categoryId:r.categoryId,accountId:r.accountId,frequency:r.frequency,startDate:r.startDate??r.date,
-    postsTransaction:r.postsTransaction??old.postsTransaction??true,nextDate:r.nextDate??old.nextDate??r.startDate??r.date,
+    postsTransaction:r.postsTransaction??old.postsTransaction??true,nextDate:Object.hasOwn(r,'nextDate')?r.nextDate??undefined:old.nextDate,
     completed:r.completed??false,editable:r.editable??true,excludedFromSpending:r.excluded??old.excludedFromSpending??false});
 }
 function safeSpecialKey(v) {return ['__proto__','prototype','constructor'].includes(v);}
@@ -556,34 +669,46 @@ export async function exportBackup(s,{exportedAt=new Date().toISOString()}={}) {
   const {raws,drafts}=nativeReceipts(s,art,now);
   const accounts=s.accounts.map(nativeAccount),{categories,groups}=nativeCategories(s,prior('groups'));
   const master=clone(s.native?.master??d['master-writes']);master.balanceEntries=entries;
+  if(s.scheduleAudits)master.scheduleAudits=clone(s.scheduleAudits);
+  if(s.recurringGenerations)master.catchUps=s.recurringGenerations.map(g=>nativeRecurringGeneration(s,g,payees));
+  if(s.moneyForward)master.moneyForward=s.moneyForward.map(b=>nativeMoneyForwardBatch(s,b,payees));
+  if(s.moneyForwardRules)master.moneyForwardRules=clone(s.moneyForwardRules);
   const monthly=singleton('monthly-settings'),nativeBudgets=singleton('native-budgets');
   check(s.budgets.every(b=>!safeSpecialKey(b.categoryId)),'予算分類名をこの形式に書き出せません。');
   updateBudgets(s.budgets,s.native?.budgetProjection??[],monthly,nativeBudgets);
   const service=singleton('service-state');
+  if(s.recurringHistory)service.occurrences=clone(s.recurringHistory);
   const runs=clone(prior('runs'));
   const statements=s.statements.map(nativeStatement),imports=(s.imports??[]).map(r=>nativeImport(r,art,now));
   const {resolutions:rs,appendedRun}=nativeMatching(s,prior('resolutions'),runs,now);
   const webHolds=s.matches.filter(m=>m.manual&&m.action==='different'&&m.status!=='matched'&&m.status!=='ignored').map(m=>m.statementId);
-  if(service.reconciliation||webHolds.length) {
+  if(service.reconciliation||webHolds.length||s.reconciliationRejections?.length) {
     const isNew=!service.reconciliation;
     const rc=service.reconciliation??(service.reconciliation={statements,imports,transactions:txs,accounts,categories,receipts:raws,
       resolutions:rs,aliases:[],rejections:[],suspected:[],manualStatementIds:[],undoHistory:[],
       requireSamePaymentSourceForAutoMatch:s.settings?.requireSamePaymentSourceForAutoMatch??true});
     const manual=[...new Set([...(rc.manualStatementIds??[]),...webHolds])];
-    const changed=isNew||manual.length!==(rc.manualStatementIds??[]).length;
+    const rejections=s.reconciliationRejections??rc.rejections;
+    const oldSettings=singleton('settings');
+    const paymentSettingChanged=s.settings?.requireSamePaymentSourceForAutoMatchDefaultMigrated===true&&
+      (s.settings.requireSamePaymentSourceForAutoMatch!==oldSettings.requireSamePaymentSourceForAutoMatch||
+      oldSettings.requireSamePaymentSourceForAutoMatchDefaultMigrated!==true);
+    const changed=isNew||manual.length!==(rc.manualStatementIds??[]).length||JSON.stringify(rejections)!==JSON.stringify(rc.rejections)||paymentSettingChanged;
     const snapshots=await Promise.all([txs,accounts,categories,raws,statements,imports,rs].map(projectionDigest));
     if(changed||snapshots.some((x,i)=>x!==s.native?.snapshots?.[i])) {
-      Object.assign(rc,{transactions:txs,accounts,categories,receipts:raws,statements,imports,resolutions:rs,manualStatementIds:manual});
+      Object.assign(rc,{transactions:txs,accounts,categories,receipts:raws,statements,imports,resolutions:rs,manualStatementIds:manual,rejections});
+      if(paymentSettingChanged)rc.requireSamePaymentSourceForAutoMatch=s.settings.requireSamePaymentSourceForAutoMatch!==false;
       delete rc.preparedAtRun;
       if(appendedRun)rc.latest=appendedRun;
     }
   }
   const ledger=singleton('ledger-writes');
+  if(s.editHistory)ledger.edits=s.editHistory.map(e=>nativeEditHistory(s,e,payees));
   const active=new Set(txs.map(t=>t.id));
   check(!ledger.tombstones.some(x=>x.tombstone!==false&&active.has(x.transaction?.id)),'削除済み取引と同じIDのため書き出しを停止しました。');
   for(const [name,values] of Object.entries({transactions:txs,accounts,categories,groups,payees,receipts:raws,'receipt-drafts':drafts,
     imports,statements,runs,resolutions:rs,recurring:s.schedules.map(scheduleProjection),
-    rules:s.rules.map(r=>r._native?{...r._native,enabled:r.enabled??r._native.enabled}:r),
+    rules:s.rules.map(nativeRule),payroll:s.payroll??prior('payroll'),'rule-overrides':s.ruleOverrides??prior('rule-overrides'),
     'service-state':[service],'ledger-writes':[ledger],'master-writes':[master],
     settings:[{...singleton('settings'),...s.settings,theme:s.settings?.theme??'system',receiptMaskingEnabled:s.settings?.receiptMaskingEnabled??true}],
     'monthly-settings':[monthly],'native-budgets':[nativeBudgets]}))put(name,values);

@@ -190,3 +190,13 @@ dialog::backdrop { background:var(--scrim); }
 @media (max-width:359px) {
   .num { font-size:.87rem; } .row { gap:var(--s2); } .row .side { gap:var(--s1); } .totals { gap:var(--s2); }
 }
+.split-tax-label { grid-column:1 / -1; }
+.edit-extra { padding:var(--s3); }
+.edit-extra .data-label + .data-label { margin-top:var(--s3); }
+
+/* Explicit candidate decisions remain readable at narrow widths. */
+.candidate-actions{display:flex;flex-direction:column;align-items:flex-end;gap:.2rem}
+.candidate-actions .btn{max-width:9rem;white-space:normal;text-align:center}
+@media(max-width:420px){.candidate-actions .btn{max-width:7rem;font-size:.8rem}}
+/* The detailed history can make the page tall; keep action buttons above the fixed mobile tab bar. */
+#main[data-page=detail]{padding-bottom:max(9rem,calc(7rem + env(safe-area-inset-bottom)))}

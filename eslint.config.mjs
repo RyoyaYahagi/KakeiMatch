@@ -77,7 +77,7 @@ const eslintConfig = [
     },
   },
   {
-    files: ["web-app/app.mjs", "web-app/presentation.mjs", "web-app/lib/*.mjs"],
+    files: ["web-app/app.mjs", "web-app/presentation.mjs", "web-app/lib/*.mjs", "web-app/features/*.mjs"],
     languageOptions: { globals: { ...globals.browser } },
   },
   ...nextCoreWebVitals,
